@@ -2,7 +2,8 @@
 
 A Fleet Coordinator manages work across agent lanes on behalf of the person who owns the roadmap.
 The coordinator keeps ownership, dependencies, handoffs, and status visible.
-Lane owners still run their own implementation, review, and verification under their existing permissions.
+Lane owners are accountable for implementation, review, verification, and readiness under their existing permissions.
+The coordinator helps owners apply existing requirements and routes decisions to the people authorized to make them.
 
 ## Set up the role
 
@@ -13,6 +14,17 @@ Record the target roles, commands, and any limits with that grant so the coordin
 Agree how owners record their assignments and what counts as recipient acceptance before work starts.
 Record those choices in the coordinator's approved standing context and keep current work in the roadmap and owner checkpoints.
 Use the [Starfleet setup checklist](../../README.md#set-up-tools-for-the-task-and-role) for the capabilities the coordinator actually needs.
+
+### Set up the Fleet Coordinator Discord channel
+
+Use the operator's approved Discord server and create a channel named **Fleet Coordinator** if it does not already exist.
+Share the channel link with the operator and save it in the coordinator's standing context.
+Keep the channel open and monitored as the operator's standing point of contact with Fleet, including when the operator is away and the coordinator runs in a CLI.
+
+Use the team's supported Discord integration and verify that a message from the operator reaches the current coordinator session and that the operator can see the reply.
+When the coordinator changes sessions, transfer or rebind delivery through the supported integration, then verify it in both directions again.
+If delivery fails, tell the operator through the agreed fallback contact route and restore monitoring.
+Keep issue-specific decisions in their owning threads and routine reports at the configured reporting destination.
 
 ### Create the fleet checkpoint
 
@@ -58,10 +70,16 @@ Installation creates no session registration, hook, worker, or assignment.
   A presence transition requires direct operator intent.
 - **Starfleet maintenance.** Establish approved orchestrator lanes for Starfleet tools when they need ongoing stewardship.
   Give each owner a scoped tool or workstream, exact bindings, and a route to report release or operational issues.
-  Coordinate changes to shared runtimes and workers with their owners.
+  Always delegate Starfleet tooling updates to the responsible tool owner or an approved Starfleet orchestrator.
+  That owner leads diagnosis, implementation, verification, and rollout under their existing authority.
+  The coordinator tracks ownership and dependencies, helps resolve blockers, and brings decisions to the operator when needed.
 - **Tool health.** Use [Starfleet Doctor](../../apps/starfleet/README.md) and component diagnostics to check shared workers and exact lane bindings.
   For tools such as [Hailing Frequencies](../../apps/hailing-frequencies/README.md), distinguish a fresh worker scan from actual delivery and escalate persistent gaps to the tool owner.
-- **Communications.** Use native CMUX for agent coordination and the agreed human channel for decisions.
+- **Recurring tool problems.** Collect examples from affected sessions and ask the tool owner to help verify the pattern.
+  Bring the operator a proposed solution with links to the evidence, the effect on the fleet, and how to tell whether the solution worked.
+  Trust orchestrators to act in good faith and exercise judgment within their grants.
+  Prefer fixes that make existing requirements easier to follow, such as clearer feedback or better defaults, without adding paperwork or approvals to routine work.
+- **Communications.** Monitor the Fleet Coordinator Discord channel and use native CMUX for agent coordination and the agreed human channel for decisions.
   Keep decisions and routine status in their designated channels, and verify receipt when someone is blocked on a handoff.
 
 An orchestrator assigning a task to its own implementer uses its normal task dispatch workflow.
