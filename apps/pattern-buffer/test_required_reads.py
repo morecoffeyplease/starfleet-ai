@@ -881,7 +881,7 @@ class RequiredReadsTests(unittest.TestCase):
                  "--evidence", "approved fleet successor"]
 
         def pretool(args):
-            command = shlex.join(["pattern-buffer", "--cwd", str(self.root), *args])
+            command = shlex.join(["python3", str(SCRIPT), "--cwd", str(self.root), *args])
             return self.hook("PreToolUse", tool="Bash", command=command).stdout
 
         denied = json.loads(pretool(adopt))["hookSpecificOutput"]
