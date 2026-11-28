@@ -1249,6 +1249,49 @@ class BindingTests(unittest.TestCase):
                 app.set_delivery_transport(config, self.t["session"], "codex_queue")
         self.assertNotIn("delivery_transport", config["targets"][0])
 
+    def test_transport_stale_workspace_hint_checks_native_process_and_live_guards(self):
+        self.t["harness"] = "codex"
+        item = self.current["items"][0]
+        item["agents"][0]["kind"] = "codex"
+        record = self.store["sessions"][self.t["session"]]
+        record.update(pid=11, pidStartSeconds=100, pidStartMicroseconds=123)
+        self.save()
+        app = hf.Monitor(self.temp.name, self.cmux, clock=lambda: 20)
+        config = {"version": 1, "targets": [self.t], "coordinator": None,
+                  "remind_after": 5, "escalate_after": 10, "cooldown": 5, "interval": 5}
+        config_path = Path(self.temp.name) / "config.json"
+        hf.atomic_json(config_path, config)
+        before = config_path.read_bytes()
+        env = {"CMUX_AGENT_LAUNCH_KIND": "codex", "CODEX_THREAD_ID": self.t["session"],
+               "CMUX_SURFACE_ID": self.t["surface"], "CMUX_WORKSPACE_ID": uid()}
+        ancestry = {42: (11, b"bash", 101, 1), 11: (2, b"codex", 100, 123)}
+
+        with patch.dict("os.environ", env), patch.object(hf.os, "getppid", return_value=42), \
+                patch.object(hf, "_darwin_process_reader", return_value=ancestry.get), \
+                patch.object(self.cmux, "codex_queue_available", return_value=True) as queue:
+            changes = (
+                (ancestry, 42, (11, b"codex", 102, 5), "caller process differs"),
+                (ancestry, 11, (2, b"codex", 100, 124), "caller process differs"),
+                (item["projections"][0], "workspace_id", uid(), "Workspace changed"),
+                (record, "startedAt", 2, "Session generation changed"),
+                (self.guard, "state", "unknown", "unknown input state"),
+            )
+            for mapping, key, value, error in changes:
+                with self.subTest(error=error):
+                    previous = mapping[key]
+                    mapping[key] = value
+                    self.save()
+                    with self.assertRaisesRegex(ValueError, error):
+                        app.set_delivery_transport(config, self.t["session"], "codex_queue")
+                    self.assertEqual(config_path.read_bytes(), before)
+                    mapping[key] = previous
+            queue.assert_not_called()
+            result = app.set_delivery_transport(config, self.t["session"], "codex_queue")
+            self.assertTrue(result["changed"])
+            self.assertEqual(app.config()["targets"][0]["delivery_transport"], "codex_queue")
+            app.set_delivery_transport(config, self.t["session"], "cmux")
+        self.assertEqual(config_path.read_bytes(), before)
+
     def test_stop_prevents_starting_another_host_operation(self):
         cmux = hf.Cmux()
         cmux.stopping = lambda: True

@@ -3,6 +3,7 @@
 import argparse
 import base64
 import contextlib
+import ctypes
 import fcntl
 import hashlib
 import http.client
@@ -93,6 +94,61 @@ def session_identity(value, harness=None):
     if OPENCODE_SESSION.fullmatch(value):
         return value
     return identity(value)
+
+
+def _darwin_process_reader():
+    """Read parent PID and birth time from Darwin's PROC_PIDTBSDINFO."""
+    require(sys.platform == "darwin", "Native Codex caller process evidence is unavailable")
+
+    class ProcessInfo(ctypes.Structure):
+        # Layout of struct proc_bsdinfo in Darwin's sys/proc_info.h.
+        _fields_ = [
+            ("flags_and_status", ctypes.c_uint32 * 3),
+            ("pid", ctypes.c_uint32), ("parent", ctypes.c_uint32),
+            ("uids_gids_and_reserved", ctypes.c_uint32 * 7),
+            ("command", ctypes.c_char * 16), ("name", ctypes.c_char * 32),
+            ("file_group_terminal_and_nice", ctypes.c_uint32 * 6),
+            ("birth_seconds", ctypes.c_uint64), ("birth_microseconds", ctypes.c_uint64),
+        ]
+
+    try:
+        proc_pidinfo = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
+    except (OSError, AttributeError):
+        raise ValueError("Native Codex caller process evidence is unavailable") from None
+    proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+    proc_pidinfo.restype = ctypes.c_int
+
+    def read(pid):
+        info = ProcessInfo()
+        size = ctypes.sizeof(info)
+        if proc_pidinfo(pid, 3, 0, ctypes.byref(info), size) != size or info.pid != pid:
+            return None
+        return info.parent, info.command, info.birth_seconds, info.birth_microseconds
+
+    return read
+
+
+def _require_native_codex_caller(record):
+    """Require the nearest native harness ancestor to match CMUX's exact record."""
+    registered = tuple(record.get(key) for key in ("pid", "pidStartSeconds", "pidStartMicroseconds"))
+    require(all(type(value) is int for value in registered) and registered[0] > 1 and
+            registered[1] > 0 and 0 <= registered[2] < 1_000_000,
+            "Native Codex hook process evidence is unavailable")
+    read_process = _darwin_process_reader()
+    pid = os.getppid()
+    for _ in range(16):
+        if pid <= 1:
+            break
+        process = read_process(pid)
+        if process is None:
+            break
+        parent, command, seconds, microseconds = process
+        if command in (b"codex", b"claude"):
+            require(command == b"codex" and (pid, seconds, microseconds) == registered,
+                    "Native Codex caller process differs from the exact enrolled hook")
+            return
+        pid = parent
+    raise ValueError("Native Codex caller process is unavailable")
 
 
 def _read_private_file(path, label, limit):
@@ -393,7 +449,7 @@ class Cmux:
         require(len(matches) == 1, "Exact session activity is unavailable or ambiguous")
         return {"state": matches[0].get("state"), "last_activity_at": matches[0].get("last_activity_at")}
 
-    def binding(self, target, *, readiness_policy=None):
+    def binding(self, target, *, readiness_policy=None, require_codex_caller=False):
         """Validate the live owner and selected native input-readiness policy."""
         readiness_policy = self.readiness_policy_for(target, readiness_policy)
         require(readiness_policy in CMUX_READINESS_POLICIES, "Unknown CMUX readiness policy")
@@ -439,6 +495,8 @@ class Cmux:
         started = record.get("startedAt")
         require(isinstance(started, (int, float)) and math.isfinite(started), "Missing session start evidence")
         require(started == target["started_at"], "Session generation changed")
+        if require_codex_caller:
+            _require_native_codex_caller(record)
         if readiness_policy in (NATIVE_PROMPT_READINESS, NATIVE_QUEUE_READINESS):
             guard = self.rpc("surface.input_state", surface_id=target["surface"])
             allowed_states = (("empty", "draft") if readiness_policy == NATIVE_QUEUE_READINESS
@@ -1064,11 +1122,14 @@ class Monitor:
         require(os.environ.get("CMUX_SURFACE_ID") and
                 identity(os.environ["CMUX_SURFACE_ID"]) == target["surface"],
                 "Run transport change from the exact enrolled CMUX surface")
-        require(os.environ.get("CMUX_WORKSPACE_ID") and
-                identity(os.environ["CMUX_WORKSPACE_ID"]) == target["workspace"],
-                "Run transport change from the exact enrolled CMUX workspace")
-
-        self.cmux.binding(target, readiness_policy=NATIVE_PROMPT_READINESS)
+        workspace_hint = os.environ.get("CMUX_WORKSPACE_ID")
+        require(workspace_hint, "Run transport change from the exact enrolled CMUX workspace")
+        stale_workspace_hint = identity(workspace_hint) != target["workspace"]
+        if stale_workspace_hint:
+            require(target["harness"] == "codex", "Run transport change from the exact enrolled CMUX workspace")
+            self.cmux.binding(target, readiness_policy=NATIVE_PROMPT_READINESS, require_codex_caller=True)
+        else:
+            self.cmux.binding(target, readiness_policy=NATIVE_PROMPT_READINESS)
         if transport == CODEX_QUEUE_TRANSPORT:
             self.cmux.codex_queue_available()
         previous = target.get("delivery_transport", "cmux")
