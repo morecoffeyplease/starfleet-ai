@@ -28,6 +28,8 @@ Keep issue-specific decisions in their owning threads and routine reports at the
 
 ### Create the fleet checkpoint
 
+Install a Pattern Buffer runtime that supports the Fleet Coordinator role before enrolling it.
+Keep all runtimes that read the same enrollment registry compatible with its registered roles, including during rollback.
 Give the coordinator its own [Pattern Buffer checkpoint](../../apps/pattern-buffer/docs/checkpoints.md) in the approved coordinator worktree.
 Use the [Pattern Buffer session enrollment instructions](../../apps/pattern-buffer/docs/session-enrollments.md) with `--role fleet-coordinator`.
 The coordinator receives `# shared` and its own role section.
@@ -43,16 +45,15 @@ Keep each lane's checkpoint under its own owner.
 
 ## Install the coordinator skills
 
-Install both skills when setting up a Fleet Coordinator.
-Pass a skill directory that the coordinator's harness discovers.
-For a coordinator using Codex or Claude Code with their default user skill directories, use the applicable command from a Starfleet checkout:
+Install both skills into a coordinator-specific directory that the harness discovers when available.
+Run the installer from a Starfleet checkout and pass that directory with `--skills-dir`.
+For a harness that uses a shared user skill directory, use the applicable command:
 
 ```sh
 python3 docs/fleet-coordinator/install.py --skills-dir "${CODEX_HOME:-$HOME/.codex}/skills"
 python3 docs/fleet-coordinator/install.py --skills-dir "$HOME/.claude/skills"
 ```
 
-Use a coordinator-specific skill directory where the harness supports it.
 In a shared directory the skills can be visible to other sessions, so each checks the coordinator mandate before acting.
 The installer copies the maintained [Fleet handoff](skills/fleet-handoff/SKILL.md) and [Fleet status](skills/fleet-status/SKILL.md) skills and prints their installed paths.
 Read the installed files or ask the harness to list its skills to check discovery.

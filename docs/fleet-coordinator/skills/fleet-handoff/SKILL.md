@@ -23,9 +23,13 @@ Skill discovery alone grants no assignment, resource, merge, or production autho
    Verify it names the agreed work, its scope and next action, and carries forward relevant prior work, active jobs, evidence, and holds.
    Record whether work must wait for recovery and acceptance before starting.
    A draft or a publication timestamp alone is insufficient.
-4. Choose `/compact` for continuity or `/clear` for a clean break where a native harness supports it and the fleet has agreed to use it.
+4. Use `/compact` when the receiving session must retain its identity or any session-bound obligations.
+   Use `/clear` for a clean break when the harness supports it and you have a supported plan to establish the new session's bindings.
+   If reset could strand an enrollment, checkpoint, required read, live job, or timer, keep the session and compact or arrange the supported handoff first.
    If the operator grants the coordinator standing permission for these commands, use the supported guarded submit on the exact receiving pane without asking again for each handoff.
    Check the live owner is idle, the visible prompt is empty, and no draft, permission dialog, or human-input hold is present.
+   For an authorized CMUX pane, use `cmux --json paste --workspace WORKSPACE_ID --surface SURFACE_ID --submit -- '/compact'`.
+   Substitute `/clear` only when the clean-break conditions above are met.
    Treat a suggestion as an empty prompt only when the supported interface distinguishes it or the operator confirms it.
    Preserve live work, never force submission, and honor any refusal from the native tool.
    Without that grant, have the authorized actor take the action.
