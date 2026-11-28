@@ -91,6 +91,11 @@ Reuse shared commands, hooks and workers, and preserve other agents, shared mode
 A new shared service or an existing worker restart still requires coordination with its owner.
 Implementers follow their parent's dispatch and task-replay instructions instead of enrolling an orchestrator checkpoint or taking over the parent's resources.
 
+## Fleet Coordinator
+
+Use the [Fleet Coordinator guide](docs/fleet-coordinator/README.md) when the operator assigns a session to coordinate work across lanes.
+Set up the coordinator's roadmap and reporting routes, then install the role-specific Fleet handoff skill from that guide.
+
 ## Choose a component
 
 1. Read the component README and guide.

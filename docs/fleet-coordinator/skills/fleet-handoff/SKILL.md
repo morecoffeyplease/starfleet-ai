@@ -1,0 +1,42 @@
+---
+name: fleet-handoff
+description: Hand off approved roadmap work across agent lanes as the authorized Fleet Coordinator. Use for a lane's next assignment or an ownership transfer, excluding an orchestrator's normal dispatch to its own implementer.
+metadata:
+  starfleet-owner: fleet-coordinator
+---
+
+# Fleet handoff
+
+Use this skill only when the operator or approved standing context identifies this session as the Fleet Coordinator.
+An orchestrator dispatching work to its own implementer follows its existing dispatch workflow.
+Skill discovery alone grants no assignment, resource, merge, or production authority.
+
+## Before dispatch
+
+1. Read the fleet's configured roadmap source and select approved work that an available lane can start.
+   Use the fleet's own priorities, dependency rules, and approval routes.
+   Agree the scope, current revision and target base, isolation, dependencies, acceptance evidence, and any work the lane must return to afterward.
+2. Identify the current and intended owners by exact native session and surface.
+   Check for live jobs, held decisions, and shared writers.
+   For ownership or custody transfers, use the applicable tool's supported workflow before transferring its resources.
+3. Ask the lane owner to rewrite and publish the checkpoint for the handoff.
+   Verify the published version includes prior work, the next task or proposed assignment, active jobs and evidence, and the approvals or holds that must survive.
+   A draft or a publication timestamp alone is insufficient.
+4. Choose `/compact` for continuity or `/clear` for a clean break where a native harness supports it and the fleet has agreed to use it.
+   Let the authorized actor take that action at an idle boundary with an empty prompt.
+   Preserve live work and human input.
+   If the context action or recovery remains unavailable, hold the handoff and state the concrete gap.
+   Verify the receiving session's current binding and its recovery of the published checkpoint and applicable required reads.
+5. Update the roadmap ownership and the lane's assigned-work pointer through their supported paths.
+   Retain standing mission and policy unless the operator approves a reviewed update.
+   Record the new assignment in the published checkpoint.
+   If a checkout or delivery control needs owner setup, use its maintained procedure and verify the result before implementation.
+
+## Dispatch and acceptance
+
+Send one scoped brief to the exact receiving owner through the configured agent channel.
+Include the roadmap item, agreed scope, base and isolation, holds, expected evidence, and where to report.
+Verify explicit acceptance and that the recipient can see the assignment and recover its context.
+A queued or delivered message alone does not prove acceptance.
+Record the assignment, recovery evidence, and acceptance in the existing handoff record.
+Keep unresolved ownership or release authority visible until its owner resolves it.
