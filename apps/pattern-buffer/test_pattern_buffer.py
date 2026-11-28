@@ -976,7 +976,8 @@ class PatternBufferTests(unittest.TestCase):
         self.assertEqual(report["resolved_role"], {"role": "orchestrator", "source": "worktree default"})
         self.assertTrue(all(check["ok"] for check in report["checks"].values()))
         self.assertTrue(all(check.get("next_action") for check in report["checks"].values()))
-        self.assertEqual(set(report["checks"]["context"]["budgets"]), {"implementer", "orchestrator"})
+        self.assertEqual(set(report["checks"]["context"]["budgets"]),
+                         {"implementer", "orchestrator", "fleet-coordinator"})
         for budget in report["checks"]["context"]["budgets"].values():
             self.assertLessEqual(budget["bytes_used"], budget["limit_bytes"])
         self.assertEqual(report["delivery_state"], "not_tracked")

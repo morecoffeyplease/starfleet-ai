@@ -19,7 +19,10 @@ pattern-buffer --cwd /absolute/worktree validate --harness codex --session SESSI
 ```
 
 Use the actual native session ID and `--harness claude` for Claude.
-The reviewed standing file uses the existing `# shared`, `# implementer` and `# orchestrator` sections.
+The reviewed standing file uses the `# shared`, `# implementer`, and `# orchestrator` sections.
+For a Fleet Coordinator, include `# fleet-coordinator` and pass `--role fleet-coordinator` at enrollment.
+Pattern Buffer appends only the selected role's guidance to shared context.
+A reviewed update keeps the current role.
 Enrollment copies it to `.context-injector/sessions/codex-SESSION_UUID.md` or `claude-SESSION_UUID.md` and prints the durable enrollment ID and expected path.
 The session file completely replaces the worktree standing file for that exact primary session.
 Unenrolled sessions retain the existing worktree behavior.
@@ -34,8 +37,8 @@ Session context files are private working files, excluded through the repository
 Do not commit them or remove another session's file.
 For reviewed updates, edit a private input file and repeat `session-enroll` with `--reviewed-update` and an evidence reference.
 The supported command validates the final rendered budgets before atomically publishing the update.
-The validation result reports header overhead, usable content bytes and remaining bytes for both roles using the future session file path.
-If either role exceeds the limit, the command reports those exact values and writes no enrollment.
+The validation result reports header overhead, usable content bytes and remaining bytes for the supplied roles using the future session file path.
+If a role exceeds the limit, the command reports those exact values and writes no enrollment.
 Direct changes to the registered file are treated as unreviewed until adopted through the supported command.
 
 ```sh

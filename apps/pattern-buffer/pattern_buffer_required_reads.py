@@ -20,7 +20,7 @@ NAME_LIMIT = 80
 REASON_LIMIT = 500
 PART_SIZE = {"claude": 8192, "codex": 8192}
 PENDING_READ_LIMIT = 64
-ROLES = {"implementer", "orchestrator"}
+ROLES = {"implementer", "orchestrator", "fleet-coordinator"}
 OWNER_SESSION_VARIABLES = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "CODEX_THREAD_ID")
 RESET_SOURCES = {"startup", "compact", "clear", "fork"}
 
@@ -657,7 +657,7 @@ def allowed_pending_adoption(core, root, gitdir, harness, session, parsed):
     """Admit the documented recovery command for an exact, safely released successor."""
     if parsed is None or parsed.command != "enrollment-adopt":
         return False
-    if not parsed.evidence.strip() or (parsed.role == "orchestrator" and not parsed.checkpoint_file):
+    if not parsed.evidence.strip() or (parsed.role in core.CHECKPOINT_ROLES and not parsed.checkpoint_file):
         return False
     try:
         if parsed.cwd is not None and Path(parsed.cwd).resolve() != Path(root).resolve():

@@ -67,8 +67,9 @@ An owner-linked child worktree always uses its owner's context and cannot select
 ## Compose reviewed context
 
 Use `compose` to place a reviewed rules file and a per-worktree mission into an ordinary context file.
-The rules file must include `# shared`, `# implementer`, and `# orchestrator`, with an optional final `# confirmation` section.
-The mission file must include `# shared` and may include either role section.
+The rules file must include `# shared`, `# implementer`, and `# orchestrator`.
+It may also include `# fleet-coordinator` and an optional final `# confirmation` section.
+The mission file must include `# shared` and may include any role section.
 Mission text comes before rules text in each section, and only the rules file supplies confirmation text.
 The command reports SHA-256 digests, paragraph bytes, exact rendered role budgets, and local reference findings.
 It uses the existing 8192-byte renderer and requires 1024 bytes of remaining headroom per role by default.
@@ -82,6 +83,9 @@ Compose to a private path, then use the reviewed `session-enroll --reviewed-upda
 
 Use assign for a persistent worktree role or session-enroll for an exact native session that needs a private standing file.
 Session enrollment replaces the worktree context for that exact identity and fails closed when required context is missing or invalid.
+For a Fleet Coordinator, select `--role fleet-coordinator` explicitly and provide the approved `# fleet-coordinator` section.
+The role receives shared and Fleet Coordinator guidance and can enroll a private checkpoint.
+See the [Fleet Coordinator setup guide](../../docs/fleet-coordinator/README.md).
 Use the [session enrollment guide](docs/session-enrollments.md) for replacement handoffs, identity checks, trust limits and recovery.
 The exact pending successor can inspect its binding with `enrollment-status` and run `enrollment-adopt` while standing context is pending, including when an existing checkpoint or required reads already hold ordinary tools.
 The hook admits this one recovery operation only when it matches the explicit safe release.

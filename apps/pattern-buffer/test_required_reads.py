@@ -843,6 +843,24 @@ class RequiredReadsTests(unittest.TestCase):
                                      "--session", self.session, "--json").stdout)
         self.assertEqual(status, {"registered": False})
 
+    def test_required_read_can_target_fleet_coordinators_on_both_harnesses(self):
+        self.register([
+            {"name": "engineering-guide", "path": str(self.document),
+             "roles": ["fleet-coordinator"]},
+        ])
+        for harness in ("codex", "claude"):
+            with self.subTest(harness=harness):
+                fleet_session = f"fleet-{harness}"
+                self.cli("assign", "--harness", harness, "--session", fleet_session,
+                         "--role", "fleet-coordinator")
+                self.start(harness=harness, session=fleet_session)
+                self.start(harness=harness, session=f"lane-{harness}")
+                self.assertTrue(self.status(session=f"lane-{harness}", harness=harness)["gate_open"])
+                self.assertFalse(self.status(session=fleet_session, harness=harness)["gate_open"])
+                self.native_read(harness=harness, session=fleet_session,
+                                 response_shape="claude" if harness == "claude" else None)
+                self.assertTrue(self.status(session=fleet_session, harness=harness)["gate_open"])
+
     def test_pending_successor_can_diagnose_and_adopt_before_both_reads(self):
         self.initialize_checkpoint()
         self.save_checkpoint()
