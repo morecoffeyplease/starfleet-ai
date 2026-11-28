@@ -42,7 +42,9 @@ An ad hoc report needs no timers.
 1. Run daytime reports at the top of each configured hour in the fleet's local time zone.
    At night end, give one recap per lane covering the interval since the last daytime report.
    When the recap coincides with the first daytime slot, publish one combined update.
-2. Ask the exact lane owners for changes, current issue or PR, next action, and blockers or unresolved decisions.
+2. Ask each orchestrator what changed, the current issue or PR, the next action, and what is blocking progress.
+   Resolve blockers within the coordinator's authority as soon as practical.
+   If the coordinator cannot resolve a blocker, ask the orchestrator to flag it to the operator through the configured decision channel.
    Use an owner reply or verified tracker evidence, and mark any stale or missing lane update clearly.
    Describe outcomes and concrete holds, and distinguish a missing reply from a confirmed blocker.
 3. Link each issue and PR on first mention where its URL can be verified.

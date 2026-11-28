@@ -70,6 +70,8 @@ Installation creates no session registration, hook, worker, or assignment.
   Use the [Pattern Buffer checkpoint guide](../../apps/pattern-buffer/docs/checkpoints.md) for exact commands and evidence.
 - **Reporting.** Use [Fleet status](skills/fleet-status/SKILL.md) for top-of-hour daytime reports and a lane-by-lane overnight recap.
   Set the fleet's time zone, reporting window and project destination in standing context.
+  Ask lane orchestrators what is blocking them and resolve coordination blockers within your authority.
+  Ask the orchestrator to flag any blocker you cannot resolve to the operator through the agreed decision channel.
 - **Model preferences.** Maintain the fleet's approved [Model Preferences](../../apps/model-preferences/README.md) profiles and lane mappings.
   Verify each registered lane's exact owner and profile adoption, and route policy changes to the operator.
 - **Availability.** Maintain [Away Mode](../../apps/away-mode/guide.md) enrollment for the registered lanes and use its current context for human-contact routing.
