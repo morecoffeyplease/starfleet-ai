@@ -31,6 +31,9 @@ Keep issue-specific decisions in their owning threads and routine reports at the
 Give the coordinator its own [Pattern Buffer checkpoint](../../apps/pattern-buffer/docs/checkpoints.md) in the approved coordinator worktree.
 Initialize or reuse Pattern Buffer, enroll the exact native coordinator session as an orchestrator, and run `checkpoint-init` for that session.
 Follow the component guide for its harness-specific setup and any companion enrollment.
+Use the [Fleet Coordinator checkpoint template](checkpoint-template.md) to fill the draft.
+Keep the template's required headings and replace the prompts with current facts or `None.`.
+Keep temporary operator requests under **Current ways of working**.
 Publish the first checkpoint with the fleet roster, roadmap location, active work, decisions, and holds.
 Use `checkpoint-status` to verify publication and verify recovery in the exact coordinator session after a context reset.
 Keep each lane's checkpoint under its own owner.
