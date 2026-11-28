@@ -947,6 +947,25 @@ class PatternBufferTests(unittest.TestCase):
         self.cli("init")
         self.assertEqual(json.loads(self.cli("status").stdout)["default_role"], "orchestrator")
 
+    def test_init_rejects_fleet_default_without_role_section_and_preserves_legacy_context(self):
+        self.cli("init", "--default-role", "orchestrator")
+        context = self.root / ".context-injector" / "context.md"
+        legacy = "# shared\nShared.\n# implementer\nImplement.\n# orchestrator\nDeliver.\n"
+        context.write_text(legacy)
+        config = self.registration().read_bytes()
+
+        refused = self.cli("init", "--default-role", "fleet-coordinator", success=False)
+        self.assertIn("add # fleet-coordinator to the existing context", refused.stderr)
+        self.assertEqual(self.registration().read_bytes(), config)
+        self.assertEqual(context.read_text(), legacy)
+
+        reviewed = legacy + "# fleet-coordinator\nCoordinate across lanes.\n"
+        context.write_text(reviewed)
+        self.cli("init", "--default-role", "fleet-coordinator")
+        self.assertEqual(context.read_text(), reviewed)
+        self.assertEqual(json.loads(self.cli("status").stdout)["default_role"], "fleet-coordinator")
+        self.assertIn("Coordinate across lanes.", self.content(self.event()))
+
     def test_status_explains_delivery_is_not_tracked(self):
         self.cli("init", "--default-role", "orchestrator")
         settings, runtime, options = self.install_args()

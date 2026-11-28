@@ -2914,10 +2914,16 @@ def session_command(root, gitdir, args):
         old_path = state_path(gitdir, args.harness, args.session)
         if old_path.exists() and json.loads(bounded(old_path, FILE_LIMIT)).get("task_id"):
             raise ValueError("a dispatched task cannot be replaced by a session enrollment")
+        role = args.role
+        if role is None and args.reviewed_update:
+            current = store.lookup_readonly(root, gitdir, args.harness, args.session)
+            if current is None or current.state != "active":
+                raise ValueError("reviewed update requires this exact session's active enrollment")
+            role = current.role
         ensure_session_ignore(root, gitdir)
         validator = context_validator(root, args.harness, args.session)
         binding = store.enroll(root, gitdir, args.harness, args.session,
-                               args.context_file, args.role, validator,
+                               args.context_file, role or "orchestrator", validator,
                                reviewed_update=args.reviewed_update, evidence=args.evidence)
     elif args.command == "enrollment-release":
         require_own_session(args.harness, args.session)
@@ -2942,18 +2948,25 @@ def session_command(root, gitdir, args):
                                 args.next_harness, args.next_session, args.evidence, timers_safe=True)
     elif args.command == "enrollment-adopt":
         require_own_session(args.harness, args.session)
+        role = args.role
+        if role is None:
+            current = store.lookup_readonly(root, gitdir, args.harness, args.session)
+            if (current is None or current.enrollment_id != args.enrollment_id
+                    or current.state not in ("pending", "active")):
+                raise ValueError("adoption must match the exact pending successor")
+            role = current.role
         helper = checkpoints()
-        needs_checkpoint = args.role in CHECKPOINT_ROLES
+        needs_checkpoint = role in CHECKPOINT_ROLES
         # Review is explicit; do not silently adopt an old owner's checkpoint state or authority.
         if needs_checkpoint:
             if not args.checkpoint_file:
-                raise ValueError(f"{args.role} adoption requires a fresh reviewed --checkpoint-file")
+                raise ValueError(f"{role} adoption requires a fresh reviewed --checkpoint-file")
             text = helper._note_body(bounded(Path(args.checkpoint_file).expanduser().absolute(), helper.NOTE_LIMIT))
             helper._validate_note(text)
         ensure_session_ignore(root, gitdir)
         validator = context_validator(root, args.harness, args.session)
         binding = store.adopt(root, gitdir, args.enrollment_id, args.harness, args.session,
-                              args.context_file, args.role, args.evidence,
+                              args.context_file, role, args.evidence,
                               validator)
         # Successor checkpoints are initialized through their normal exact-owner enrollment,
         # not by copying the predecessor's private metadata or timers.
@@ -3524,7 +3537,8 @@ def main():
         if name in ("session-enroll", "enrollment-adopt"):
             cmd.add_argument("--context-file", "--file", required=True,
                              help="reviewed standing source; separate from the current-state checkpoint")
-            cmd.add_argument("--role", choices=ROLES, default="orchestrator")
+            cmd.add_argument("--role", choices=ROLES,
+                             help="defaults to orchestrator for new enrollments and preserves the role on update or adoption")
         if name == "session-enroll":
             cmd.add_argument("--reviewed-update", action="store_true",
                              help="replace or restore this owner's approved source; requires --evidence")
@@ -3948,7 +3962,9 @@ def main():
                             handle.write(compose_template(profile.get("fragment") if profile else None))
                     except FileExistsError:
                         source_existed = True
-                sections(source)
+                content = sections(source)
+                if args.default_role == "fleet-coordinator" and args.default_role not in content:
+                    raise ValueError("add # fleet-coordinator to the existing context before selecting that default role")
                 updated = {**previous, "version": 1, "root": str(root),
                            "default_role": args.default_role if args.default_role is not None
                            else previous.get("default_role"),

@@ -861,6 +861,46 @@ class RequiredReadsTests(unittest.TestCase):
                                  response_shape="claude" if harness == "claude" else None)
                 self.assertTrue(self.status(session=fleet_session, harness=harness)["gate_open"])
 
+    def test_pending_fleet_successor_preserves_role_and_checkpoint_requirement(self):
+        self.initialize_checkpoint()
+        self.save_checkpoint()
+        outgoing = "fleet-outgoing-fixture"
+        standing = self.root / ".context-injector/context.md"
+        enrollment = json.loads(self.cli("session-enroll", "--harness", "codex", "--session", outgoing,
+                                         "--context-file", str(standing), "--role", "fleet-coordinator").stdout)
+        released = enrollment["enrollment_id"]
+        self.cli("enrollment-release", "--harness", "codex", "--session", outgoing,
+                 "--enrollment-id", released, "--next-harness", "codex", "--next-session", self.session,
+                 "--evidence", "approved fleet handoff",
+                 env={"CODEX_THREAD_ID": outgoing, "CMUX_AGENT_LAUNCH_KIND": "codex"})
+        self.register([{"name": "engineering-guide", "path": str(self.document), "roles": ["fleet-coordinator"]}])
+        self.start()
+        checkpoint = self.home / "checkpoint.md"
+        adopt = ["enrollment-adopt", "--harness", "codex", "--session", self.session,
+                 "--enrollment-id", released, "--context-file", str(standing),
+                 "--evidence", "approved fleet successor"]
+
+        def pretool(args):
+            command = shlex.join(["pattern-buffer", "--cwd", str(self.root), *args])
+            return self.hook("PreToolUse", tool="Bash", command=command).stdout
+
+        denied = json.loads(pretool(adopt))["hookSpecificOutput"]
+        self.assertEqual(denied["permissionDecision"], "deny")
+        owner_env = {"CODEX_THREAD_ID": self.session, "CMUX_AGENT_LAUNCH_KIND": "codex"}
+        rejected = self.cli(*adopt, env=owner_env, success=False)
+        self.assertIn("fleet-coordinator adoption requires a fresh reviewed --checkpoint-file", rejected.stderr)
+
+        adopt += ["--checkpoint-file", str(checkpoint)]
+        wrong_role = [*adopt, "--role", "orchestrator"]
+        self.assertEqual(json.loads(pretool(wrong_role))["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.cli(*wrong_role, env=owner_env, success=False)
+        self.assertEqual(pretool(adopt), "")
+        adopted = json.loads(self.cli(*adopt, env=owner_env).stdout)
+        self.assertEqual(adopted["enrollment"]["role"], "fleet-coordinator")
+        self.assertEqual(adopted["enrollment"]["enrollment_id"], released)
+        self.assertTrue(adopted["checkpoint_setup_required"])
+        self.assertEqual(json.loads(self.cli(*adopt, env=owner_env).stdout), adopted)
+
     def test_pending_successor_can_diagnose_and_adopt_before_both_reads(self):
         self.initialize_checkpoint()
         self.save_checkpoint()

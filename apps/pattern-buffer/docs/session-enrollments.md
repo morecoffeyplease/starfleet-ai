@@ -22,7 +22,8 @@ Use the actual native session ID and `--harness claude` for Claude.
 The reviewed standing file uses the `# shared`, `# implementer`, and `# orchestrator` sections.
 For a Fleet Coordinator, include `# fleet-coordinator` and pass `--role fleet-coordinator` at enrollment.
 Pattern Buffer appends only the selected role's guidance to shared context.
-A reviewed update keeps the current role.
+A reviewed update or successor adoption keeps the assigned role.
+Omit `--role` to use the exact enrollment's role.
 Enrollment copies it to `.context-injector/sessions/codex-SESSION_UUID.md` or `claude-SESSION_UUID.md` and prints the durable enrollment ID and expected path.
 The session file completely replaces the worktree standing file for that exact primary session.
 Unenrolled sessions retain the existing worktree behavior.
