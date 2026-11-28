@@ -30,16 +30,20 @@ Skill discovery alone grants no assignment, resource, merge, or production autho
    Preserve live work, never force submission, and honor any refusal from the native tool.
    Without that grant, have the authorized actor take the action.
    If context or input is ambiguous, or if recovery remains unavailable, hold the handoff and state the concrete gap.
-   Verify the receiving session's current binding and its recovery of the published checkpoint and applicable required reads.
-5. Update the roadmap ownership and the lane's assigned-work pointer through their supported paths.
+5. Once the reset completes, verify the exact receiving session and surface and send the next prompt through the configured agent channel.
+   After `/compact`, send a short continuation prompt pointing to the published checkpoint, applicable required reads, and the specific next action.
+   After `/clear`, establish the new session's binding through the supported setup and send a self-contained briefing with the mission, approved assignment, base, isolation, evidence, dependencies, and holds.
+   Ask the receiving owner to recover the checkpoint and report the required read receipts before starting implementation.
+   Verify recovery in the exact receiving session.
+6. Update the roadmap ownership and the lane's assigned-work pointer through their supported paths.
    Retain standing mission and policy unless the operator approves a reviewed update.
    Record the new assignment in the published checkpoint.
    If a checkout or delivery control needs owner setup, use its maintained procedure and verify the result before implementation.
 
 ## Dispatch and acceptance
 
-Send one scoped brief to the exact receiving owner through the configured agent channel.
-Include the roadmap item, agreed scope, base and isolation, holds, expected evidence, and where to report.
+Once recovery is verified, release the work to the exact receiving owner through the configured agent channel.
+Use the recovered continuation or briefing and confirm the roadmap item, scope, base and isolation, holds, expected evidence, and where to report.
 Verify explicit acceptance and that the recipient can see the assignment and recover its context.
 A queued or delivered message alone does not prove acceptance.
 Record the assignment, recovery evidence, and acceptance in the existing handoff record.
