@@ -128,12 +128,17 @@ def _darwin_process_reader():
     return read
 
 
-def _require_native_codex_caller(record):
+def _require_native_codex_caller(record, hook_records):
     """Require the nearest native harness ancestor to match CMUX's exact record."""
-    registered = tuple(record.get(key) for key in ("pid", "pidStartSeconds", "pidStartMicroseconds"))
+    process_keys = ("pid", "pidStartSeconds", "pidStartMicroseconds")
+    registered = tuple(record.get(key) for key in process_keys)
     require(all(type(value) is int for value in registered) and registered[0] > 1 and
             registered[1] > 0 and 0 <= registered[2] < 1_000_000,
             "Native Codex hook process evidence is unavailable")
+    active_matches = sum(isinstance(candidate, dict) and candidate.get("agentLifecycle") in ACTIVE_LIFECYCLES and
+                         tuple(candidate.get(key) for key in process_keys) == registered
+                         for candidate in hook_records)
+    require(active_matches == 1, "Native Codex hook process has ambiguous active sessions")
     read_process = _darwin_process_reader()
     pid = os.getppid()
     for _ in range(16):
@@ -496,7 +501,7 @@ class Cmux:
         require(isinstance(started, (int, float)) and math.isfinite(started), "Missing session start evidence")
         require(started == target["started_at"], "Session generation changed")
         if require_codex_caller:
-            _require_native_codex_caller(record)
+            _require_native_codex_caller(record, store["sessions"].values())
         if readiness_policy in (NATIVE_PROMPT_READINESS, NATIVE_QUEUE_READINESS):
             guard = self.rpc("surface.input_state", surface_id=target["surface"])
             allowed_states = (("empty", "draft") if readiness_policy == NATIVE_QUEUE_READINESS

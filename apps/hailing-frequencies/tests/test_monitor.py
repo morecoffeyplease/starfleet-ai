@@ -1285,6 +1285,14 @@ class BindingTests(unittest.TestCase):
                         app.set_delivery_transport(config, self.t["session"], "codex_queue")
                     self.assertEqual(config_path.read_bytes(), before)
                     mapping[key] = previous
+            competing_session = uid()
+            self.store["sessions"][competing_session] = dict(record)
+            self.save()
+            with self.assertRaisesRegex(ValueError, "ambiguous active sessions"):
+                app.set_delivery_transport(config, self.t["session"], "codex_queue")
+            self.assertEqual(config_path.read_bytes(), before)
+            del self.store["sessions"][competing_session]
+            self.save()
             queue.assert_not_called()
             result = app.set_delivery_transport(config, self.t["session"], "codex_queue")
             self.assertTrue(result["changed"])
