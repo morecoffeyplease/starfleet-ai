@@ -441,12 +441,16 @@ class Cmux:
         require(started == target["started_at"], "Session generation changed")
         if readiness_policy in (NATIVE_PROMPT_READINESS, NATIVE_QUEUE_READINESS):
             guard = self.rpc("surface.input_state", surface_id=target["surface"])
-            allowed_states = (("empty", "draft") if readiness_policy == NATIVE_QUEUE_READINESS
-                              else ("empty",))
+            state = guard.get("state")
+            blocks_typing = guard.get("blocks_typing")
+            empty = state == "empty" and blocks_typing is False
+            # CMUX blocks typing into a draft. The native queue never types into the composer.
+            queueable_draft = (readiness_policy == NATIVE_QUEUE_READINESS and state == "draft" and
+                               type(blocks_typing) is bool)
             require(guard.get("surface_id", "").upper() == target["surface"] and
                     guard.get("workspace_id", "").upper() == target["workspace"], "Input owner changed")
             require(guard.get("agent") is True and guard.get("terminal") is True and
-                    guard.get("state") in allowed_states and guard.get("blocks_typing") is False and
+                    (empty or queueable_draft) and
                     guard.get("waiting_on_human") is False and guard.get("lifecycle") in ACTIVE_LIFECYCLES,
                     "Human draft, approval, unknown input state or inactive session")
         settings = self.rpc("agent.message.settings", target=target["surface"])

@@ -68,7 +68,9 @@ The application configuration and approved intent access remain prerequisites, a
 Coordinator guidance points to the reported fatal mechanism so the component owner can inspect that specific cause.
 For each thread, registration stores the exact Hailing Frequencies harness, surface, workspace, session, and generation.
 Claude and Codex reply wakes and owner commands verify the exact live CMUX projection, hook binding, session generation, and all three native receiving settings.
-These Discord Watch checks do not read `surface.input_state`, so a draft, unknown composer state, or unknown prompt lifecycle does not hold the reply route.
+On the default CMUX route these checks do not read `surface.input_state`, so a draft, unknown composer state, or unknown prompt lifecycle does not hold that route.
+An opted-in Codex native queue route checks for a known empty composer or confirmed draft and requires no human-input obligation.
+It can deliver while a confirmed draft blocks terminal typing because the queue leaves the composer alone.
 Ordinary Hailing Frequencies prompts retain the strict empty-composer and no-human-input guard.
 It never forces input, reads or clears CMUX messages, launches another agent, or sends a reply body in a wake.
 The prompt names one exact `discord-watch receive --thread THREAD --group GROUP` command for the frozen group.

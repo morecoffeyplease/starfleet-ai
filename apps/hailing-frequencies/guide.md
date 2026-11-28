@@ -83,6 +83,7 @@ The route change requires the exact CMUX surface, workspace, session generation,
 Only that target changes; this option is unavailable for Claude or OpenCode.
 After opt-in, Hailing Frequencies reminders, Temporal Beacon timers, and Pattern Buffer `attention-once` events for this target use the exact-thread Codex queue.
 The queue can preserve a known composer draft, but unknown input state, approvals, permission prompts, human-input holds, and identity or generation mismatches still stop delivery.
+A confirmed draft can block terminal typing while the native queue delivers without touching the composer.
 An exact-thread queue confirmation means the CLI accepted the message; it does not prove receipt or action by the agent.
 Uncertain submissions are not replayed automatically.
 
