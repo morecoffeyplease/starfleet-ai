@@ -14,9 +14,9 @@ Agree how owners record their assignments and what counts as recipient acceptanc
 Record those choices in the coordinator's approved standing context and keep current work in the roadmap and owner checkpoints.
 Use the [Starfleet setup checklist](../../README.md#set-up-tools-for-the-task-and-role) for the capabilities the coordinator actually needs.
 
-## Install the handoff skill
+## Install the coordinator skills
 
-Install the skill when setting up a Fleet Coordinator.
+Install both skills when setting up a Fleet Coordinator.
 Pass a skill directory that the coordinator's harness discovers.
 For a coordinator using Codex or Claude Code with their default user skill directories, use the applicable command from a Starfleet checkout:
 
@@ -26,11 +26,11 @@ python3 docs/fleet-coordinator/install.py --skills-dir "$HOME/.claude/skills"
 ```
 
 Use a coordinator-specific skill directory where the harness supports it.
-In a shared directory the skill can be visible to other sessions, so its instructions check the coordinator mandate before acting.
-The installer copies the maintained [Fleet handoff skill](skills/fleet-handoff/SKILL.md) into `fleet-handoff/SKILL.md` and prints the installed path.
-Read that file or ask the harness to list its skills to check discovery.
-Re-run the same installer to update a Starfleet-owned copy.
-To remove the skill, remove only the installed `fleet-handoff/SKILL.md` you own.
+In a shared directory the skills can be visible to other sessions, so each checks the coordinator mandate before acting.
+The installer copies the maintained [Fleet handoff](skills/fleet-handoff/SKILL.md) and [Fleet status](skills/fleet-status/SKILL.md) skills and prints their installed paths.
+Read the installed files or ask the harness to list its skills to check discovery.
+Re-run the same installer to update the Starfleet-owned copies.
+To remove the skills, remove the installed `fleet-handoff/SKILL.md` and `fleet-status/SKILL.md` you own.
 Installation creates no session registration, hook, worker, or assignment.
 
 ## Operate the fleet
@@ -41,6 +41,8 @@ Installation creates no session registration, hook, worker, or assignment.
   For an orchestrator replacement or custody transfer, follow the authorized [Replicator handoff guide](../../apps/replicator/guide.md).
 - **Context.** Verify the published checkpoint, recover it in the receiving session, and keep the assignment pointer current.
   Use the [Pattern Buffer checkpoint guide](../../apps/pattern-buffer/docs/checkpoints.md) for exact commands and evidence.
+- **Reporting.** Use [Fleet status](skills/fleet-status/SKILL.md) for top-of-hour daytime reports and a lane-by-lane overnight recap.
+  Set the fleet's time zone, reporting window and project destination in standing context.
 - **Communications.** Use native CMUX for agent coordination and the agreed human channel for decisions.
   Keep decisions and routine status in their designated channels, and verify receipt when someone is blocked on a handoff.
 

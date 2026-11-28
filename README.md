@@ -94,7 +94,7 @@ Implementers follow their parent's dispatch and task-replay instructions instead
 ## Fleet Coordinator
 
 Use the [Fleet Coordinator guide](docs/fleet-coordinator/README.md) when the operator assigns a session to coordinate work across lanes.
-Set up the coordinator's roadmap and reporting routes, then install the role-specific Fleet handoff skill from that guide.
+Set up the coordinator's roadmap and reporting routes, then install the role-specific handoff and status skills from that guide.
 
 ## Choose a component
 
