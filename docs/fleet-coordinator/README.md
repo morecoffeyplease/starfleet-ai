@@ -1,18 +1,18 @@
 # Fleet Coordinator
 
-A Fleet Coordinator manages work across agent lanes on behalf of the person who owns the roadmap.
+A Fleet Coordinator manages work across agent lanes on behalf of the operator who owns the roadmap.
 The coordinator keeps ownership, dependencies, handoffs, and status visible.
 Lane owners are accountable for implementation, review, verification, and readiness under their existing permissions.
 The coordinator helps owners apply existing requirements and routes decisions to the people authorized to make them.
 
 ## Set up the role
 
-Agree the roadmap source, dispatch priorities, lane identities, and approval and reporting routes with the roadmap owner.
+Agree the roadmap source, dispatch priorities, lane identities, and approval and reporting routes with the operator.
 Use the team's existing tracker, project board, or maintained work list.
 The operator can give the coordinator standing permission to run `/compact` and `/clear` for verified handoffs.
 Record the target roles, commands, and any limits with that grant so the coordinator can act while the operator is away.
 Agree how owners record their assignments and what counts as recipient acceptance before work starts.
-Record those choices in the coordinator's approved standing context and keep current work in the roadmap and owner checkpoints.
+Record those choices under `# fleet-coordinator` in the coordinator's approved standing context and keep current work in the roadmap and owner checkpoints.
 Use the [Starfleet setup checklist](../../README.md#set-up-tools-for-the-task-and-role) for the capabilities the coordinator actually needs.
 
 ### Set up the Fleet Coordinator Discord channel
@@ -29,12 +29,15 @@ Keep issue-specific decisions in their owning threads and routine reports at the
 ### Create the fleet checkpoint
 
 Give the coordinator its own [Pattern Buffer checkpoint](../../apps/pattern-buffer/docs/checkpoints.md) in the approved coordinator worktree.
-Initialize or reuse Pattern Buffer, enroll the exact native coordinator session as an orchestrator, and run `checkpoint-init` for that session.
+Use the [Pattern Buffer session enrollment instructions](../../apps/pattern-buffer/docs/session-enrollments.md) with `--role fleet-coordinator`.
+The coordinator receives `# shared` and its own role section.
+Run `checkpoint-init` for that session.
 Follow the component guide for its harness-specific setup and any companion enrollment.
 Use the [Fleet Coordinator checkpoint template](checkpoint-template.md) to fill the draft.
 Keep the template's required headings and replace the prompts with current facts or `None.`.
 Keep temporary operator requests under **Current ways of working**.
-Publish the first checkpoint with the fleet roster, roadmap location, active work, decisions, and holds.
+Follow the checkpoint update reminder for the exact job IDs, evidence, and holds needed to recover.
+Link to the roadmap and owner records for completed work and detailed evidence.
 Use `checkpoint-status` to verify publication and verify recovery in the exact coordinator session after a context reset.
 Keep each lane's checkpoint under its own owner.
 
