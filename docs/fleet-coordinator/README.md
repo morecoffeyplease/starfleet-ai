@@ -69,7 +69,8 @@ Installation creates no session registration, hook, worker, or assignment.
 - **Context.** Verify the published checkpoint, recover it in the receiving session, and keep the assignment pointer current.
   Use the [Pattern Buffer checkpoint guide](../../apps/pattern-buffer/docs/checkpoints.md) for exact commands and evidence.
 - **Reporting.** Use [Fleet status](skills/fleet-status/SKILL.md) for top-of-hour daytime reports and a lane-by-lane overnight recap.
-  Set the fleet's time zone, reporting window and project destination in standing context.
+  Set the fleet's time zone, reporting window, roadmap and project destination in standing context.
+  Reconcile evidence-backed lane changes in the configured roadmap before publishing each report.
   Ask lane orchestrators what is blocking them and resolve coordination blockers within your authority.
   Ask the orchestrator to flag any blocker you cannot resolve to the operator through the agreed decision channel.
 - **Model preferences.** Maintain the fleet's approved [Model Preferences](../../apps/model-preferences/README.md) profiles and lane mappings.

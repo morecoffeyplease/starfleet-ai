@@ -47,15 +47,19 @@ An ad hoc report needs no timers.
    If the coordinator cannot resolve a blocker, ask the orchestrator to flag it to the operator through the configured decision channel.
    Use an owner reply or verified tracker evidence, and mark any stale or missing lane update clearly.
    Describe outcomes and concrete holds, and distinguish a missing reply from a confirmed blocker.
-3. Link each issue and PR on first mention where its URL can be verified.
+3. Reconcile the configured roadmap with verified lane changes before each report.
+   Update the existing items' status, owner, or dispatch state when the evidence and your authority support the change.
+   Keep the operator's priorities and holds in force.
+   If you cannot write to the roadmap, report any pending changes in the status update.
+4. Link each issue and PR on first mention where its URL can be verified.
    Add check-run or evidence links when useful and accessible to the report audience.
    Keep private evidence and decision-thread links in their approved channels.
-4. Publish one update for the dated slot on the configured project board if it is available and authorized.
+5. Publish one update for the dated slot on the configured project board if it is available and authorized.
    For example, use GitHub Project Status updates when that destination is configured.
    If board posting is unavailable, give the same report in the owning chat.
    If submission might already have succeeded, check readback before retrying or switching channels.
    Keep timely decisions and pings in the fleet's designated decision channel.
-5. Verify the posted update or record chat delivery in the existing reporting record.
+6. Verify the posted update or record chat delivery in the existing reporting record.
    For an authorized unattended cadence, ensure the next wake is armed.
 
 ## Report format
