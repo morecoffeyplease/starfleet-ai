@@ -14,6 +14,15 @@ Agree how owners record their assignments and what counts as recipient acceptanc
 Record those choices in the coordinator's approved standing context and keep current work in the roadmap and owner checkpoints.
 Use the [Starfleet setup checklist](../../README.md#set-up-tools-for-the-task-and-role) for the capabilities the coordinator actually needs.
 
+### Create the fleet checkpoint
+
+Give the coordinator its own [Pattern Buffer checkpoint](../../apps/pattern-buffer/docs/checkpoints.md) in the approved coordinator worktree.
+Initialize or reuse Pattern Buffer, enroll the exact native coordinator session as an orchestrator, and run `checkpoint-init` for that session.
+Follow the component guide for its harness-specific setup and any companion enrollment.
+Publish the first checkpoint with the fleet roster, roadmap location, active work, decisions, and holds.
+Use `checkpoint-status` to verify publication and verify recovery in the exact coordinator session after a context reset.
+Keep each lane's checkpoint under its own owner.
+
 ## Install the coordinator skills
 
 Install both skills when setting up a Fleet Coordinator.
@@ -43,6 +52,15 @@ Installation creates no session registration, hook, worker, or assignment.
   Use the [Pattern Buffer checkpoint guide](../../apps/pattern-buffer/docs/checkpoints.md) for exact commands and evidence.
 - **Reporting.** Use [Fleet status](skills/fleet-status/SKILL.md) for top-of-hour daytime reports and a lane-by-lane overnight recap.
   Set the fleet's time zone, reporting window and project destination in standing context.
+- **Model preferences.** Maintain the fleet's approved [Model Preferences](../../apps/model-preferences/README.md) profiles and lane mappings.
+  Verify each registered lane's exact owner and profile adoption, and route policy changes to the operator.
+- **Availability.** Maintain [Away Mode](../../apps/away-mode/guide.md) enrollment for the registered lanes and use its current context for human-contact routing.
+  A presence transition requires direct operator intent.
+- **Starfleet maintenance.** Establish approved orchestrator lanes for Starfleet tools when they need ongoing stewardship.
+  Give each owner a scoped tool or workstream, exact bindings, and a route to report release or operational issues.
+  Coordinate changes to shared runtimes and workers with their owners.
+- **Tool health.** Use [Starfleet Doctor](../../apps/starfleet/README.md) and component diagnostics to check shared workers and exact lane bindings.
+  For tools such as [Hailing Frequencies](../../apps/hailing-frequencies/README.md), distinguish a fresh worker scan from actual delivery and escalate persistent gaps to the tool owner.
 - **Communications.** Use native CMUX for agent coordination and the agreed human channel for decisions.
   Keep decisions and routine status in their designated channels, and verify receipt when someone is blocked on a handoff.
 
