@@ -24,9 +24,12 @@ Skill discovery alone grants no assignment, resource, merge, or production autho
    Record whether work must wait for recovery and acceptance before starting.
    A draft or a publication timestamp alone is insufficient.
 4. Choose `/compact` for continuity or `/clear` for a clean break where a native harness supports it and the fleet has agreed to use it.
-   Let the authorized actor take that action at an idle boundary with an empty prompt.
-   Preserve live work and human input.
-   If the context action or recovery remains unavailable, hold the handoff and state the concrete gap.
+   If the operator grants the coordinator standing permission for these commands, use the supported guarded submit on the exact receiving pane without asking again for each handoff.
+   Check the live owner is idle, the visible prompt is empty, and no draft, permission dialog, or human-input hold is present.
+   Treat a suggestion as an empty prompt only when the supported interface distinguishes it or the operator confirms it.
+   Preserve live work, never force submission, and honor any refusal from the native tool.
+   Without that grant, have the authorized actor take the action.
+   If context or input is ambiguous, or if recovery remains unavailable, hold the handoff and state the concrete gap.
    Verify the receiving session's current binding and its recovery of the published checkpoint and applicable required reads.
 5. Update the roadmap ownership and the lane's assigned-work pointer through their supported paths.
    Retain standing mission and policy unless the operator approves a reviewed update.

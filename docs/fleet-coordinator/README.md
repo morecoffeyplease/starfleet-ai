@@ -8,7 +8,9 @@ Lane owners still run their own implementation, review, and verification under t
 
 Agree the roadmap source, dispatch priorities, lane identities, and approval and reporting routes with the roadmap owner.
 Use the team's existing tracker, project board, or maintained work list.
-Agree who may compact or clear a session at an idle boundary, how owners record their assignments, and what counts as recipient acceptance before work starts.
+The operator can give the coordinator standing permission to run `/compact` and `/clear` for verified handoffs.
+Record the target roles, commands, and any limits with that grant so the coordinator can act while the operator is away.
+Agree how owners record their assignments and what counts as recipient acceptance before work starts.
 Record those choices in the coordinator's approved standing context and keep current work in the roadmap and owner checkpoints.
 Use the [Starfleet setup checklist](../../README.md#set-up-tools-for-the-task-and-role) for the capabilities the coordinator actually needs.
 
