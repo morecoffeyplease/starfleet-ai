@@ -1,7 +1,7 @@
 # Pattern Buffer guide
 
 Pattern Buffer restores approved worktree context to Claude Code and Codex at startup, resume and recovery, with an opt-in OpenCode context plugin pilot.
-It can also remind enrolled orchestrators to refresh a private checkpoint as context fills.
+It reminds enrolled checkpoint owners as context fills.
 It is a local Python CLI with no daemon, database or model-based role detection.
 It requires Python 3.10 or newer, Git, and macOS or Linux.
 
@@ -130,7 +130,7 @@ Unregistered worktrees emit no context.
 ## Required reads
 
 The worktree owner may register a reviewed manifest that names each required document, its absolute or home-relative path, and its applicable roles.
-An entry applies to `orchestrator`, `implementer`, or both roles.
+An entry applies to the roles you list, using `orchestrator`, `implementer`, or `fleet-coordinator`.
 For example:
 
 ```json
@@ -239,12 +239,12 @@ pattern-buffer --cwd /absolute/worktree compose \
   --harness codex --session SESSION_UUID
 ```
 
-The rules file must contain `# shared`, `# implementer`, and `# orchestrator` sections.
-It may end with `# confirmation`.
-The mission file must contain `# shared` and may include either role section.
+The rules file must contain `# shared`, `# implementer`, and `# orchestrator` sections and may end with `# confirmation`.
+The mission file must contain `# shared` and may include any role section.
+Include `# fleet-coordinator` in the rules or mission when preparing Fleet Coordinator context.
 Mission text comes before rules text in each section.
 The confirmation section comes only from the rules file.
-The command reports the input and output SHA-256 digests, paragraph byte counts, and exact rendered budgets for both roles.
+The command reports the input and output SHA-256 digests, paragraph byte counts, and exact rendered budgets for the supplied roles.
 It reuses the 8192-byte renderer and requires at least 1024 bytes of remaining headroom per role by default.
 Pass `--harness` and `--session` to calculate a future session-enrollment budget against the existing destination path.
 That calculation is a preview until you use the normal reviewed enrollment command.
@@ -294,7 +294,7 @@ Hook output remains configuration evidence, not proof that the harness loaded or
 ## Confirmation and review guidance
 
 The default context template ends with a `# confirmation` section.
-Pattern Buffer appends that section after the selected role for implementers, orchestrators, and unassigned sessions.
+Pattern Buffer appends that section after the selected role, or after shared context for unassigned sessions.
 The section counts toward the 8192-byte standing-context budget.
 The footer asks agents to repeat the shared four-line restatement in their own chat.
 Legacy custom contexts without `# confirmation` receive the same restatement after the runtime PStack reminder.
@@ -312,11 +312,12 @@ That notice uses Pattern Buffer's existing SessionStart standing-context injecti
 Read the [published guidance attestation guide](../starfleet-policy-guard/guide.md#published-guidance-attestations) for the owner-enabled packet, rendering and exact-comment checks.
 The delivery seat does not infer repair-round decisions from those records or enforce unrelated work outside covered ready and merge paths.
 
-## Checkpoints for orchestrators
+## Checkpoints for orchestrators and Fleet Coordinators
 
 If several agents share this worktree with different missions, first use `session-enroll --harness HARNESS --session SESSION_UUID --context-file /absolute/private/reviewed-standing.md`.
 It creates an ignored session-named file that completely replaces the worktree context for that session.
-Keep the separate checkpoint for current implementation state.
+Keep the separate checkpoint for current work and recovery.
+Use `--role fleet-coordinator` with a reviewed `# fleet-coordinator` section.
 Use `status --harness HARNESS --session SESSION_UUID` to inspect the selected file; missing or invalid required files emit a blocking stop-and-notify alarm instead of borrowing another mission.
 Use `enrollment-release` and `enrollment-adopt` for an explicitly authorized successor, preserving exact identity and outgoing timer cancellation.
 If a required binding is missing, invalid or inactive, pause product work and inspect `enrollment-status --harness HARNESS --session SESSION_UUID`.
@@ -333,7 +334,7 @@ Use `reliability --json` for structured evidence and `reliability-config --reten
 Emission, submission, receipt and publication are different facts; note accuracy and model obedience are not inferred.
 
 Checkpoint enrollment is opt-in and does not assign a role.
-Only an enrolled orchestrator can publish a checkpoint.
+Primary sessions assigned to `orchestrator` or `fleet-coordinator` can enroll and publish a checkpoint.
 The initial call is a read-only take-stock briefing:
 
 ```sh

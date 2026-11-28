@@ -23,7 +23,9 @@ import unicodedata
 import uuid
 from urllib.parse import quote, unquote, urlsplit
 
-ROLES = ("implementer", "orchestrator")
+BASE_ROLES = ("implementer", "orchestrator")
+ROLES = (*BASE_ROLES, "fleet-coordinator")
+CHECKPOINT_ROLES = ("orchestrator", "fleet-coordinator")
 HARNESS_CHOICES = ("claude", "codex", "opencode")
 _BINDING_UNSET = object()
 LIMIT = 8192
@@ -377,6 +379,18 @@ Assess the next round afresh; confirm mission/tracker and actual successor bindi
   Delegated ≠ completed.
 
 **Pattern Buffer checkpoints:** if enrolled, maintain the registered private note after meaningful changes; read/reconcile it on recovery. Path, Git hygiene and controls: apps/pattern-buffer/docs/checkpoints.md
+
+# fleet-coordinator
+- Keep fleet priorities, lane ownership, dependencies, handoffs, and operator decisions visible.
+- Use the approved roadmap, reporting cadence, and operator contact route.
+- Ask lane owners about blockers.
+Resolve Fleet-owned blockers and route decisions to the operator through the lane owner.
+- Delegate Starfleet tooling updates to the responsible owner.
+Gather evidence of recurring problems and propose fixes that make existing requirements easier to follow.
+- Track handoff acceptance and preserve grants and holds.
+Lane owners remain responsible for delivery and verification.
+- Keep your own Pattern Buffer checkpoint current.
+See the Fleet Coordinator guide for setup, handoffs, and reporting.
 
 # confirmation
 Restate the four lines above.
@@ -1187,7 +1201,8 @@ def sections_text(text):
             if not result and current != "shared":
                 raise ValueError("context must begin with # shared")
             if current not in ("shared", *ROLES, "confirmation") or current in result:
-                raise ValueError("use each exact heading once: # shared, # implementer, # orchestrator, optional final # confirmation")
+                raise ValueError("use each exact heading once: # shared, # implementer, # orchestrator, "
+                                 "# fleet-coordinator, optional final # confirmation")
             result[current] = []
         elif current is not None:
             result[current].append(line)
@@ -1201,13 +1216,15 @@ def sections_text(text):
 def compose_sections(rules_text, mission_text):
     rules = sections_text(rules_text)
     mission = sections_text(mission_text)
-    required = ("shared", *ROLES)
+    required = ("shared", *BASE_ROLES)
     if any(section not in rules for section in required):
         raise ValueError("rules must include # shared, # implementer, and # orchestrator")
     if "confirmation" in mission:
-        raise ValueError("mission may include # shared, # implementer, and # orchestrator only")
+        raise ValueError("mission may include # shared and role sections only")
     result = {}
-    for section in required:
+    for section in ("shared", *ROLES):
+        if section not in required and section not in mission and section not in rules:
+            continue
         pieces = [text for text in (mission.get(section, ""), rules.get(section, "")) if text]
         result[section] = "\n\n".join(pieces)
     if "confirmation" in rules:
@@ -1240,6 +1257,8 @@ def _paragraph_parts(text):
 def paragraph_accounting(mission, rules, content):
     accounting = {}
     for role in ROLES:
+        if role not in content:
+            continue
         selected = ["shared", role]
         if content.get("confirmation"):
             selected.append("confirmation")
@@ -1626,8 +1645,9 @@ def compose_report(root, gitdir, args):
     reference_report = reference_check(output_data.decode("utf-8"), output, root)
     reference_errors = reference_report["errors"]
     reference_warnings = reference_report["warnings"]
+    required_role = binding.role if binding is not None else None
     current_preview = standing_context_budgets(root, output, args.harness, session, args.agent,
-                                               "composition preview", content)
+                                               "composition preview", content, required_role=required_role)
     current_preview.update(exact_session=bool(args.session),
                            session_basis="requested exact session" if args.session else
                            "validation placeholder session",
@@ -1637,13 +1657,14 @@ def compose_report(root, gitdir, args):
         target_path = Path(binding.path) if binding is not None else Path(
             auxiliary("sessions")._session_path(root, args.harness, normalized_session))
         future_recipient = standing_context_budgets(root, target_path, args.harness, session, "",
-                                                    "session enrollment", content)
+                                                    "session enrollment", content,
+                                                    required_role=required_role)
         future_recipient.update(exact_session=True,
                                 budget_calculated=True,
                                 binding_state=binding.state if binding is not None else "not_enrolled",
                                 meaning="Prospective session-enrollment budget. Publication still requires the reviewed session-enroll route.")
     accounting = paragraph_accounting(mission_sections, rules_sections, content)
-    for role in ROLES:
+    for role in accounting:
         if accounting[role]["content_bytes"] != current_preview["roles"][role].get("content_bytes"):
             raise ValueError(f"{role} paragraph accounting did not match the existing rendered budget")
         accounting[role].update(header_bytes=current_preview["roles"][role]["header_bytes"],
@@ -1759,7 +1780,7 @@ def current_context_budgets(root, gitdir, harness, session, agent="", binding=_B
         raise ValueError("registered context file is missing, unsafe, or changed outside reviewed publication")
     content = sections_text(raw)
     report = standing_context_budgets(root, source, harness, session, agent, origin, content,
-                                      include_unassigned=role is None)
+                                      include_unassigned=role is None, required_role=role)
     return {
         "ok": all(budget.get("ok", False) for budget in report["roles"].values()),
         "worktree": str(root),
@@ -2246,11 +2267,11 @@ def checkpoint_handoff_report(root, gitdir, harness, session, role, role_source=
             "detail": "The exact-session role could not be resolved, so checkpoint ownership cannot be determined.",
             "next_action": "Use this supported command from the exact owner session: " + command,
         }
-    if role != "orchestrator":
+    if role not in CHECKPOINT_ROLES:
         return {
             "state": "not_applicable", "required": False,
             "owner": {"worktree": str(root), "harness": harness, "session": session},
-            "detail": "This session does not resolve to the orchestrator role, so no checkpoint is expected here.",
+            "detail": "This role is ineligible for a private checkpoint.",
             "next_action": "No checkpoint action is needed for this role.",
         }
     helper = checkpoints()
@@ -2392,11 +2413,12 @@ def handoff_report(root, gitdir, config_path, harness, session, explicit_setting
             role, origin, _ = resolve_role(root, gitdir, config, harness, session, binding=binding)
             resolved_role = {"role": role, "source": origin}
             checks["resolved_role"] = {
-                "ok": role == "orchestrator",
+                "ok": role in CHECKPOINT_ROLES,
                 **resolved_role,
-                "detail": (f"Resolved role is orchestrator from {origin}." if role == "orchestrator" else
-                           f"Resolved role is {role or 'unassigned'} from {origin}; expected orchestrator."),
-                "next_action": ("No role change is needed." if role == "orchestrator" else
+                "detail": (f"Resolved role is {role} from {origin}." if role in CHECKPOINT_ROLES else
+                           f"Resolved role is {role or 'unassigned'} from {origin}; "
+                           "expected orchestrator or fleet-coordinator."),
+                "next_action": ("No role change is needed." if role in CHECKPOINT_ROLES else
                                 "Use the session's already-approved role through the supported assign or enrollment command."),
             }
         except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
@@ -2761,9 +2783,12 @@ def render_standing_details(root, source, harness, session, agent, role, origin,
 
 
 def standing_context_budgets(root, source, harness, session, agent, origin, content,
-                             include_unassigned=False):
+                             include_unassigned=False, required_role=None):
     roles = {}
-    selected_roles = ROLES + ((None,) if include_unassigned else ())
+    selected_roles = tuple(role for role in ROLES
+                           if role in BASE_ROLES or role in content or role == required_role)
+    if include_unassigned:
+        selected_roles += (None,)
     for role in selected_roles:
         label = role or "unassigned"
         try:
@@ -2798,7 +2823,7 @@ def context_validator(root, harness, session):
             raise ValueError(f"standing context source exceeds {FILE_LIMIT} bytes")
         content = sections_text(text)
         report = standing_context_budgets(root, destination, harness, session, "",
-                                          "session enrollment", content)
+                                          "session enrollment", content, required_role=role)
         validate.last_report = report
         errors = [f"{selected}: {budget['detail']}" for selected, budget in report["roles"].items()
                   if not budget["ok"]]
@@ -2889,10 +2914,16 @@ def session_command(root, gitdir, args):
         old_path = state_path(gitdir, args.harness, args.session)
         if old_path.exists() and json.loads(bounded(old_path, FILE_LIMIT)).get("task_id"):
             raise ValueError("a dispatched task cannot be replaced by a session enrollment")
+        role = args.role
+        if role is None and args.reviewed_update:
+            current = store.lookup_readonly(root, gitdir, args.harness, args.session)
+            if current is None or current.state != "active":
+                raise ValueError("reviewed update requires this exact session's active enrollment")
+            role = current.role
         ensure_session_ignore(root, gitdir)
         validator = context_validator(root, args.harness, args.session)
         binding = store.enroll(root, gitdir, args.harness, args.session,
-                               args.context_file, args.role, validator,
+                               args.context_file, role or "orchestrator", validator,
                                reviewed_update=args.reviewed_update, evidence=args.evidence)
     elif args.command == "enrollment-release":
         require_own_session(args.harness, args.session)
@@ -2917,17 +2948,25 @@ def session_command(root, gitdir, args):
                                 args.next_harness, args.next_session, args.evidence, timers_safe=True)
     elif args.command == "enrollment-adopt":
         require_own_session(args.harness, args.session)
+        role = args.role
+        if role is None:
+            current = store.lookup_readonly(root, gitdir, args.harness, args.session)
+            if (current is None or current.enrollment_id != args.enrollment_id
+                    or current.state not in ("pending", "active")):
+                raise ValueError("adoption must match the exact pending successor")
+            role = current.role
         helper = checkpoints()
+        needs_checkpoint = role in CHECKPOINT_ROLES
         # Review is explicit; do not silently adopt an old owner's checkpoint state or authority.
-        if args.role == "orchestrator":
+        if needs_checkpoint:
             if not args.checkpoint_file:
-                raise ValueError("orchestrator adoption requires a fresh reviewed --checkpoint-file")
+                raise ValueError(f"{role} adoption requires a fresh reviewed --checkpoint-file")
             text = helper._note_body(bounded(Path(args.checkpoint_file).expanduser().absolute(), helper.NOTE_LIMIT))
             helper._validate_note(text)
         ensure_session_ignore(root, gitdir)
         validator = context_validator(root, args.harness, args.session)
         binding = store.adopt(root, gitdir, args.enrollment_id, args.harness, args.session,
-                              args.context_file, args.role, args.evidence,
+                              args.context_file, role, args.evidence,
                               validator)
         # Successor checkpoints are initialized through their normal exact-owner enrollment,
         # not by copying the predecessor's private metadata or timers.
@@ -2936,10 +2975,10 @@ def session_command(root, gitdir, args):
         return {"enrollment": binding_report(binding),
                 "standing_context_budgets": validator.last_report,
                 "reviewed_checkpoint_file": args.checkpoint_file,
-                "checkpoint_setup_required": args.role == "orchestrator",
+                "checkpoint_setup_required": needs_checkpoint,
                 "next_command": (shlex.join(["pattern-buffer", "--cwd", str(root), "checkpoint-enroll",
                     "--harness", args.harness, "--session", args.session, "--file", args.checkpoint_file])
-                    if args.role == "orchestrator" else shlex.join(["pattern-buffer", "--cwd", str(root),
+                    if needs_checkpoint else shlex.join(["pattern-buffer", "--cwd", str(root),
                         "preview", "--harness", args.harness, "--session", args.session])),
                 "authority_note": "Adoption preserves existing authority only; reception is unverified."}
     record_event(root, "enrollment." + args.command, args.harness, args.session,
@@ -3315,7 +3354,7 @@ def starfleet_diagnostic_report(root, gitdir, config_path, args):
 
     if not exact_session or binding is None:
         checks["checkpoint"] = "unknown" if not exact_session else "not_applicable"
-    elif binding.role != "orchestrator":
+    elif binding.role not in CHECKPOINT_ROLES:
         checks["checkpoint"] = "not_applicable"
     else:
         helper = checkpoints()
@@ -3498,7 +3537,8 @@ def main():
         if name in ("session-enroll", "enrollment-adopt"):
             cmd.add_argument("--context-file", "--file", required=True,
                              help="reviewed standing source; separate from the current-state checkpoint")
-            cmd.add_argument("--role", choices=ROLES, default="orchestrator")
+            cmd.add_argument("--role", choices=ROLES,
+                             help="defaults to orchestrator for new enrollments and preserves the role on update or adoption")
         if name == "session-enroll":
             cmd.add_argument("--reviewed-update", action="store_true",
                              help="replace or restore this owner's approved source; requires --evidence")
@@ -3511,7 +3551,7 @@ def main():
             cmd.add_argument("--next-harness", choices=("claude", "codex"), required=True)
             cmd.add_argument("--next-session", required=True)
         if name == "enrollment-adopt":
-            cmd.add_argument("--checkpoint-file", help="fresh reviewed incoming note; required for orchestrators")
+            cmd.add_argument("--checkpoint-file", help="fresh reviewed incoming note; required for orchestrators and fleet coordinators")
     cmd = sub.add_parser("reliability", help="summarize bounded local lifecycle events, not model comprehension")
     cmd.add_argument("--since", default="7d", help="report window, for example 7d or 24h (default: 7d)")
     cmd.add_argument("--json", action="store_true", dest="json_output",
@@ -3520,7 +3560,7 @@ def main():
     cmd.add_argument("--retention-days", type=int, help="owned telemetry age limit (default: 30 days)")
     cmd.add_argument("--max-bytes", type=int, help="per-worktree owned telemetry cap (default: 20971520 bytes)")
     for name in ("validate", "doctor"):
-        cmd = sub.add_parser(name, help="lint both roles and report exact header/content budgets; not delivery or hook trust")
+        cmd = sub.add_parser(name, help="lint role sections and report exact header/content budgets; not delivery or hook trust")
         cmd.add_argument("--harness", choices=("claude", "codex"), default="codex")
         cmd.add_argument("--session", default="validation", help="session identity to include in the budget")
         cmd.add_argument("--agent", default="")
@@ -3559,9 +3599,9 @@ def main():
     cmd.add_argument("--runtime-dir", help="explicit installed runtime directory")
     cmd.add_argument("--prepare-restart", action="store_true", help="prepare removal of legacy native hook copies without changing an existing checkpoint")
     for name in ("checkpoint-init", "checkpoint-config", "checkpoint-save", "checkpoint-status", "checkpoint-read"):
-        cmd = sub.add_parser(name, help="manage a private orchestrator checkpoint; see docs/checkpoints.md")
+        cmd = sub.add_parser(name, help="manage a private orchestrator or fleet coordinator checkpoint; see docs/checkpoints.md")
         cmd.add_argument("--harness", choices=HARNESS_CHOICES, required=True)
-        cmd.add_argument("--session", required=True, help="exact native orchestrator session ID")
+        cmd.add_argument("--session", required=True, help="exact native checkpoint owner session ID")
         if name in ("checkpoint-init", "checkpoint-config"):
             cmd.add_argument("--compact-at", type=float, help="operator-confirmed compaction percentage on this harness's usage scale")
             cmd.add_argument("--lead-points", type=float)
@@ -3922,7 +3962,9 @@ def main():
                             handle.write(compose_template(profile.get("fragment") if profile else None))
                     except FileExistsError:
                         source_existed = True
-                sections(source)
+                content = sections(source)
+                if args.default_role == "fleet-coordinator" and args.default_role not in content:
+                    raise ValueError("add # fleet-coordinator to the existing context before selecting that default role")
                 updated = {**previous, "version": 1, "root": str(root),
                            "default_role": args.default_role if args.default_role is not None
                            else previous.get("default_role"),

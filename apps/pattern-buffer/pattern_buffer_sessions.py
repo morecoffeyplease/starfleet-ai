@@ -24,7 +24,7 @@ MAX_EVENTS = 2048
 MAX_EVIDENCE_BYTES = 1024
 LOCK_TIMEOUT_SECONDS = 5
 HARNESS_NAMES = ("claude", "codex", "opencode")
-ROLE_NAMES = ("implementer", "orchestrator")
+ROLE_NAMES = ("implementer", "orchestrator", "fleet-coordinator")
 
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z")
 _SAFE_SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
@@ -246,7 +246,7 @@ def _harness(value):
 
 def _role(value):
     if value not in ROLE_NAMES:
-        raise ValueError("role must be implementer or orchestrator")
+        raise ValueError("role must be one of: " + ", ".join(ROLE_NAMES))
     return value
 
 

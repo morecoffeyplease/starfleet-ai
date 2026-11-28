@@ -122,6 +122,21 @@ class ComposeCliTests(unittest.TestCase):
         self.assertEqual(future["roles"], validator.last_report["roles"])
         self.assertEqual(future["source"], str(target))
 
+    def test_optional_fleet_coordinator_mission_preserves_role_isolation(self):
+        self.write_inputs("\n# fleet-coordinator\nFleet coordination mission.\n")
+        output = self.base / "composed-fleet.md"
+        result = self.compose(output, "--session", "fixture-session")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = self.json_result(result)
+        self.assertTrue(report["future_recipient"]["roles"]["fleet-coordinator"]["ok"])
+        self.register(output.read_text(encoding="utf-8"))
+        fleet = self.cli("preview", "--harness", "codex", "--session", "fixture-session",
+                         "--role", "fleet-coordinator")
+        self.assertEqual(fleet.returncode, 0, fleet.stderr)
+        self.assertIn("Fleet coordination mission.", fleet.stdout)
+        self.assertNotIn("RULE ORCHESTRATOR", fleet.stdout)
+        self.assertNotIn("RULE IMPLEMENTER", fleet.stdout)
+
     def test_headroom_is_exact_and_prevents_output(self):
         output = self.base / "first.md"
         result = self.compose(output, "--session", "fixture-session", "--min-headroom", "0")
