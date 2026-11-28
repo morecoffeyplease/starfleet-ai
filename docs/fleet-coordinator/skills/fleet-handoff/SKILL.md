@@ -19,8 +19,9 @@ Skill discovery alone grants no assignment, resource, merge, or production autho
 2. Identify the current and intended owners by exact native session and surface.
    Check for live jobs, held decisions, and shared writers.
    For ownership or custody transfers, use the applicable tool's supported workflow before transferring its resources.
-3. Ask the lane owner to rewrite and publish the checkpoint for the handoff.
-   Verify the published version includes prior work, the next task or proposed assignment, active jobs and evidence, and the approvals or holds that must survive.
+3. Ask the receiving lane owner to rewrite and publish its checkpoint with the specific new assignment before any context reset.
+   Verify it names the agreed work, its scope and next action, and carries forward relevant prior work, active jobs, evidence, and holds.
+   Record whether work must wait for recovery and acceptance before starting.
    A draft or a publication timestamp alone is insufficient.
 4. Choose `/compact` for continuity or `/clear` for a clean break where a native harness supports it and the fleet has agreed to use it.
    Let the authorized actor take that action at an idle boundary with an empty prompt.
