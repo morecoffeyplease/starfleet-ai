@@ -19,7 +19,23 @@ Read the operator-approved settings from the coordinator's standing context or c
 
 Use the existing cadence when those settings are already agreed.
 If a setting is missing, resolve it from the standing plan or ask the operator once.
-Use supported scheduled continuations, such as Temporal Beacon if available, when a wake is needed.
+The board is optional.
+Use the owning chat when no board is configured.
+
+## Arm unattended reports
+
+When the operator requests an unattended cadence, inspect and reuse existing timers for the exact coordinator session before scheduling anything.
+If the next authorized slot has no covered wake, schedule it through the configured scheduler or use Temporal Beacon if installed.
+Follow its maintained guide and use an absolute due time resolved in the fleet's time zone, including the applicable UTC offset.
+Use a stable request ID for the dated slot and include its destination and evidence location in the continuation.
+If owner collection needs lead time, schedule one prep wake as well.
+Check the resolved due time and intended delivery coverage before claiming the report is armed.
+
+At the last daytime report, arm the next night-end recap instead of an overnight hourly timer.
+At the recap, resume the configured daytime slots.
+Keep continuation receipt separate from report publication.
+When a wake is held or unsupported, explain the actual gap and keep the cadence on record.
+An ad hoc report needs no timers.
 
 ## Collect and publish
 
@@ -38,7 +54,7 @@ Use supported scheduled continuations, such as Temporal Beacon if available, whe
    If submission might already have succeeded, check readback before retrying or switching channels.
    Keep timely decisions and pings in the fleet's designated decision channel.
 5. Verify the posted update or record chat delivery in the existing reporting record.
-   Schedule the next authorized slot, or the night-end recap after the last daytime report.
+   For an authorized unattended cadence, ensure the next wake is armed.
 
 ## Report format
 
