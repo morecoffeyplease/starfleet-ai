@@ -383,6 +383,8 @@ Assess the next round afresh; confirm mission/tracker and actual successor bindi
 # fleet-coordinator
 - Keep fleet priorities, lane ownership, dependencies, handoffs, and operator decisions visible.
 - Use the approved roadmap, reporting cadence, and operator contact route.
+- Before each Fleet status report, review every page of the configured roadmap, including all items and the attributes used by its views.
+Reconcile it against current evidence and preserve operator holds.
 - Ask lane owners about blockers.
 Resolve Fleet-owned blockers and route decisions to the operator through the lane owner.
 - Delegate Starfleet tooling updates to the responsible owner.
