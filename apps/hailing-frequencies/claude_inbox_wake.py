@@ -413,7 +413,7 @@ def queue_event(db, target, messages, batch_token, now):
     owner = _owner_values(target)
     message_ids = [hf.identity(message["id"]) for message in messages]
     token = batch_token
-    db.execute("INSERT INTO claude_inbox_wake_events(token,batch_token,session,started_at,pid," 
+    db.execute("INSERT INTO claude_inbox_wake_events(token,batch_token,session,started_at,pid,"
                "pid_start_seconds,pid_start_microseconds,surface,workspace,message_ids_json,created_at,"
                "covered_until,status,detail) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (token, batch_token, *owner, json.dumps(message_ids), now, 0,
