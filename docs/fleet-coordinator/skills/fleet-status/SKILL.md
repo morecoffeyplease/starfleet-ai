@@ -69,14 +69,18 @@ An ad hoc report needs no timers.
 
 ## Report format
 
+Include **Needs Your Attention** in every daytime report, night-end recap, and ad hoc report, whether published on the board or in chat.
+List only open, actionable items appropriate for the report audience.
+When there are none, use `Nothing needs your attention.` as the section's only line.
+
 ```markdown
 **[Date, local time and time zone] | [Fleet]**
 
 [Changes since the preceding report, or the overnight window and outcomes.]
 
-**Needs your attention**
+**Needs Your Attention**
 
-[Optional. Include only decisions or requests that are still open and appropriate for this audience.]
+Nothing needs your attention.
 
 **Per Worktree Breakdown**
 
