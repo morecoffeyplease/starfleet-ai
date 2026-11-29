@@ -205,6 +205,83 @@ class ClaudeInboxWakeTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "CMUX_SURFACE_ID"):
                     wake._native_caller_record(self.app, self.target, self.target["session"], reader=reader)
 
+    def test_hook_caller_accepts_exact_bun_claude_exe_process(self):
+        hook_dir = self.root / "claude-exe-hooks"
+        hook_dir.mkdir()
+        self.host.hook_directory = hook_dir
+        record = {
+            "surfaceId": self.target["surface"], "workspaceId": self.target["workspace"],
+            "startedAt": self.target["started_at"], "pid": 4321,
+            "pidStartSeconds": 100, "pidStartMicroseconds": 12, "agentLifecycle": "idle",
+        }
+        store_path = hook_dir / "claude-hook-sessions.json"
+        store_path.write_text(json.dumps({
+            "sessions": {self.target["session"]: record},
+            "activeSessionsBySurface": {self.target["surface"]: {"sessionId": self.target["session"]}},
+        }), encoding="utf-8")
+        store_path.chmod(0o600)
+
+        def reader(pid):
+            if pid == 4321:
+                return (1, b"claude.exe", 100, 12)
+            if pid == 7000:
+                return (4321, b"python", 1, 0)
+            return None
+
+        environ = {
+            "CMUX_AGENT_LAUNCH_KIND": "claude",
+            "CLAUDE_CODE_SESSION_ID": self.target["session"],
+            "CMUX_SURFACE_ID": self.target["surface"],
+            "CMUX_WORKSPACE_ID": self.target["workspace"],
+        }
+        with patch.dict(os.environ, environ), patch("claude_inbox_wake.os.getppid", return_value=7000):
+            got, _sessions = wake._native_caller_record(
+                self.app, self.target, self.target["session"], reader=reader)
+
+        self.assertEqual(got, record)
+
+    def test_process_name_alias_still_requires_exact_claude_birth_and_caller(self):
+        expected = (4321, 100, 12)
+        for process in ((1, b"python", 100, 12), (1, b"claude.exe", 101, 12)):
+            with self.subTest(process=process), self.assertRaisesRegex(
+                    ValueError, "Exact enrolled Claude process is no longer live"):
+                wake._require_process_live(self.target, lambda _pid, process=process: process)
+
+        hook_dir = self.root / "replacement-hooks"
+        hook_dir.mkdir()
+        self.host.hook_directory = hook_dir
+        record = {
+            "surfaceId": self.target["surface"], "workspaceId": self.target["workspace"],
+            "startedAt": self.target["started_at"], "pid": expected[0],
+            "pidStartSeconds": expected[1], "pidStartMicroseconds": expected[2],
+            "agentLifecycle": "idle",
+        }
+        store_path = hook_dir / "claude-hook-sessions.json"
+        store_path.write_text(json.dumps({
+            "sessions": {self.target["session"]: record},
+            "activeSessionsBySurface": {self.target["surface"]: {"sessionId": self.target["session"]}},
+        }), encoding="utf-8")
+        store_path.chmod(0o600)
+
+        def reader(pid):
+            if pid == expected[0]:
+                return (1, b"claude.exe", *expected[1:])
+            if pid == 7000:
+                return (9999, b"python", 1, 0)
+            if pid == 9999:
+                return (expected[0], b"claude.exe", 200, 13)
+            return None
+
+        environ = {
+            "CMUX_AGENT_LAUNCH_KIND": "claude",
+            "CLAUDE_CODE_SESSION_ID": self.target["session"],
+            "CMUX_SURFACE_ID": self.target["surface"],
+            "CMUX_WORKSPACE_ID": self.target["workspace"],
+        }
+        with patch.dict(os.environ, environ), patch("claude_inbox_wake.os.getppid", return_value=7000):
+            with self.assertRaisesRegex(ValueError, "differs from the exact enrolled process"):
+                wake._native_caller_record(self.app, self.target, self.target["session"], reader=reader)
+
     def test_enable_disable_preserves_other_project_settings(self):
         project = self.root / "project"
         project.mkdir()

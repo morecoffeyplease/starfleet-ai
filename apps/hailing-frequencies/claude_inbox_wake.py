@@ -19,6 +19,9 @@ HOOK_HEARTBEAT_SECONDS = 5
 HOOK_MARKER = "# starfleet-hailing-frequencies:claude-inbox-wake:v1"
 PROCESS_FIELDS = ("pid", "pid_start_seconds", "pid_start_microseconds")
 RECORD_PROCESS_FIELDS = ("pid", "pidStartSeconds", "pidStartMicroseconds")
+# The Bun-installed Claude launcher can appear as `claude.exe` in macOS process info.
+# Exact PID and process birth evidence remains mandatory for either name.
+CLAUDE_PROCESS_COMMANDS = (b"claude", b"claude.exe")
 
 
 def _process_reader():
@@ -79,7 +82,8 @@ def _require_process_live(target, reader=None):
     expected = _target_process_tuple(target)
     reader = reader or _process_reader()
     record = reader(expected[0])
-    if record is None or record[1] != b"claude" or tuple(record[2:]) != expected[1:]:
+    if (record is None or record[1] not in CLAUDE_PROCESS_COMMANDS or
+            tuple(record[2:]) != expected[1:]):
         raise ValueError("Exact enrolled Claude process is no longer live")
     return expected
 
@@ -104,7 +108,7 @@ def _require_native_caller(record, sessions, *, starting_pid=None, reader=None, 
         if process is None:
             break
         parent, command, seconds, microseconds = process
-        if command == b"claude":
+        if command in CLAUDE_PROCESS_COMMANDS:
             if (pid, seconds, microseconds) != expected:
                 raise ValueError("Native Claude caller differs from the exact enrolled process")
             return expected
