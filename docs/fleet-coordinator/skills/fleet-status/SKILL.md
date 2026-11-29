@@ -78,6 +78,19 @@ Include **Needs Your Attention** in every daytime report, night-end recap, and a
 List only open, actionable items appropriate for the report audience.
 When there are none, use `Nothing needs your attention.` as the section's only line.
 
+Use one plain-text label in each lane heading in every report, based on the lane's current work.
+
+- **Active.** Work or reproduction is underway.
+- **Verifying.** Tests, audit, or other proof work is underway.
+- **In review.** Review is underway or the work is awaiting a reviewer.
+- **Waiting.** A known dependency, approval, queue, or scheduled window is pending and no other work is underway.
+- **Blocked.** The current scope needs an intervention before work can progress.
+- **Available.** The lane has no active assignment.
+
+When useful work continues, label that work and mention narrower holds in the lane's description.
+When current evidence is missing, use the last verified label and mark it as stale or unconfirmed in the description.
+Use **Unknown** only when no verified evidence supports a label.
+
 ```markdown
 **[Date, local time and time zone] | [Fleet]**
 
@@ -89,7 +102,7 @@ Nothing needs your attention.
 
 **Per Worktree Breakdown**
 
-- **[Lane] [Status]** - [Linked issue or PR and topic].
+- **[Lane] · [Label] | [Linked issue or PR and topic].**
   [What changed, next action, and any blocker.]
 
 **[Optional configured cross-fleet section]**
