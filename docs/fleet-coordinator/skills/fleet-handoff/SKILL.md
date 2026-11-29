@@ -15,6 +15,7 @@ Skill discovery alone grants no assignment, resource, merge, or production autho
 
 1. Read the fleet's configured roadmap source and select approved work that an available lane can start.
    Use the fleet's own priorities, dependency rules, and approval routes.
+   Check the accountable lane or owner and the condition for work to proceed before treating an item as ready.
    Agree the scope, current revision and target base, isolation, dependencies, acceptance evidence, and any work the lane must return to afterward.
 2. Identify the current and intended owners by exact native session and surface.
    Check for live jobs, held decisions, and shared writers.
@@ -40,6 +41,10 @@ Skill discovery alone grants no assignment, resource, merge, or production autho
    Ask the receiving owner to recover the checkpoint and report the required read receipts before starting implementation.
    Verify recovery in the exact receiving session.
 6. Update the roadmap ownership and the lane's assigned-work pointer through their supported paths.
+   Keep any verified waiting or decision condition visible beside the owner in the existing roadmap fields.
+   Mark an item unassigned if it has no owner, and mark uncertain ownership or conditions as needing confirmation.
+   Use linked dependencies where supported, with direct links to shareable blockers or evidence and short text for unlinked conditions.
+   Clear a condition after verifying it has passed, then reassess readiness under existing holds.
    Retain standing mission and policy unless the operator approves a reviewed update.
    Record the new assignment in the published checkpoint.
    If a checkout or delivery control needs owner setup, use its maintained procedure and verify the result before implementation.

@@ -65,6 +65,12 @@ Installation creates no session registration, hook, worker, or assignment.
 
 - **Roadmap.** Keep an agreed source of truth for what is ready, owned, blocked, or complete.
   Resolve contradictions with the owner of the work or the roadmap.
+  In the configured roadmap view, show the accountable lane or owner beside **Waiting on** or an equivalent short condition for work to proceed.
+  Reuse the existing owner field.
+  Use the tracker's linked dependencies where supported and link directly to the blocking issue, PR, or shareable evidence when available.
+  Describe unlinked holds, decisions, proof windows, or external conditions in concise text.
+  Keep private decision links in their approved channels.
+  Maintain these details during the existing reporting and handoff cadence.
 - **Dispatch.** Use [Fleet handoff](skills/fleet-handoff/SKILL.md) to move approved work between lanes or assign the next item to an available lane.
   For an orchestrator replacement or custody transfer, follow the authorized [Replicator handoff guide](../../apps/replicator/guide.md).
 - **Context.** Verify the published checkpoint, recover it in the receiving session, and keep the assignment pointer current.

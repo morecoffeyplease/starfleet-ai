@@ -55,6 +55,11 @@ An ad hoc report needs no timers.
    Describe outcomes and concrete holds, and distinguish a missing reply from a confirmed blocker.
 4. Compare the full roadmap snapshot with current authoritative evidence, including verified tracker records and lane reports.
    Correct verified discrepancies on existing items within your authority and keep the operator's priorities and holds in force.
+   For waiting items and pending decisions, show the verified condition beside the accountable lane or owner in the existing roadmap fields.
+   Mark an item unassigned when it has no owner, and mark uncertain ownership or conditions as needing confirmation.
+   Use linked dependencies where supported and link directly to the blocking issue, PR, or shareable evidence when available.
+   Summarize unlinked holds, decisions, proof windows, or external conditions in short text, with private links kept in their approved channels.
+   Clear a condition once evidence confirms it has passed, then reassess readiness under existing holds.
    Report unresolved discrepancies and any supported changes you could not apply.
 5. Link each issue and PR on first mention where its URL can be verified.
    Add check-run or evidence links when useful and accessible to the report audience.
