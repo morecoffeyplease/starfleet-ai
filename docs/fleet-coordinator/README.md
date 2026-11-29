@@ -72,6 +72,7 @@ Installation creates no session registration, hook, worker, or assignment.
 - **Reporting.** Use [Fleet status](skills/fleet-status/SKILL.md) for top-of-hour daytime reports and a lane-by-lane overnight recap.
   Set the fleet's time zone, reporting window, roadmap and project destination in standing context.
   Read every page of the configured roadmap and reconcile its items and view attributes before publishing each report.
+  Include **Needs Your Attention** in every report and write `Nothing needs your attention.` when there are no open, actionable items.
   Ask lane orchestrators what is blocking them and resolve coordination blockers within your authority.
   Ask the orchestrator to flag any blocker you cannot resolve to the operator through the agreed decision channel.
 - **Model preferences.** Maintain the fleet's approved [Model Preferences](../../apps/model-preferences/README.md) profiles and lane mappings.
