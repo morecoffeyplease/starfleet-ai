@@ -41,7 +41,7 @@ INSTALL_MARKER = "# starfleet-hailing-frequencies:v1"
 RUNTIME_SOURCE_NAMES = ("hailing_frequencies.py", "service.py", "temporal_beacon.py",
                         "quota_alert.py", "replacement_custody.py", "guide.md",
                         "agent-notify", "agent-notify-guide.md", "discord_cleanup.py",
-                        "discord-cleanup.md", "opencode_adapter.py")
+                        "discord-cleanup.md", "claude_inbox_wake.py", "opencode_adapter.py")
 RUNTIME_SKILL_NAMES = ("skills/temporal-beacon/SKILL.md", "skills/agent-notify/SKILL.md")
 OPENCODE_SESSION = re.compile(r"^ses_[A-Za-z0-9]+$")
 OPENCODE_MESSAGE = re.compile(r"^msg_[A-Za-z0-9]+$")
@@ -456,6 +456,75 @@ class Cmux:
             self.codex_queue_available()
         return True
 
+    def claude_inbox_wake_binding(self, target):
+        """Validate exact Claude ownership for the inbox-only async hook route."""
+        from claude_inbox_wake import _record_process_tuple, _require_process_live, _target_process_tuple
+
+        require(target.get("harness") == "claude" and target.get("claude_inbox_wake", {}).get("enabled") is True,
+                "Claude inbox wake requires its exact per-session opt-in")
+        current = self.command("current", "--limit", "200")
+        require(not current.get("truncated", True), "CMUX current snapshot is incomplete")
+        require(current.get("owner_availability", {}).get("agent_sessions") == "available",
+                "CMUX agent identities unavailable")
+        matches = []
+        for item in current["items"]:
+            if item.get("placement", {}).get("kind") != "local":
+                continue
+            for projection in item.get("projections", []):
+                if projection.get("panel_id", "").upper() == target["surface"]:
+                    matches.append((item, projection))
+        require(len(matches) == 1, "Surface is missing or ambiguous")
+        item, projection = matches[0]
+        require(identity(projection["workspace_id"]) == target["workspace"], "Workspace changed")
+        require(any(a.get("session_id", "").upper() == target["session"] and a.get("kind") == "claude"
+                    and a.get("state") in ("working", "idle") for a in item.get("agents", [])),
+                "Exact Claude session is absent, ended or waiting for input")
+        store_path = self.hook_directory / "claude-hook-sessions.json"
+        try:
+            raw = _read_private_file(str(store_path), "Claude hook store", 2 * 1024 * 1024)
+            store = json.loads(raw.decode("utf-8"))
+        except (OSError, UnicodeError, ValueError):
+            raise ValueError("Claude native hook identity is unavailable") from None
+        sessions = store.get("sessions") if isinstance(store, dict) else None
+        require(isinstance(sessions, dict), "Claude native hook store is malformed")
+        record = next((value for key, value in sessions.items() if key.upper() == target["session"]), None)
+        require(isinstance(record, dict), "Exact Claude hook record is unavailable")
+        require(record.get("surfaceId", "").upper() == target["surface"] and
+                record.get("workspaceId", "").upper() == target["workspace"], "Claude hook binding changed")
+        active = store.get("activeSessionsBySurface", {}).get(target["surface"], {})
+        require(isinstance(active, dict) and active.get("sessionId", "").upper() == target["session"],
+                "Claude session was replaced on its native surface")
+        require(record.get("agentLifecycle") in ACTIVE_LIFECYCLES,
+                "Claude session lifecycle is unknown or inactive")
+        require(record.get("startedAt") == target["started_at"], "Claude session generation changed")
+        require(_record_process_tuple(record) == _target_process_tuple(target),
+                "Claude process generation changed")
+        exact_process_records = 0
+        for candidate in sessions.values():
+            if not isinstance(candidate, dict) or candidate.get("agentLifecycle") not in ACTIVE_LIFECYCLES:
+                continue
+            try:
+                exact_process_records += _record_process_tuple(candidate) == _target_process_tuple(target)
+            except ValueError:
+                continue
+        require(exact_process_records == 1, "Claude process is ambiguous across active hook sessions")
+        _require_process_live(target)
+        guard = self.rpc("surface.input_state", surface_id=target["surface"])
+        require(guard.get("surface_id", "").upper() == target["surface"] and
+                guard.get("workspace_id", "").upper() == target["workspace"], "Input owner changed")
+        empty = (guard.get("state") == "empty" and guard.get("blocks_typing") is False and
+                 guard.get("draft_length") in (None, 0))
+        draft = (guard.get("state") == "draft" and guard.get("blocks_typing") is True and
+                 type(guard.get("draft_length")) is int and guard["draft_length"] > 0)
+        require(guard.get("agent") is True and guard.get("terminal") is True and (empty or draft) and
+                guard.get("waiting_on_human") is False and guard.get("lifecycle") in ACTIVE_LIFECYCLES,
+                "Unknown input, human obligation, approval, or unsupported composer state")
+        settings = self.rpc("agent.message.settings", target=target["surface"])
+        require(all(settings.get(key) is True for key in
+                    ("messages_enabled", "receiving", "workspace_receiving")),
+                "Native inbox receiving is disabled")
+        return True
+
     def enrollment_binding(self, target):
         """Verify exact OpenCode identity without requiring the session to be idle."""
         require(target.get("harness") == "opencode", "Enrollment identity check requires OpenCode")
@@ -665,6 +734,27 @@ class Monitor:
                     "Unsupported native delivery transport")
             require(transport != CODEX_QUEUE_TRANSPORT or harness == "codex",
                     "Codex native queue transport requires a Codex target")
+            claude_wake = target.get("claude_inbox_wake")
+            claude_wake_project = target.get("claude_inbox_wake_project")
+            if claude_wake_project is not None:
+                require(harness == "claude" and isinstance(claude_wake_project, str) and
+                        Path(claude_wake_project).is_absolute(),
+                        "Claude inbox wake project path is invalid")
+            if claude_wake is not None:
+                require(harness == "claude" and isinstance(claude_wake, dict) and
+                        set(claude_wake) == {"enabled", "project_root", "pid", "pid_start_seconds",
+                                             "pid_start_microseconds"},
+                        "Claude inbox wake binding is malformed")
+                require(claude_wake.get("enabled") is True and isinstance(claude_wake.get("project_root"), str)
+                        and Path(claude_wake["project_root"]).is_absolute(),
+                        "Claude inbox wake project binding is invalid")
+                require(claude_wake_project == claude_wake["project_root"],
+                        "Claude inbox wake project paths do not match")
+                require(type(claude_wake.get("pid")) is int and claude_wake["pid"] > 1 and
+                        type(claude_wake.get("pid_start_seconds")) is int and claude_wake["pid_start_seconds"] > 0
+                        and type(claude_wake.get("pid_start_microseconds")) is int and
+                        0 <= claude_wake["pid_start_microseconds"] < 1_000_000,
+                        "Claude inbox wake process generation is invalid")
             for key in ("cutoff", "started_at"):
                 require(type(target[key]) in (int, float) and math.isfinite(target[key]) and target[key] >= 0,
                         f"Invalid {key}")
@@ -1314,13 +1404,22 @@ class Monitor:
         return {"session": session, "message": source_id, "acknowledged": True,
                 "task_completed": False, "evidence": "explicit"}
 
-    def reserve(self, db, target, messages, kind, now):
+    def reserve(self, db, target, messages, kind, now, *, claude_inbox_wake=False):
         token = uuid.uuid4().hex
+        if claude_inbox_wake:
+            from claude_inbox_wake import ensure_schema
+            ensure_schema(db)
         with db:
             for message in messages:
                 db.execute("INSERT INTO attempts VALUES (?,?,?,?,?)",
-                           (target["session"], message["id"], kind, now, "uncertain"))
-            db.execute("INSERT INTO batches VALUES (?,?,?,?,?)", (token, target["session"], now, "uncertain", kind))
+                           (target["session"], message["id"], kind, now,
+                            "pending_hook" if claude_inbox_wake else "uncertain"))
+            db.execute("INSERT INTO batches VALUES (?,?,?,?,?)",
+                       (token, target["session"], now,
+                        "pending_hook" if claude_inbox_wake else "uncertain", kind))
+            if claude_inbox_wake:
+                from claude_inbox_wake import queue_event
+                queue_event(db, target, messages, token, now)
         return token
 
     def deliver(self, db, target, messages, kind, destination, now, remind_after):
@@ -1346,8 +1445,24 @@ class Monitor:
         if not messages:
             outcome = "already_acknowledged" if planned_ids & acknowledged else "already_read"
             return {"kind": kind, "outcome": outcome, "ids": [], "_snapshot": snapshot}
-        token = self.reserve(db, target, messages, kind, now)
+        claude_inbox_wake = (kind == "reminder" and destination is target and
+                             bool(target.get("claude_inbox_wake")))
+        if claude_inbox_wake:
+            try:
+                self.cmux.claude_inbox_wake_binding(target)
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                return {"kind": kind, "outcome": "held", "detail": str(exc)[:500],
+                        "ids": [], "_snapshot": snapshot}
+        token = self.reserve(db, target, messages, kind, now,
+                             claude_inbox_wake=claude_inbox_wake)
         ids = [m["id"] for m in messages]
+        if claude_inbox_wake:
+            from claude_inbox_wake import status as inbox_wake_status
+            coverage = inbox_wake_status(self, target, now)
+            return {"token": token, "kind": kind, "outcome": "pending_hook", "detail":
+                    "Durable event awaits the exact Claude hook; no source acknowledgement was recorded",
+                    "ids": ids, "coverage": coverage["coverage"], "covered_until": coverage["covered_until"],
+                    "_snapshot": snapshot}
         if kind == "escalation":
             text = (f"Hailing Frequencies escalation [{token}]: recipient {target['session']}, overdue IDs "
                     f"{', '.join(ids)}. Investigate source metadata and current binding, then contact the recipient. "
@@ -1444,7 +1559,10 @@ class Monitor:
                     continue
                 if not binding_checked:
                     try:
-                        self.cmux.binding(target)
+                        if target.get("claude_inbox_wake"):
+                            self.cmux.claude_inbox_wake_binding(target)
+                        else:
+                            self.cmux.binding(target)
                     except (ValueError, OSError, subprocess.SubprocessError) as exc:
                         result["hold"] = str(exc)
                         continue
@@ -1825,6 +1943,17 @@ def parser():
     transport = sub.add_parser("transport", help="Opt one exact enrolled session into a native delivery path or disable it")
     transport.add_argument("--session", required=True)
     transport.add_argument("--use", choices=sorted(SUPPORTED_DELIVERY_TRANSPORTS), required=True)
+    inbox_wake = sub.add_parser("inbox-wake", help="Opt one exact Claude inbox into native Stop-hook delivery")
+    inbox_wake_sub = inbox_wake.add_subparsers(dest="inbox_wake_action", required=True)
+    inbox_wake_enable = inbox_wake_sub.add_parser("enable", help="Install project-local hooks for one exact Claude owner")
+    inbox_wake_enable.add_argument("--session", required=True)
+    inbox_wake_enable.add_argument("--project-dir", type=Path,
+                                   help="Exact Claude project directory (defaults to the native project context)")
+    inbox_wake_disable = inbox_wake_sub.add_parser("disable", help="Disable one exact Claude inbox wake route")
+    inbox_wake_disable.add_argument("--session", required=True)
+    inbox_wake_status = inbox_wake_sub.add_parser("status", help="Inspect hook coverage and pending wake events")
+    inbox_wake_status.add_argument("--session", required=True)
+    sub.add_parser("claude-inbox-wake-hook", help=argparse.SUPPRESS)
     opencode_enroll = sub.add_parser("opencode-enroll",
                                      help="Self-enroll one exact OpenCode session from a private binding manifest")
     opencode_enroll.add_argument("--manifest", type=Path, required=True)
@@ -1922,6 +2051,24 @@ def main(argv=None):
         import discord_cleanup
         return discord_cleanup.main(args)
     app = Monitor(args.state_dir, Cmux(args.cmux))
+    if args.command == "claude-inbox-wake-hook":
+        from claude_inbox_wake import run_hook
+        _report, exit_code = run_hook(app)
+        raise SystemExit(exit_code)
+    if args.command == "inbox-wake":
+        from claude_inbox_wake import set_enabled, status as inbox_wake_status
+        session = session_identity(args.session, "claude")
+        if args.inbox_wake_action == "status":
+            config = app.config()
+            target = next((item for item in config["targets"] if item["session"] == session), None)
+            require(target is not None and target.get("harness") == "claude",
+                    "Session is not an enrolled Claude target")
+            return inbox_wake_status(app, target, verify_native=True)
+        if args.inbox_wake_action == "enable":
+            with app.locked():
+                return set_enabled(app, session, True, project_root=args.project_dir)
+        with app.locked():
+            return set_enabled(app, session, False)
     if args.command == "agent-notify-diagnostic":
         return agent_notify_diagnostic_report()
     if args.command == "doctor":
