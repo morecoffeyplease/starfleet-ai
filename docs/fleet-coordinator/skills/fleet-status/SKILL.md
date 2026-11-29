@@ -15,6 +15,7 @@ An orchestrator reporting on its own lane should use its normal reporting workfl
 Read the operator-approved settings from the coordinator's standing context or current instruction:
 - Fleet name, lane roster, exact owner bindings, local time zone, and any cross-fleet work to report.
 - First and last daytime reporting hours and the night-end recap time.
+- Authoritative roadmap and the attributes used by its views.
 - Project board and its status update destination, owning chat fallback, and human decision channel.
 
 Use the existing cadence when those settings are already agreed.
@@ -39,27 +40,31 @@ An ad hoc report needs no timers.
 
 ## Collect and publish
 
-1. Run daytime reports at the top of each configured hour in the fleet's local time zone.
+1. Start every scheduled and ad hoc report, including the night-end recap, by reading the full configured roadmap.
+   Follow every page and include items outside filtered views.
+   Inspect the configured view attributes and their item values, such as status, dispatch state, lane or owner, priority or order, dependencies, blockers, decisions, and links.
+   Use the configured tracker or maintained work list when the project board is absent or serves only as a reporting destination.
+   If the snapshot is incomplete or unavailable, report the gap and use verified lane evidence for the update.
+2. Run daytime reports at the top of each configured hour in the fleet's local time zone.
    At night end, give one recap per lane covering the interval since the last daytime report.
    When the recap coincides with the first daytime slot, publish one combined update.
-2. Ask each orchestrator what changed, the current issue or PR, the next action, and what is blocking progress.
+3. Ask each orchestrator what changed, the current issue or PR, the next action, and what is blocking progress.
    Resolve blockers within the coordinator's authority as soon as practical.
    If the coordinator cannot resolve a blocker, ask the orchestrator to flag it to the operator through the configured decision channel.
    Use an owner reply or verified tracker evidence, and mark any stale or missing lane update clearly.
    Describe outcomes and concrete holds, and distinguish a missing reply from a confirmed blocker.
-3. Reconcile the configured roadmap with verified lane changes before each report.
-   Update the existing items' status, owner, or dispatch state when the evidence and your authority support the change.
-   Keep the operator's priorities and holds in force.
-   If you cannot write to the roadmap, report any pending changes in the status update.
-4. Link each issue and PR on first mention where its URL can be verified.
+4. Compare the full roadmap snapshot with current authoritative evidence, including verified tracker records and lane reports.
+   Correct verified discrepancies on existing items within your authority and keep the operator's priorities and holds in force.
+   Report unresolved discrepancies and any supported changes you could not apply.
+5. Link each issue and PR on first mention where its URL can be verified.
    Add check-run or evidence links when useful and accessible to the report audience.
    Keep private evidence and decision-thread links in their approved channels.
-5. Publish one update for the dated slot on the configured project board if it is available and authorized.
+6. Publish one update for the dated slot on the configured project board if it is available and authorized.
    For example, use GitHub Project Status updates when that destination is configured.
    If board posting is unavailable, give the same report in the owning chat.
    If submission might already have succeeded, check readback before retrying or switching channels.
    Keep timely decisions and pings in the fleet's designated decision channel.
-6. Verify the posted update or record chat delivery in the existing reporting record.
+7. Verify the posted update or record chat delivery in the existing reporting record.
    For an authorized unattended cadence, ensure the next wake is armed.
 
 ## Report format

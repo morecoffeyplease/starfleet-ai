@@ -7,6 +7,7 @@ Current fleet state and the roadmap link.
 ## Next action
 
 Next action and any prerequisite or timer.
+For a Fleet status report, start by reviewing the full roadmap and its configured view attributes.
 
 ## Decisions and uncertainty
 
