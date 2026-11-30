@@ -38,6 +38,7 @@ CMUX_READINESS_POLICIES = frozenset((NATIVE_PROMPT_READINESS, NATIVE_QUEUE_READI
 CODEX_QUEUE_TRANSPORT = "codex_queue"
 SUPPORTED_DELIVERY_TRANSPORTS = frozenset(("cmux", CODEX_QUEUE_TRANSPORT))
 INSTALL_MARKER = "# starfleet-hailing-frequencies:v1"
+INSTALLED_LAUNCHER_ENV = "STARFLEET_HAILING_LAUNCHER"
 RUNTIME_SOURCE_NAMES = ("hailing_frequencies.py", "service.py", "temporal_beacon.py",
                         "quota_alert.py", "replacement_custody.py", "guide.md",
                         "agent-notify", "agent-notify-guide.md", "discord_cleanup.py",
@@ -1209,32 +1210,63 @@ class Monitor:
         return shlex.join(command)
 
     def installed_launcher(self):
-        if self.directory != DEFAULT_STATE.expanduser().absolute() or self.cmux.executable != "cmux":
+        if self.cmux.executable != "cmux":
             return None
-        home = Path.home()
-        runtime_root = home / ".local/share/starfleet-ai/hailing-frequencies"
-        script = Path(__file__).resolve()
         try:
-            if script.parent.parent != runtime_root.resolve():
+            script_path = Path(__file__)
+            if script_path.is_symlink() or script_path.parent.is_symlink():
                 return None
-            digest_input = b"".join(name.encode() + b"\0" + (script.parent / name).read_bytes()
-                                    for name in RUNTIME_SOURCE_NAMES)
+            script = script_path.resolve(strict=True)
+            if not script.is_file() or script.name != "hailing_frequencies.py":
+                return None
+            runtime = script.parent
+            source_paths = [(name, script.parent / name) for name in RUNTIME_SOURCE_NAMES]
+            if any(path.is_symlink() or not path.is_file() for _name, path in source_paths):
+                return None
+            digest_input = b"".join(name.encode() + b"\0" + path.read_bytes()
+                                    for name, path in source_paths)
             for skill_name in RUNTIME_SKILL_NAMES:
                 skill = script.parent / skill_name
                 if skill.is_file():
+                    if skill.is_symlink():
+                        return None
                     digest_input += skill_name.encode() + b"\0" + skill.read_bytes()
             digest = hashlib.sha256(digest_input).hexdigest()
-            metadata = json.loads(script.with_name("installation.json").read_text())
-            if script.parent.name != digest or metadata.get("sha256") != digest:
+            metadata_path = script.with_name("installation.json")
+            if metadata_path.is_symlink() or not metadata_path.is_file():
+                return None
+            metadata = json.loads(metadata_path.read_text())
+            if runtime.name != digest or metadata.get("sha256") != digest:
                 return None
             python = metadata.get("python")
             if not isinstance(python, str) or not python:
+                return None
+
+            launcher_value = os.environ.get(INSTALLED_LAUNCHER_ENV)
+            if launcher_value is not None:
+                launcher_path = Path(launcher_value)
+                if (not launcher_path.is_absolute() or launcher_path.is_symlink() or
+                        not launcher_path.is_file() or not os.access(launcher_path, os.X_OK)):
+                    return None
+                launcher = launcher_path.resolve(strict=True)
+                expected = ("#!/bin/sh\n" + INSTALL_MARKER + "\n" +
+                            INSTALLED_LAUNCHER_ENV + "=" + shlex.quote(str(launcher)) +
+                            "\nexport " + INSTALLED_LAUNCHER_ENV + "\nexec " +
+                            shlex.quote(python) + " " + shlex.quote(str(script)) + ' "$@"\n')
+                return launcher if launcher.read_text() == expected else None
+
+            # Older canonical installs do not advertise their launcher path in the environment.
+            if self.directory != DEFAULT_STATE.expanduser().absolute():
+                return None
+            home = Path.home()
+            runtime_root = home / ".local/share/starfleet-ai/hailing-frequencies"
+            if runtime.parent != runtime_root.resolve():
                 return None
             launcher = home / ".local/bin/hailing-frequencies"
             if launcher.is_symlink() or not launcher.is_file() or not os.access(launcher, os.X_OK):
                 return None
             expected = ("#!/bin/sh\n" + INSTALL_MARKER + "\nexec " + shlex.quote(python) + " " +
-                        shlex.quote(str(script)) + ' "$@"\n')
+                        shlex.quote(str(script_path.absolute())) + ' "$@"\n')
             return launcher if launcher.read_text() == expected else None
         except (OSError, ValueError, KeyError, TypeError):
             return None
