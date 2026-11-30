@@ -864,10 +864,11 @@ def remote_pr(cwd, pr_url, base_ref, head_branch=None, *, observed=None, executa
 
 
 def checkout_recovery_guidance(seat=None, *, proposed=None):
-    runtime_path = (seat or {}).get('runtime', {}).get('path')
+    runtime = (seat or {}).get('runtime') or {}
+    runtime_path = runtime.get('path')
     runtime_cli = Path(runtime_path) / 'lane.py' if isinstance(runtime_path, str) else SELF
     cli = [sys.executable, str(runtime_cli)]
-    guide = shlex.join([*cli, 'guide', '--print'])
+    guide = shlex.join([sys.executable, str(SELF), 'guide', '--print'])
     if not seat:
         return f'Read "Repair a checkout registration" in the installed guide:\n  {guide}'
     seat_args = ['--seat-id', seat['seat_id']]

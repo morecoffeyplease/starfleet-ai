@@ -3024,7 +3024,8 @@ class LaneInstallTest(unittest.TestCase):
     def test_retired_checkout_refusals_point_to_recorded_seat(self):
         owner = self.owner_seat()
         owner_env = dict(self.env, CMUX_AGENT_LAUNCH_KIND='codex', CODEX_THREAD_ID='codex-fixture-thread')
-        first = self.install_from_source(self.source_checkout('checkout-recovery'), owner=owner,
+        source = self.source_checkout('checkout-recovery')
+        first = self.install_from_source(source, owner=owner,
                                          lane=True, env=owner_env, lane_pr_url=self.url)
         runtime = Path(first['seat_runtime_path'])
         seat_id = first['seat_id']
@@ -3047,6 +3048,10 @@ class LaneInstallTest(unittest.TestCase):
         for result in (discovered, refused):
             self.assertIn(status_command, result.stderr)
             self.assertIn(guide_command, result.stderr)
+        inspected = self.call_source(source, 'discover', env=owner_env, ok=False)
+        self.assertEqual(inspected.returncode, 2)
+        self.assertIn(status_command, inspected.stderr)
+        self.assertIn(shlex.join([sys.executable, str(source / 'lane.py'), 'guide', '--print']), inspected.stderr)
         self.assertIn('--seat-id ' + seat_id + ' plan --lane', refused.stderr)
         repaired_plan = json.loads(self.call_source(runtime, '--seat-id', seat_id, 'plan', *options,
                                                      env=owner_env).stdout)
