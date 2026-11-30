@@ -863,10 +863,31 @@ def remote_pr(cwd, pr_url, base_ref, head_branch=None, *, observed=None, executa
     return ref, pr
 
 
+def checkout_recovery_guidance(seat=None, *, proposed=None):
+    runtime_path = (seat or {}).get('runtime', {}).get('path')
+    runtime_cli = Path(runtime_path) / 'lane.py' if isinstance(runtime_path, str) else SELF
+    cli = [sys.executable, str(runtime_cli)]
+    guide = shlex.join([*cli, 'guide', '--print'])
+    if not seat:
+        return f'Read "Repair a checkout registration" in the installed guide:\n  {guide}'
+    seat_args = ['--seat-id', seat['seat_id']]
+    status = shlex.join([*cli, *seat_args, 'status'])
+    instructions = (f'Inspect the recorded seat:\n  {status}\n'
+                    f'Read "Repair a checkout registration":\n  {guide}')
+    if proposed:
+        owner = proposed['lane_owner']
+        if seat.get('owner') == {key: owner[key] for key in ('harness', 'session_id')} and owner['harness'] != 'opencode':
+            plan = shlex.join([*cli, '--cwd', proposed['root'], *seat_args, 'plan', '--lane',
+                               '--host', owner['host'], '--owner-harness', owner['harness'],
+                               '--owner-session', owner['session_id']])
+            instructions += f'\nFrom the recorded owner session, review a fresh read-only plan:\n  {plan}'
+    return instructions
+
+
 def check_lane_identity(state, cwd):
     owner=state['lane_owner']
     found = session_store.lookup_checkout(root(cwd))
-    anchor = None
+    seat = None
     if state.get('seat_id'):
         seat = session_store.load_seat(state['seat_id'])
         if not seat:
@@ -885,7 +906,8 @@ def check_lane_identity(state, cwd):
             anchor_gitdir != delivery.value(anchor_root,'rev-parse','--absolute-git-dir') or
             (state.get('seat_id') and (not found or found['seat']['seat_id']!=state['seat_id'])) or
             github.origin_repo(delivery.value(cwd,'remote','get-url','origin'),owner['host']).casefold()!=owner['repository']):
-        raise ValueError('Enrolled product/seat path or repository changed; preserve registration history and coordinate an explicit path repair')
+        raise ValueError('Enrolled product/seat path or repository changed; preserve registration history. ' +
+                         checkout_recovery_guidance(seat))
 
 
 def check_lane_scope(state, cwd):
@@ -1484,7 +1506,12 @@ def install_seat(proposed):
         refuse_symlinked_path(checkout_state_path)
         current_hash = delivery_runs.digest(checkout_state_path) if checkout_state_path.exists() else None
         if current_hash != proposed['previous_state_sha256']:
-            raise ValueError('Installation history changed since planning')
+            found = session_store.lookup_checkout(proposed['root'])
+            if found and found['seat']['seat_id'] != seat_identifier:
+                raise ValueError('Installation history changed since planning. This checkout is recorded under a different seat. ' +
+                                 checkout_recovery_guidance(found['seat'], proposed=proposed))
+            raise ValueError('Installation history changed since planning. Inspect the current record and review a fresh plan. ' +
+                             checkout_recovery_guidance(seat if not new_seat else None))
         checkout_preimage = checkout_state_path.read_text() if checkout_state_path.exists() else None
         checkout_preimage_mode = checkout_state_path.stat().st_mode & 0o777 if checkout_state_path.exists() else None
         if seat.get('real_gh') and seat['real_gh'].get('resolved_path') != proposed['real_gh_identity']['resolved_path']:
@@ -4977,7 +5004,8 @@ def seat_action(seat_identifier, cwd, argv, *, event=None, published=False):
         # Native hook evaluation remains local in check_action.
         discover(current_root)
     if current_repo and current_repo == (attached[0].get('host'), attached[0].get('repository', '').casefold()) and checkout is None:
-        raise ValueError('This repository is attached to the seat, but this checkout is not. Attach it with plan/install --lane before covered delivery.')
+        raise ValueError('This repository is attached to the seat, but this checkout is not. ' +
+                         checkout_recovery_guidance(seat))
     states = []
     for item in session_store.all_checkouts(seat_identifier):
         state = item.get('state')
@@ -5022,9 +5050,11 @@ def seat_action(seat_identifier, cwd, argv, *, event=None, published=False):
                              '. Switch the product checkout back to ' + state['branch'] + ' for this PR, or run ' +
                              command + ' after publishing the intended new branch. Keep the existing lane enrollment and report history.')
         if checkout:
-            command = shlex.join([sys.executable, str(SELF), '--cwd', current_root, 'discover'])
-            raise ValueError('This covered PR is not registered for the attached checkout. Run ' + command +
-                             ' for its published branch, or attach it with plan/install --lane and preserve existing history.')
+            message = 'This covered PR is not registered for the attached checkout. '
+            if checkout_state and checkout_state.get('phase') == 'active':
+                command = shlex.join([sys.executable, str(SELF), '--cwd', current_root, 'discover'])
+                message += f'For an intact attachment with a published branch, run:\n  {command}\n'
+            raise ValueError(message + checkout_recovery_guidance(seat))
         raise ValueError('The repository is attached to this seat, but the current checkout and PR are unknown. '
                          'Use plan/install --lane from the actual owner session to attach the checkout, then discover its PR.')
     state = candidates[0]

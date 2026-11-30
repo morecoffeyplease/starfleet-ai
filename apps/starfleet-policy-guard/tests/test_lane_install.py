@@ -2986,6 +2986,12 @@ class LaneInstallTest(unittest.TestCase):
         self.assertEqual(cloned.returncode, 0, cloned.stderr)
         subprocess.run(['git', '-C', str(second), 'remote', 'set-url', 'origin',
                         'git@fixture.invalid:starfleet/guard.git'], capture_output=True, check=True)
+        unattached = subprocess.run([first['adapter'], 'pr', 'ready', self.url, '--starfleet-probe'],
+                                    cwd=second, env=owner_env, capture_output=True, text=True)
+        self.assertEqual(unattached.returncode, 2)
+        self.assertIn('--seat-id ' + first['seat_id'] + ' status', unattached.stderr)
+        self.assertIn('Repair a checkout registration', unattached.stderr)
+        self.assertFalse(self.forwarded.exists())
         clone_base_ref = 'refs/remotes/origin/main'
         proposed = json.loads(self.call_source(runtime, '--session-root', owner, 'plan', '--lane',
             '--host', 'fixture.invalid', '--owner-harness', 'codex', '--owner-session', 'codex-fixture-thread',
@@ -3014,6 +3020,43 @@ class LaneInstallTest(unittest.TestCase):
                                cwd=second, env=owner_env, capture_output=True, text=True)
         self.assertEqual(fresh.returncode, 0, fresh.stderr)
         self.assertEqual(json.loads(fresh.stdout)['pr_url'], self.url)
+
+    def test_retired_checkout_refusals_point_to_recorded_seat(self):
+        owner = self.owner_seat()
+        owner_env = dict(self.env, CMUX_AGENT_LAUNCH_KIND='codex', CODEX_THREAD_ID='codex-fixture-thread')
+        first = self.install_from_source(self.source_checkout('checkout-recovery'), owner=owner,
+                                         lane=True, env=owner_env, lane_pr_url=self.url)
+        runtime = Path(first['seat_runtime_path'])
+        seat_id = first['seat_id']
+        self.call_source(runtime, 'uninstall', env=owner_env)
+        status_command = shlex.join([sys.executable, str(runtime / 'lane.py'), '--seat-id', seat_id, 'status'])
+        guide_command = shlex.join([sys.executable, str(runtime / 'lane.py'), 'guide', '--print'])
+
+        discovered = self.call_source(runtime, 'discover', env=owner_env, ok=False)
+        self.assertEqual(discovered.returncode, 2)
+        self.assertIn('Enrolled product/seat path or repository changed', discovered.stderr)
+
+        options = ['--lane', '--host', 'fixture.invalid', '--owner-harness', 'codex',
+                   '--owner-session', 'codex-fixture-thread']
+        proposed = json.loads(self.call_source(runtime, 'plan', *options, env=owner_env).stdout)
+        self.assertNotEqual(proposed['seat_id'], seat_id)
+        refused = self.call_source(runtime, 'install', *options, '--plan-sha256', proposed['plan_sha256'],
+                                   env=owner_env, ok=False)
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn('Installation history changed since planning', refused.stderr)
+        for result in (discovered, refused):
+            self.assertIn(status_command, result.stderr)
+            self.assertIn(guide_command, result.stderr)
+        self.assertIn('--seat-id ' + seat_id + ' plan --lane', refused.stderr)
+        repaired_plan = json.loads(self.call_source(runtime, '--seat-id', seat_id, 'plan', *options,
+                                                     env=owner_env).stdout)
+        self.assertEqual(repaired_plan['seat_id'], seat_id)
+        self.assertEqual(repaired_plan['previous_state_sha256'], proposed['previous_state_sha256'])
+        self.call_source(runtime, '--seat-id', seat_id, 'install', *options,
+                         '--plan-sha256', repaired_plan['plan_sha256'], env=owner_env)
+        status = json.loads(self.call_source(runtime, 'status', env=owner_env).stdout)
+        self.assertTrue(status['installed_here'])
+        self.assertFalse(self.forwarded.exists())
 
     def test_terminal_pr_observation_uses_the_github_pulls_rest_collection(self):
         source = self.source_checkout('pr-observation-endpoint')
