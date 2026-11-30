@@ -1,5 +1,5 @@
 import copy
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, redirect_stdout
 import fcntl
 import io
 import json
@@ -475,7 +475,12 @@ class ClaudeInboxWakeTests(unittest.TestCase):
         payload = {"session_id": self.target["session"], "hook_event_name": "Stop"}
         error_stream = io.StringIO()
 
-        entrypoint = runpy.run_path(str(APP / "hailing_frequencies.py"), run_name="hailing_entrypoint")
+        module_binding = patch.dict(sys.modules, {"hailing_frequencies": hf})
+        module_binding.start()
+        self.addCleanup(module_binding.stop)
+        launcher = str(APP / "hailing_frequencies.py")
+        with patch.object(sys, "argv", [launcher, "guide", "--print"]), redirect_stdout(io.StringIO()):
+            entrypoint = runpy.run_path(launcher, run_name="__main__")
         app = entrypoint["Monitor"](self.app.directory, self.host, clock=lambda: self.now)
         original_lock = app.locked
         calls = 0

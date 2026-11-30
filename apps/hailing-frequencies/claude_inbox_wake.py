@@ -13,8 +13,6 @@ import sys
 import time
 import uuid
 
-from state_lock import LockBusyError
-
 HOOK_TIMEOUT_SECONDS = 8 * 60 * 60
 HOOK_POLL_SECONDS = 0.5
 HOOK_HEARTBEAT_SECONDS = 5
@@ -819,7 +817,7 @@ def run_hook(app, input_stream=None, error_stream=None, *, clock=time.time, slee
                         "Exact native hook feedback flushed; source receipt remains pending", clock()):
                     return {"outcome": "uncertain", "event": event_id}, 0
                 return {"outcome": "signaled", "event": event_id, "message_ids": remaining}, 2
-            except LockBusyError:
+            except hf.LockBusyError:
                 sleep(HOOK_POLL_SECONDS)
                 continue
             except (ValueError, OSError, subprocess.SubprocessError, sqlite3.Error, KeyError, TypeError) as exc:
