@@ -1,9 +1,11 @@
 import copy
-from contextlib import closing
+from contextlib import closing, contextmanager
+import fcntl
 import io
 import json
 import os
 from pathlib import Path
+import runpy
 import sys
 import tempfile
 import unittest
@@ -464,7 +466,7 @@ class ClaudeInboxWakeTests(unittest.TestCase):
         self.assertIn("Session generation changed", status["detail"])
         self.assertEqual(status["pending_events"], 0)
 
-    def test_hook_signals_one_exact_inbox_command_without_acknowledging_source(self):
+    def test_entrypoint_hook_retries_busy_lock_and_signals_without_acknowledging_source(self):
         message = self.make_message()
         self.host.rows = [message]
         with closing(self.app.database()) as db:
@@ -472,6 +474,29 @@ class ClaudeInboxWakeTests(unittest.TestCase):
                                      claude_inbox_wake=True)
         payload = {"session_id": self.target["session"], "hook_event_name": "Stop"}
         error_stream = io.StringIO()
+
+        entrypoint = runpy.run_path(str(APP / "hailing_frequencies.py"), run_name="hailing_entrypoint")
+        app = entrypoint["Monitor"](self.app.directory, self.host, clock=lambda: self.now)
+        original_lock = app.locked
+        calls = 0
+        sleeps = []
+
+        @contextmanager
+        def overlap_scan(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                with (app.directory / "monitor.lock").open("a") as scanner_lock:
+                    fcntl.flock(scanner_lock, fcntl.LOCK_EX)
+                    with original_lock(*args, **kwargs):
+                        yield
+            else:
+                with original_lock(*args, **kwargs):
+                    yield
+
+        def sleep(delay):
+            self.assertFalse(sleeps, "Lock contention should clear after one retry")
+            sleeps.append(delay)
 
         def process_reader(pid):
             if pid == self.target["claude_inbox_wake"]["pid"]:
@@ -481,13 +506,15 @@ class ClaudeInboxWakeTests(unittest.TestCase):
         with patch("claude_inbox_wake._hook_store", return_value=({}, {})), \
                 patch("claude_inbox_wake._require_native_caller"), \
                 patch("claude_inbox_wake._readiness"), \
-                patch("claude_inbox_wake._process_reader", return_value=process_reader):
+                patch("claude_inbox_wake._process_reader", return_value=process_reader), \
+                patch.object(app, "locked", side_effect=overlap_scan):
             result, exit_code = wake.run_hook(
-                self.app, io.BytesIO(json.dumps(payload).encode()), error_stream,
-                clock=lambda: self.now,
+                app, io.BytesIO(json.dumps(payload).encode()), error_stream,
+                clock=lambda: self.now, sleep=sleep,
             )
 
         exact_command = self.app.inbox_command(self.target, [message["id"]])
+        self.assertEqual(sleeps, [wake.HOOK_POLL_SECONDS])
         self.assertEqual(exit_code, 2)
         self.assertEqual(result["outcome"], "signaled")
         self.assertIn(exact_command, error_stream.getvalue())

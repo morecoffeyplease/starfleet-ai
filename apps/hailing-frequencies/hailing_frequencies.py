@@ -24,6 +24,8 @@ import urllib.parse
 import urllib.request
 import uuid
 
+from state_lock import LockBusyError
+
 DEFAULT_STATE = Path.home() / ".local/state/starfleet-ai/hailing-frequencies"
 SCAN_LIMIT = 1000
 INBOX_MESSAGE_LIMIT = 20
@@ -42,7 +44,8 @@ INSTALLED_LAUNCHER_ENV = "STARFLEET_HAILING_LAUNCHER"
 RUNTIME_SOURCE_NAMES = ("hailing_frequencies.py", "service.py", "temporal_beacon.py",
                         "quota_alert.py", "replacement_custody.py", "guide.md",
                         "agent-notify", "agent-notify-guide.md", "discord_cleanup.py",
-                        "discord-cleanup.md", "claude_inbox_wake.py", "opencode_adapter.py")
+                        "discord-cleanup.md", "claude_inbox_wake.py", "opencode_adapter.py",
+                        "state_lock.py")
 RUNTIME_SKILL_NAMES = ("skills/temporal-beacon/SKILL.md", "skills/agent-notify/SKILL.md")
 OPENCODE_SESSION = re.compile(r"^ses_[A-Za-z0-9]+$")
 OPENCODE_MESSAGE = re.compile(r"^msg_[A-Za-z0-9]+$")
@@ -56,10 +59,6 @@ OPENCODE_API_SIDECHANNEL_DELIVERY_POLICY = "api_sidechannel"
 OPENCODE_HTTP_TIMEOUT = 5
 OPENCODE_RESPONSE_LIMIT = 128 * 1024
 STARFLEET_DIAGNOSTIC_LIMIT = 256 * 1024
-
-
-class LockBusyError(ValueError):
-    """A state operation already owns the monitor lock."""
 
 
 class InboxScanSaturatedError(ValueError):
