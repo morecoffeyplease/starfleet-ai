@@ -53,6 +53,7 @@ The wake path requires the exact active Claude session, surface, workspace, proc
 Known empty input or a known unsent draft is eligible only when CMUX reports no human-input wait; unknown lifecycle or input, approval, permission, identity, generation, or receiving holds remain held.
 The hook signals the exact Hailing inbox command for the pending message IDs and never executes it or acknowledges the source message.
 Read the inbox from the exact recipient session at a safe checkpoint, then use the existing explicit acknowledgment command only after its output flushes.
+An exact Claude or Codex recipient can run the inbox command with a draft in its composer; the command leaves the draft intact and unsent.
 `status` distinguishes no callback or expired coverage from an empty pending-event ledger.
 An uncertain feedback outcome is retained and is not replayed automatically.
 Disabling removes the marked project hooks only when no other opted-in Hailing Claude session uses that same project.

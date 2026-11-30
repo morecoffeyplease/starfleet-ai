@@ -33,8 +33,9 @@ ACTIVE_LIFECYCLES = ("running", "idle", "backgroundWorkPending")
 NATIVE_PROMPT_READINESS = "native_prompt"
 NATIVE_QUEUE_READINESS = "native_queue"
 DISCORD_REPLY_READINESS = "discord_reply"
+INBOX_RECEIPT_READINESS = "inbox_receipt"
 CMUX_READINESS_POLICIES = frozenset((NATIVE_PROMPT_READINESS, NATIVE_QUEUE_READINESS,
-                                    DISCORD_REPLY_READINESS))
+                                    DISCORD_REPLY_READINESS, INBOX_RECEIPT_READINESS))
 CODEX_QUEUE_TRANSPORT = "codex_queue"
 SUPPORTED_DELIVERY_TRANSPORTS = frozenset(("cmux", CODEX_QUEUE_TRANSPORT))
 INSTALL_MARKER = "# starfleet-hailing-frequencies:v1"
@@ -440,15 +441,18 @@ class Cmux:
         started = record.get("startedAt")
         require(isinstance(started, (int, float)) and math.isfinite(started), "Missing session start evidence")
         require(started == target["started_at"], "Session generation changed")
-        if readiness_policy in (NATIVE_PROMPT_READINESS, NATIVE_QUEUE_READINESS):
+        if readiness_policy != DISCORD_REPLY_READINESS:
             guard = self.rpc("surface.input_state", surface_id=target["surface"])
-            allowed_states = (("empty", "draft") if readiness_policy == NATIVE_QUEUE_READINESS
-                              else ("empty",))
+            state = guard.get("state")
+            blocks_typing = guard.get("blocks_typing")
+            allows_draft = readiness_policy in (NATIVE_QUEUE_READINESS, INBOX_RECEIPT_READINESS)
+            draft_receipt = (readiness_policy == INBOX_RECEIPT_READINESS and
+                             state == "draft" and blocks_typing is True)
             require(guard.get("surface_id", "").upper() == target["surface"] and
                     guard.get("workspace_id", "").upper() == target["workspace"], "Input owner changed")
             require(guard.get("agent") is True and guard.get("terminal") is True and
-                    guard.get("state") in allowed_states and guard.get("blocks_typing") is False and
-                    guard.get("waiting_on_human") is False and guard.get("lifecycle") in ACTIVE_LIFECYCLES,
+                    (state == "empty" or (allows_draft and state == "draft")) and
+                    (blocks_typing is False or draft_receipt) and guard.get("waiting_on_human") is False and guard.get("lifecycle") in ACTIVE_LIFECYCLES,
                     "Human draft, approval, unknown input state or inactive session")
         settings = self.rpc("agent.message.settings", target=target["surface"])
         require(all(settings.get(k) is True for k in ("messages_enabled", "receiving", "workspace_receiving")),
@@ -1292,7 +1296,7 @@ class Monitor:
         if target.get("harness") == "opencode":
             # A recipient tool is already running while reading its own inbox.
             return self.cmux.enrollment_binding(target)
-        return self.cmux.binding(target)
+        return self.cmux.binding(target, readiness_policy=INBOX_RECEIPT_READINESS)
 
     def consume_inbox(self, session_id, message_ids, surface_id, output, details=False):
         require(isinstance(message_ids, list) and 0 < len(message_ids) <= INBOX_MESSAGE_LIMIT,

@@ -75,7 +75,7 @@ class Host:
         rows = self.rows_by_surface.get(surface, self.rows)
         return copy.deepcopy(rows)
 
-    def binding(self, target):
+    def binding(self, target, *, readiness_policy=None):
         self.bindings.append(target)
         if self.hold:
             raise ValueError(self.hold)
@@ -1302,6 +1302,37 @@ class BindingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.cmux.submit(self.t, "nudge")
             self.guard = original
+
+    def test_exact_inbox_receipt_preserves_a_draft_for_claude_and_codex(self):
+        directory = Path(self.temp.name)
+        app = hf.Monitor(directory, self.cmux, clock=lambda: 500)
+        self.guard.update(state="draft", blocks_typing=True, draft_length=33)
+        for harness in ("claude", "codex"):
+            with self.subTest(harness=harness):
+                self.t["harness"] = harness
+                self.current["items"][0]["agents"][0]["kind"] = harness
+                self.save()
+                hf.atomic_json(directory / "config.json", dict(
+                    version=1, targets=[self.t], coordinator=None, remind_after=5,
+                    escalate_after=10, cooldown=5, interval=5))
+                received = message(self.t)
+                held = message(self.t)
+                self.cmux.messages = lambda _target: [received, held]
+                output = io.StringIO()
+                app.consume_inbox(self.t["session"], [received["id"]], self.t["surface"], output)
+                self.assertEqual(json.loads(output.getvalue())["messages"][0]["id"], received["id"])
+                self.guard["waiting_on_human"] = True
+                try:
+                    with self.assertRaises(ValueError):
+                        app.consume_inbox(self.t["session"], [held["id"]], self.t["surface"], io.StringIO())
+                finally:
+                    self.guard["waiting_on_human"] = False
+                with closing(app.database()) as db:
+                    self.assertEqual(db.execute("SELECT evidence FROM acknowledgements WHERE message=?",
+                                                (received["id"],)).fetchone(), ("inbox",))
+                    self.assertIsNone(db.execute("SELECT evidence FROM acknowledgements WHERE message=?",
+                                                 (held["id"],)).fetchone())
+        self.assertFalse(any(args[0] == "paste" for args in self.calls))
 
     def test_missing_guard_fields_fail_closed(self):
         self.guard.pop("blocks_typing")

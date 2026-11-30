@@ -56,6 +56,7 @@ Known empty input and a known unsent draft are eligible only with the exact acti
 Unknown lifecycle or composer state, approvals, permission or human-input holds, ambiguous process ownership, changed generation, and disabled receiving remain held.
 An accepted callback signals the exact `hailing-frequencies inbox` command for the queued message IDs; it never executes that command or acknowledges the source message.
 Run the supplied inbox command from the exact recipient session and review its records at a safe checkpoint, then use its existing explicit acknowledgment command only after stdout has flushed.
+An exact Claude or Codex recipient can run the inbox command with a draft in its composer; the command leaves the draft intact and unsent.
 `pending_events` with `coverage` set to `unarmed`, `expired`, `stale`, or a refusal state shows work waiting without a current waiter.
 `pending_events` counts only events a future exact hook may claim, while `event_counts` also shows claimed, signaled, resolved, and uncertain events.
 Inspect both fields because zero pending events does not resolve an uncertain or already-claimed wake.
