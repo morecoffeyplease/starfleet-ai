@@ -57,6 +57,10 @@ ready-room show --project trailhead item N
 ```
 
 Snapshot reads GitHub and saves `snapshot.json`, preserving the previous snapshot as `snapshot.prev.json`.
+It reads open and closed issues carrying any configured Ready Room label, then follows sub-issue trees under milestone-labeled issues to any depth.
+It reads pull requests referenced by those issues' cross-reference events or by an entry's blocked-by pull request suffix.
+Unlabelled issues outside those trees and pull requests without one of those references are never read.
+Blocker issues outside those trees are not queried for their own details.
 Check performs a fresh read and writes nothing.
 Exit code `0` means no contract gaps were found, and exit code `3` means one or more gaps were found.
 An error reading GitHub exits nonzero and names the failed query when applicable.

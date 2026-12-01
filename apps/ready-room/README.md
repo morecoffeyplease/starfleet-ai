@@ -49,6 +49,11 @@ Run `ready-room check --project trailhead` to perform a fresh read and report co
 Run `ready-room show --project trailhead` for a summary, or add `queue`, `milestone N`, or `item N` for a focused view.
 Pass `--json` to commands that print data when a structured result is needed.
 
+A snapshot reads open and closed issues carrying any configured Ready Room label, then follows sub-issue trees under milestone-labeled issues to any depth.
+It reads pull requests referenced by those issues' cross-reference events or by an entry's blocked-by pull request suffix.
+Unlabelled issues outside those trees and pull requests without one of those references are never read.
+Blocker issues outside those trees are not queried for their own details.
+
 ## Limits in this slice
 
 The GitHub reader uses the caller's existing `gh` login and does not read or store a token.

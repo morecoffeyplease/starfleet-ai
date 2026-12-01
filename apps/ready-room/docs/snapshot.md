@@ -3,6 +3,12 @@
 The snapshot is a derived, versioned read of one configured GitHub project.
 The browser and local views read this file and local state rather than querying GitHub directly.
 
+Each read includes open and closed issues carrying any configured Ready Room label.
+It follows sub-issue trees under milestone-labeled issues to any depth, including unlabelled descendants.
+It includes pull requests referenced by those issues' cross-reference events or by an entry's blocked-by pull request suffix.
+Unlabelled issues outside those trees and pull requests without one of those references are never read.
+Blocker issues outside those trees are not queried for their own details.
+
 ## Top-level fields
 
 | Field | Meaning |

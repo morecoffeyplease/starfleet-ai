@@ -19,13 +19,28 @@ function argsMap(args) {
   const values = {};
   for (let i = 0; i < args.length; i++) if (args[i] === "-F") {
     const [key, ...parts] = args[++i].split("=");
-    values[key] = parts.join("=");
+    const value = parts.join("=");
+    if (key.endsWith("[]")) {
+      const name = key.slice(0, -2);
+      values[name] ||= [];
+      values[name].push(value);
+    } else values[key] = value;
   }
   return values;
 }
 
+function assertRoadmapQueryScope(query) {
+  if (/\bpullRequests\s*\(/.test(query))
+    throw new Error("Fake GitHub rejects repository.pullRequests queries.");
+  const issues = query.match(/\bissues\s*\(([^)]*)\)/s);
+  if (issues && !/\blabels\s*:/.test(issues[1]))
+    throw new Error("Fake GitHub requires a labels filter on repository.issues queries.");
+}
+
 export function fixtureResponse(raw, args, size = 100) {
   const queryArgument = args.find((argument) => argument.startsWith("query="));
+  const query = queryArgument?.slice("query=".length) || "";
+  assertRoadmapQueryScope(query);
   const operation = queryArgument?.match(/query\s+(\w+)/)?.[1];
   const vars = argsMap(args);
   const findIssue = (number) => raw.issues.find((issue) => issue.number === Number(number));
@@ -33,27 +48,35 @@ export function fixtureResponse(raw, args, size = 100) {
   const connection = (items, cursor) => page(items, vars[cursor] ?? null, size);
   switch (operation) {
     case "ReadyRoomRepositoryIssues":
-      return { data: { repository: { issues: connection(raw.issues, "after") } } };
-    case "ReadyRoomIssueDetails": {
+      return { data: { repository: { issues: connection(raw.issues
+        .filter((issue) => (issue.labels || []).some((name) => vars.labels.includes(typeof name === "string" ? name : name.name)))
+        .map((issue) => ({ number: issue.number })), "after") } } };
+    case "ReadyRoomIssue": {
       const issue = findIssue(vars.number);
+      if (!issue) return { data: { repository: { issue: null } } };
       const data = {
         labels: (issue.labels || []).map((name) => ({ name })),
         subIssues: (issue.subIssues || []).map((number) => ({ number })),
-        blockedBy: issue.blockedBy || [], blocking: issue.blocking || [],
+        blockedBy: (issue.blockedBy || []).map((blocker) => {
+          const target = findIssue(blocker.number);
+          return { ...blocker, title: blocker.title || target?.title || `Issue #${blocker.number}`, url: blocker.url || target?.url || `https://github.com/example-org/trailhead/issues/${blocker.number}` };
+        }),
+        blocking: issue.blocking || [],
         comments: issue.comments || [],
         timelineItems: (issue.crossReferences || []).map((number) => ({ source: { number } })),
       };
       const names = ["labels", "subIssues", "blockedBy", "blocking", "comments", "timelineItems"];
       const result = Object.fromEntries(names.map((name) => [name, connection(data[name], `${name}After`)]));
-      return { data: { repository: { issue: result } } };
+      return { data: { repository: { issue: { ...issue, ...result } } } };
     }
-    case "ReadyRoomRepositoryPullRequests": {
-      const nodes = raw.pullRequests.map(({ comments, timelineItems, reviewRequests, ...pr }) => pr);
-      return { data: { repository: { pullRequests: connection(nodes, "after") } } };
-    }
-    case "ReadyRoomPullRequestDetails": {
+    case "ReadyRoomPullRequest": {
       const pr = findPr(vars.number);
+      if (!pr) return { data: { repository: { pullRequest: null } } };
+      const reviewCount = pr.reviews?.totalCount || 0;
+      const reviewNodes = pr.reviews?.nodes || Array.from({ length: reviewCount }, (_, index) => ({ id: `review-${pr.number}-${index}` }));
       return { data: { repository: { pullRequest: {
+        ...Object.fromEntries(Object.entries(pr).filter(([key]) => !["comments", "timelineItems", "reviewRequests"].includes(key))),
+        reviews: { ...connection(reviewNodes, "reviewsAfter"), totalCount: reviewCount },
         comments: connection(pr.comments || [], "commentsAfter"),
         reviewRequests: { ...connection(pr.reviewRequests?.nodes || [], "reviewRequestsAfter"), totalCount: pr.reviewRequests?.totalCount || 0 },
         timelineItems: connection(pr.timelineItems || [], "timelineAfter"),

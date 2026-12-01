@@ -1,20 +1,43 @@
+const DEFAULT_READY_ROOM_LABELS = Object.freeze({
+  milestone: "ready-room:milestone",
+  gate: "ready-room:gate",
+  workstream: "ready-room:workstream",
+  stretch: "ready-room:stretch",
+  onHold: "ready-room:on-hold",
+  approved: "ready-room:approved",
+  investigateOnly: "ready-room:investigate-only",
+  blockerFix: "ready-room:blocker-fix",
+  proposed: "ready-room:proposed",
+  parked: "ready-room:parked",
+  declined: "ready-room:declined",
+});
+
+function readyRoomLabelNames(config) {
+  const configured = config?.labelNames ?? config?.labels;
+  return Object.fromEntries(Object.entries(DEFAULT_READY_ROOM_LABELS).map(([key, fallback], index) => {
+    const value = Array.isArray(configured) ? configured[index] : configured?.[key];
+    return [key, typeof value === "string" && value.trim() ? value.trim() : fallback];
+  }));
+}
+
 export const QUERY_REPOSITORY_ISSUES = `
-query ReadyRoomRepositoryIssues($owner: String!, $name: String!, $after: String) {
+query ReadyRoomRepositoryIssues($owner: String!, $name: String!, $labels: [String!]!, $after: String) {
   repository(owner: $owner, name: $name) {
-    issues(first: 100, after: $after, states: [OPEN, CLOSED]) {
-      nodes { number title url state closedAt updatedAt body parent { number } }
+    issues(first: 100, after: $after, labels: $labels, states: [OPEN, CLOSED]) {
+      nodes { number }
       pageInfo { hasNextPage endCursor }
     }
   }
 }`;
 
-export const QUERY_ISSUE_DETAILS = `
-query ReadyRoomIssueDetails($owner: String!, $name: String!, $number: Int!, $labelsAfter: String, $subIssuesAfter: String, $blockedByAfter: String, $blockingAfter: String, $commentsAfter: String, $timelineAfter: String) {
+export const QUERY_ISSUE = `
+query ReadyRoomIssue($owner: String!, $name: String!, $number: Int!, $labelsAfter: String, $subIssuesAfter: String, $blockedByAfter: String, $blockingAfter: String, $commentsAfter: String, $timelineAfter: String) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
+      number title url state closedAt updatedAt body parent { number }
       labels(first: 100, after: $labelsAfter) { nodes { name } pageInfo { hasNextPage endCursor } }
       subIssues(first: 100, after: $subIssuesAfter) { nodes { number } pageInfo { hasNextPage endCursor } }
-      blockedBy(first: 100, after: $blockedByAfter) { nodes { number state } pageInfo { hasNextPage endCursor } }
+      blockedBy(first: 100, after: $blockedByAfter) { nodes { number state title url } pageInfo { hasNextPage endCursor } }
       blocking(first: 100, after: $blockingAfter) { nodes { number state } pageInfo { hasNextPage endCursor } }
       comments(first: 100, after: $commentsAfter) { nodes { body createdAt } pageInfo { hasNextPage endCursor } }
       timelineItems(first: 100, after: $timelineAfter, itemTypes: [CROSS_REFERENCED_EVENT]) {
@@ -25,20 +48,12 @@ query ReadyRoomIssueDetails($owner: String!, $name: String!, $number: Int!, $lab
   }
 }`;
 
-export const QUERY_REPOSITORY_PULL_REQUESTS = `
-query ReadyRoomRepositoryPullRequests($owner: String!, $name: String!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    pullRequests(first: 100, after: $after, states: [OPEN, CLOSED, MERGED]) {
-      nodes { number title url state isDraft isInMergeQueue baseRefName mergedAt updatedAt body reviews { totalCount } }
-      pageInfo { hasNextPage endCursor }
-    }
-  }
-}`;
-
-export const QUERY_PULL_REQUEST_DETAILS = `
-query ReadyRoomPullRequestDetails($owner: String!, $name: String!, $number: Int!, $commentsAfter: String, $timelineAfter: String, $reviewRequestsAfter: String) {
+export const QUERY_PULL_REQUEST = `
+query ReadyRoomPullRequest($owner: String!, $name: String!, $number: Int!, $commentsAfter: String, $timelineAfter: String, $reviewRequestsAfter: String, $reviewsAfter: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
+      number title url state isDraft isInMergeQueue baseRefName mergedAt updatedAt body
+      reviews(first: 100, after: $reviewsAfter) { totalCount nodes { id } pageInfo { hasNextPage endCursor } }
       comments(first: 100, after: $commentsAfter) { nodes { body createdAt } pageInfo { hasNextPage endCursor } }
       reviewRequests(first: 100, after: $reviewRequestsAfter) { totalCount nodes { id } pageInfo { hasNextPage endCursor } }
       timelineItems(first: 100, after: $timelineAfter, itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, ADDED_TO_MERGE_QUEUE_EVENT]) {
@@ -103,8 +118,11 @@ async function request(run, queryName, query, variables, repo) {
   const [owner, name] = repo.split("/");
   const values = { owner, ...(/\$name\s*:/.test(query) ? { name } : {}), ...variables };
   const args = ["api", "graphql", "-f", `query=${query}`];
-  for (const [key, value] of Object.entries(values))
-    if (value !== undefined && value !== null) args.push("-F", `${key}=${value}`);
+  for (const [key, value] of Object.entries(values)) {
+    if (Array.isArray(value)) {
+      for (const item of value) args.push("-F", `${key}[]=${item}`);
+    } else if (value !== undefined && value !== null) args.push("-F", `${key}=${value}`);
+  }
   let result;
   try {
     result = await run("gh", args, { encoding: "utf8", timeout: 30000, maxBuffer: 8 * 1024 * 1024 });
@@ -140,32 +158,42 @@ async function readTopConnection(run, name, query, dataPath, variables, repo) {
   throw new Error(`${name} exceeded the pagination safety limit.`);
 }
 
-async function readIssueDetails(run, issue, repo) {
+async function readIssue(run, issue, repo) {
   const keys = ["labels", "subIssues", "blockedBy", "blocking", "comments", "timelineItems"];
   const nodes = Object.fromEntries(keys.map((key) => [key, []]));
   const cursors = Object.fromEntries(keys.map((key) => [key, null]));
   const finished = new Set();
+  let base;
   for (let page = 0; page < 10000; page++) {
     const variables = { number: issue.number };
     for (const key of keys) variables[`${key}After`] = cursors[key];
-    const data = await request(run, "QUERY_ISSUE_DETAILS", QUERY_ISSUE_DETAILS, variables, repo);
+    const data = await request(run, "QUERY_ISSUE", QUERY_ISSUE, variables, repo);
     const value = data?.repository?.issue;
-    if (!value) throw new Error(`QUERY_ISSUE_DETAILS returned no issue #${issue.number}.`);
+    if (!value) throw new Error(`QUERY_ISSUE returned no issue #${issue.number}.`);
+    if (!base) base = value;
     let more = false;
     for (const key of keys) {
       if (finished.has(key)) continue;
       const connection = value[key];
       if (!connection || !Array.isArray(connection.nodes) || !connection.pageInfo)
-        throw new Error(`QUERY_ISSUE_DETAILS returned an invalid ${key} connection for issue #${issue.number}.`);
+        throw new Error(`QUERY_ISSUE returned an invalid ${key} connection for issue #${issue.number}.`);
       nodes[key].push(...connection.nodes);
       if (connection.pageInfo.hasNextPage) {
         const cursor = connection.pageInfo.endCursor;
-        if (!cursor || cursor === cursors[key]) throw new Error(`QUERY_ISSUE_DETAILS could not advance ${key} for issue #${issue.number}.`);
+        if (!cursor || cursor === cursors[key]) throw new Error(`QUERY_ISSUE could not advance ${key} for issue #${issue.number}.`);
         cursors[key] = cursor;
         more = true;
       } else { cursors[key] = null; finished.add(key); }
     }
     if (!more && finished.size === keys.length) return {
+      number: base.number,
+      title: base.title,
+      url: base.url,
+      state: base.state,
+      closedAt: base.closedAt,
+      updatedAt: base.updatedAt,
+      body: base.body,
+      parent: base.parent,
       labels: nodes.labels.map((item) => item.name),
       subIssues: nodes.subIssues.map((item) => item.number),
       blockedBy: nodes.blockedBy.map((item) => ({ number: item.number, state: item.state })),
@@ -174,41 +202,53 @@ async function readIssueDetails(run, issue, repo) {
       crossReferences: nodes.timelineItems.map((item) => item.source?.number).filter(Number.isInteger),
     };
   }
-  throw new Error(`QUERY_ISSUE_DETAILS exceeded the pagination safety limit for issue #${issue.number}.`);
+  throw new Error(`QUERY_ISSUE exceeded the pagination safety limit for issue #${issue.number}.`);
 }
 
-async function readPullRequestDetails(run, pullRequest, repo) {
-  const comments = [], timelineItems = [], reviewRequests = [];
-  let commentsAfter = null, timelineAfter = null, reviewRequestsAfter = null;
-  let reviewRequestCount = 0;
-  const keys = ["comments", "timelineItems", "reviewRequests"];
-  const cursors = { comments: null, timelineItems: null, reviewRequests: null };
+async function readPullRequest(run, pullRequest, repo) {
+  const comments = [], timelineItems = [], reviewRequests = [], reviews = [];
+  let reviewRequestCount = 0, reviewCount = 0;
+  const keys = ["comments", "timelineItems", "reviewRequests", "reviews"];
+  const cursors = Object.fromEntries(keys.map((key) => [key, null]));
   const finished = new Set();
   for (let page = 0; page < 10000; page++) {
-    const data = await request(run, "QUERY_PULL_REQUEST_DETAILS", QUERY_PULL_REQUEST_DETAILS,
-      { number: pullRequest.number, commentsAfter, timelineAfter, reviewRequestsAfter }, repo);
+    const data = await request(run, "QUERY_PULL_REQUEST", QUERY_PULL_REQUEST,
+      { number: pullRequest.number, commentsAfter: cursors.comments, timelineAfter: cursors.timelineItems, reviewRequestsAfter: cursors.reviewRequests, reviewsAfter: cursors.reviews }, repo);
     const value = data?.repository?.pullRequest;
-    if (!value) throw new Error(`QUERY_PULL_REQUEST_DETAILS returned no PR #${pullRequest.number}.`);
+    if (!value) throw new Error(`QUERY_PULL_REQUEST returned no PR #${pullRequest.number}.`);
     for (const key of keys) {
       if (finished.has(key)) continue;
       const connection = value[key];
       if (!connection || !Array.isArray(connection.nodes) || !connection.pageInfo)
-        throw new Error(`QUERY_PULL_REQUEST_DETAILS returned an invalid ${key} connection for PR #${pullRequest.number}.`);
+        throw new Error(`QUERY_PULL_REQUEST returned an invalid ${key} connection for PR #${pullRequest.number}.`);
       if (key === "comments") comments.push(...connection.nodes);
       else if (key === "timelineItems") timelineItems.push(...connection.nodes);
-      else { reviewRequests.push(...connection.nodes); reviewRequestCount = connection.totalCount || reviewRequestCount; }
+      else if (key === "reviewRequests") { reviewRequests.push(...connection.nodes); reviewRequestCount = connection.totalCount || reviewRequestCount; }
+      else { reviews.push(...connection.nodes); reviewCount = connection.totalCount || reviewCount; }
       const next = connection.pageInfo.hasNextPage ? connection.pageInfo.endCursor : null;
       if (connection.pageInfo.hasNextPage && (!next || next === cursors[key]))
-        throw new Error(`QUERY_PULL_REQUEST_DETAILS could not advance ${key} for PR #${pullRequest.number}.`);
+        throw new Error(`QUERY_PULL_REQUEST could not advance ${key} for PR #${pullRequest.number}.`);
       cursors[key] = next;
-      if (key === "comments") commentsAfter = next;
-      else if (key === "timelineItems") timelineAfter = next;
-      else reviewRequestsAfter = next;
       if (!connection.pageInfo.hasNextPage) finished.add(key);
     }
-    if (finished.size === keys.length) return { comments, timelineItems, reviewRequests: { totalCount: reviewRequestCount, nodes: reviewRequests } };
+    if (finished.size === keys.length) return {
+      number: value.number,
+      title: value.title,
+      url: value.url,
+      state: value.state,
+      isDraft: value.isDraft,
+      isInMergeQueue: value.isInMergeQueue,
+      baseRefName: value.baseRefName,
+      mergedAt: value.mergedAt,
+      updatedAt: value.updatedAt,
+      body: value.body,
+      reviews: { totalCount: reviewCount },
+      comments,
+      timelineItems,
+      reviewRequests: { totalCount: reviewRequestCount, nodes: reviewRequests },
+    };
   }
-  throw new Error(`QUERY_PULL_REQUEST_DETAILS exceeded the pagination safety limit for PR #${pullRequest.number}.`);
+  throw new Error(`QUERY_PULL_REQUEST exceeded the pagination safety limit for PR #${pullRequest.number}.`);
 }
 
 async function readProjectLanes(run, lanes) {
@@ -242,16 +282,36 @@ async function readProjectLanes(run, lanes) {
 export async function readProject(config, run) {
   if (typeof run !== "function") throw new TypeError("readProject requires an injected gh run function.");
   if (!config?.repo) throw new Error("Project configuration needs repo OWNER/REPOSITORY.");
-  const issues = await readTopConnection(run, "QUERY_REPOSITORY_ISSUES", QUERY_REPOSITORY_ISSUES,
-    ["repository", "issues"], {}, config.repo);
-  const detailedIssues = [];
-  for (const issue of issues)
-    detailedIssues.push({ ...issue, ...(await readIssueDetails(run, issue, config.repo)) });
-  const pullRequests = await readTopConnection(run, "QUERY_REPOSITORY_PULL_REQUESTS", QUERY_REPOSITORY_PULL_REQUESTS,
-    ["repository", "pullRequests"], {}, config.repo);
+  const labelNames = readyRoomLabelNames(config);
+  const roots = await readTopConnection(run, "QUERY_REPOSITORY_ISSUES", QUERY_REPOSITORY_ISSUES,
+    ["repository", "issues"], { labels: Object.values(labelNames) }, config.repo);
+  const issuesByNumber = new Map();
+  const visited = new Set();
+  const expanded = new Set();
+  const pending = roots.map((issue) => ({ number: issue.number, tree: false }));
+  for (let index = 0; index < pending.length; index++) {
+    const task = pending[index];
+    let issue = issuesByNumber.get(task.number);
+    if (!visited.has(task.number)) {
+      issue = await readIssue(run, task, config.repo);
+      visited.add(task.number);
+      issuesByNumber.set(task.number, issue);
+    }
+    if ((task.tree || issue.labels.includes(labelNames.milestone)) && !expanded.has(task.number)) {
+      expanded.add(task.number);
+      for (const number of issue.subIssues) pending.push({ number, tree: true });
+    }
+  }
+  const detailedIssues = [...issuesByNumber.values()];
+  const pullRequestNumbers = new Set();
+  for (const issue of detailedIssues) {
+    for (const number of issue.crossReferences) pullRequestNumbers.add(number);
+    for (const match of String(issue.body || "").matchAll(/\(blocked by PR #(\d+) on [^)]+\)/g))
+      pullRequestNumbers.add(Number(match[1]));
+  }
   const detailedPullRequests = [];
-  for (const pullRequest of pullRequests)
-    detailedPullRequests.push({ ...pullRequest, ...(await readPullRequestDetails(run, pullRequest, config.repo)) });
+  for (const number of pullRequestNumbers)
+    detailedPullRequests.push(await readPullRequest(run, { number }, config.repo));
   const lanesByIssue = await readProjectLanes(run, config.lanes);
   return { issues: detailedIssues, pullRequests: detailedPullRequests, lanesByIssue, asks: [] };
 }
