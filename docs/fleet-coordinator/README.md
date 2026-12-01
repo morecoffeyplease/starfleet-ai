@@ -65,6 +65,12 @@ Installation creates no session registration, hook, worker, or assignment.
 
 - **Roadmap.** Keep an agreed source of truth for what is ready, owned, blocked, or complete.
   Resolve contradictions with the owner of the work or the roadmap.
+  In the configured roadmap view, show the accountable lane or owner beside **Waiting on** or an equivalent short condition for work to proceed.
+  Reuse the existing owner field.
+  Use the tracker's linked dependencies where supported and link directly to the blocking issue, PR, or shareable evidence when available.
+  Describe unlinked holds, decisions, proof windows, or external conditions in concise text.
+  Keep private decision links in their approved channels.
+  Maintain these details during the existing reporting and handoff cadence.
 - **Dispatch.** Use [Fleet handoff](skills/fleet-handoff/SKILL.md) to move approved work between lanes or assign the next item to an available lane.
   For an orchestrator replacement or custody transfer, follow the authorized [Replicator handoff guide](../../apps/replicator/guide.md).
 - **Context.** Verify the published checkpoint, recover it in the receiving session, and keep the assignment pointer current.
@@ -72,6 +78,7 @@ Installation creates no session registration, hook, worker, or assignment.
 - **Reporting.** Use [Fleet status](skills/fleet-status/SKILL.md) for top-of-hour daytime reports and a lane-by-lane overnight recap.
   Set the fleet's time zone, reporting window, roadmap and project destination in standing context.
   Read every page of the configured roadmap and reconcile its items and view attributes before publishing each report.
+  Include **Needs Your Attention** in every report and write `Nothing needs your attention.` when there are no open, actionable items.
   Ask lane orchestrators what is blocking them and resolve coordination blockers within your authority.
   Ask the orchestrator to flag any blocker you cannot resolve to the operator through the agreed decision channel.
 - **Model preferences.** Maintain the fleet's approved [Model Preferences](../../apps/model-preferences/README.md) profiles and lane mappings.

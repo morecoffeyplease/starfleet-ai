@@ -446,6 +446,21 @@ python3 /path/to/installed/runtime/lane.py --cwd /product/worktree status --sess
 python3 /path/to/installed/runtime/lane.py --cwd /product/worktree coverage --summary
 ```
 
+### Repair a checkout registration
+
+If the guard reports an unregistered PR, a changed checkout identity, or a history mismatch during install, start with the printed seat status command.
+Use the `runtime_cli` from that status and keep the exact `--seat-id` on a fresh `plan --lane` for the intended product checkout.
+Run the plan from the seat's actual native owner session.
+Without the seat ID or permanent session root, the installer defaults to using the product checkout as its seat.
+
+If the registered checkout and branch still match, use `discover` for its published branch.
+For a replacement checkout, review the named seat, product path, branch, owner, and runtime in the plan before applying it.
+When attaching a new checkout for an existing PR, pass the exact `--pr-url` and `--base-ref` to bind its history.
+Supply `--head-branch` when the published branch name differs from the local branch name.
+Apply only the reviewed plan digest and inspect the resulting registration.
+Reconcile recorded history and complete the required current report and attestation before retrying a covered action.
+An ambiguous match, a different owner, or a remaining hold needs a separate disposition through the existing owner or approval process.
+
 ## Read-only setup recommendation
 
 `status` and `coverage` include the same `setup_guidance` object with one `action`, a concrete `reason`, and a `command` only when its required inputs are known.

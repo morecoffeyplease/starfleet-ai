@@ -55,6 +55,11 @@ An ad hoc report needs no timers.
    Describe outcomes and concrete holds, and distinguish a missing reply from a confirmed blocker.
 4. Compare the full roadmap snapshot with current authoritative evidence, including verified tracker records and lane reports.
    Correct verified discrepancies on existing items within your authority and keep the operator's priorities and holds in force.
+   For waiting items and pending decisions, show the verified condition beside the accountable lane or owner in the existing roadmap fields.
+   Mark an item unassigned when it has no owner, and mark uncertain ownership or conditions as needing confirmation.
+   Use linked dependencies where supported and link directly to the blocking issue, PR, or shareable evidence when available.
+   Summarize unlinked holds, decisions, proof windows, or external conditions in short text, with private links kept in their approved channels.
+   Clear a condition once evidence confirms it has passed, then reassess readiness under existing holds.
    Report unresolved discrepancies and any supported changes you could not apply.
 5. Link each issue and PR on first mention where its URL can be verified.
    Add check-run or evidence links when useful and accessible to the report audience.
@@ -69,18 +74,35 @@ An ad hoc report needs no timers.
 
 ## Report format
 
+Include **Needs Your Attention** in every daytime report, night-end recap, and ad hoc report, whether published on the board or in chat.
+List only open, actionable items appropriate for the report audience.
+When there are none, use `Nothing needs your attention.` as the section's only line.
+
+Use one plain-text label in each lane heading in every report, based on the lane's current work.
+
+- **Active.** Work or reproduction is underway.
+- **Verifying.** Tests, audit, or other proof work is underway.
+- **In review.** Review is underway or the work is awaiting a reviewer.
+- **Waiting.** A known dependency, approval, queue, or scheduled window is pending and no other work is underway.
+- **Blocked.** The current scope needs an intervention before work can progress.
+- **Available.** The lane has no active assignment.
+
+When useful work continues, label that work and mention narrower holds in the lane's description.
+When current evidence is missing, use the last verified label and mark it as stale or unconfirmed in the description.
+Use **Unknown** only when no verified evidence supports a label.
+
 ```markdown
 **[Date, local time and time zone] | [Fleet]**
 
 [Changes since the preceding report, or the overnight window and outcomes.]
 
-**Needs your attention**
+**Needs Your Attention**
 
-[Optional. Include only decisions or requests that are still open and appropriate for this audience.]
+Nothing needs your attention.
 
 **Per Worktree Breakdown**
 
-- **[Lane] [Status]** - [Linked issue or PR and topic].
+- **[Lane] · [Label] | [Linked issue or PR and topic].**
   [What changed, next action, and any blocker.]
 
 **[Optional configured cross-fleet section]**
