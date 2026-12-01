@@ -2,14 +2,15 @@
 # agent-notify - let CLI agents (Claude Code, Codex, OpenCode) contact a configured user
 # through a Discord forum channel, one forum post per ask.
 #
-#   agent-notify open  --urgency urgent|normal|fyi --title "..." [--issue N] [--body "..."] [--delivery auto|discord]
-#   agent-notify reply <post> [--body "..."] [--ping] [--agent NAME]
+#   agent-notify open  --urgency urgent|normal|fyi --title "..." [--issue N] [--body "..."] [--delivery auto|discord] [--attach FILE ...]
+#   agent-notify reply <post> [--body "..."] [--ping] [--agent NAME] [--attach FILE ...]
 #   agent-notify wait  <post> [--timeout SECONDS]
 #   agent-notify watch <post> [--max-wait SECONDS] [--queue CODEX_THREAD]
 #   agent-notify listen <post>    (Codex in CMUX; exits 4 if auto-wake is unavailable)
 #   agent-notify close <post> [--body "..."] [--agent NAME]
 #   agent-notify doctor
 #   agent-notify guide --print
+# --attach can be repeated up to 10 times; files are limited to 10 MiB each by default and 25 MiB total.
 #
 # <post> is the id (or discord.com URL) printed by `open`. Body is read from
 # stdin when --body is omitted and stdin is not a terminal.
@@ -56,6 +57,8 @@ STATE_DIR="$CONF_DIR/state"
 API="https://discord.com/api/v10"
 UA="DiscordBot (https://github.com/morecoffeyplease/starfleet-ai, 1.0)"
 MAX_BODY=1900
+MAX_ATTACHMENTS=10
+MAX_ATTACH_TOTAL_BYTES=26214400
 
 die() { echo "agent-notify: $*" >&2; exit 1; }
 
@@ -82,6 +85,89 @@ http() {
   case "$code" in
     2*) printf '%s' "$out" ;;
     *) die "Discord returned HTTP $code: $(printf '%s' "$out" | jq -r '.message // .' 2>/dev/null | head -c 300)" ;;
+  esac
+}
+
+# Quote a value for curl's quoted --form file syntax.
+curl_form_quote() {
+  local value="$1"
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  printf '%s' "$value"
+}
+
+# Validate all attachments before any command can make a network request.
+validate_attachments() {
+  local max_file_bytes="${AGENT_NOTIFY_MAX_ATTACH_BYTES:-10485760}"
+  local file size total=0
+  [ "$#" -eq 0 ] && return 0
+  [[ "$max_file_bytes" =~ ^[0-9]+$ ]] && [ "$max_file_bytes" -gt 0 ] || \
+    die "AGENT_NOTIFY_MAX_ATTACH_BYTES must be a positive integer byte limit"
+  if [ "$#" -gt "$MAX_ATTACHMENTS" ]; then
+    file="${@:11:1}"
+    die "attachment '$file' exceeds the limit of $MAX_ATTACHMENTS files per message"
+  fi
+  for file in "$@"; do
+    [ -e "$file" ] || die "attachment '$file' does not exist"
+    [ -f "$file" ] || die "attachment '$file' is not a regular file"
+    [ -r "$file" ] || die "attachment '$file' is not readable"
+    size="$(wc -c < "$file" | tr -d '[:space:]')"
+    [[ "$size" =~ ^[0-9]+$ ]] || die "could not determine size of attachment '$file'"
+    [ "$size" -le "$max_file_bytes" ] || \
+      die "attachment '$file' exceeds the per-file limit of $max_file_bytes bytes"
+    total=$((total + size))
+    [ "$total" -le "$MAX_ATTACH_TOTAL_BYTES" ] || \
+      die "attachment '$file' brings the message over the total limit of $MAX_ATTACH_TOTAL_BYTES bytes"
+  done
+}
+
+attachment_absolute_path() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$PWD" "$1" ;;
+  esac
+}
+
+print_attachment_paths() {
+  local file
+  [ "$#" -gt 0 ] || return 0
+  printf '%s\n' 'Attachments for the owning chat:' >&2
+  for file in "$@"; do
+    attachment_absolute_path "$file" >&2
+    printf '\n' >&2
+  done
+}
+
+# Multipart posts keep the JSON field literal and quote both file paths and
+# names so curl cannot parse path characters as form options.
+http_multipart_post() {
+  local url="$1" payload="$2" file name quoted_file quoted_name index=0 out code error
+  shift 2
+  local args=(-sS -X POST -H "User-Agent: $UA" -w $'\n%{http_code}'
+    --form-string "payload_json=$payload")
+  for file in "$@"; do
+    name="${file##*/}"
+    quoted_file="$(curl_form_quote "$file")"
+    quoted_name="$(curl_form_quote "$name")"
+    args+=(--form "files[$index]=@\"$quoted_file\";filename=\"$quoted_name\"")
+    index=$((index + 1))
+  done
+  if ! out="$(curl "${args[@]}" "$url" 2>/dev/null)"; then
+    die "network error calling Discord"
+  fi
+  code="${out##*$'\n'}"; out="${out%$'\n'*}"
+  case "$code" in
+    2*) printf '%s' "$out" ;;
+    *)
+      error="$(printf '%s' "$out" | jq -r '.message // .' 2>/dev/null | head -c 300)"
+      if [ -n "${DISCORD_WEBHOOK_URL:-}" ]; then
+        error="${error//"$DISCORD_WEBHOOK_URL"/[redacted]}"
+      fi
+      if [ -n "${DISCORD_BOT_TOKEN:-}" ]; then
+        error="${error//"$DISCORD_BOT_TOKEN"/[redacted]}"
+      fi
+      die "Discord returned HTTP $code: $error"
+      ;;
   esac
 }
 
@@ -339,6 +425,8 @@ cached() {
 cmd_open() {
   local urgency="normal" title="" body="" agent="" kind="" issue="" ititle="" where header
   local delivery="auto" route="discord" mode="unknown" original_title original_body context="" remote_title
+  local attachment_count=0
+  local -a attachments=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --urgency) urgency="$2"; shift 2 ;;
@@ -349,9 +437,14 @@ cmd_open() {
       --body) body="$2"; shift 2 ;;
       --agent) agent="$2"; shift 2 ;;
       --delivery) delivery="$2"; shift 2 ;;
+      --attach)
+        [ "$#" -ge 2 ] || die "open: --attach requires a file path"
+        attachments+=("$2"); attachment_count=$((attachment_count + 1)); shift 2
+        ;;
       *) die "open: unknown argument $1" ;;
     esac
   done
+  if [ "$attachment_count" -gt 0 ]; then validate_attachments "${attachments[@]}"; fi
   case "$urgency" in urgent|normal|fyi) ;; *) die "--urgency must be urgent, normal, or fyi" ;; esac
   case "$delivery" in auto|discord) ;; *) die "--delivery must be auto or discord" ;; esac
   [ -n "$title" ] || die "open: --title is required"
@@ -403,7 +496,11 @@ Please open that chat."
     --arg user "$user" \
     '{thread_name: $name, content: $content, username: $agent, flags: 0,
       applied_tags: [$open, $urg], allowed_mentions: {users: [$user]}}')"
-  res="$(http POST "$DISCORD_WEBHOOK_URL?wait=true" "$payload")"
+  if [ "$route" = "discord" ] && [ "$attachment_count" -gt 0 ]; then
+    res="$(http_multipart_post "$DISCORD_WEBHOOK_URL?wait=true" "$payload" "${attachments[@]}")"
+  else
+    res="$(http POST "$DISCORD_WEBHOOK_URL?wait=true" "$payload")"
+  fi
   id="$(jq -r .channel_id <<<"$res")"
   if ! save_post_metadata "$id" "$route" "$mode" "$kind" "$where" \
       "$issue" "$ititle" "$original_title" "$original_body" "$context"; then
@@ -421,20 +518,28 @@ Please open that chat."
   fi
   if [ "$route" = "attention" ]; then
     print_attention_context "$original_title" "$issue" "$ititle" "$original_body" "$context"
+    if [ "$attachment_count" -gt 0 ]; then print_attachment_paths "${attachments[@]}"; fi
   fi
 }
 
 cmd_reply() {
   local id body="" agent="" ping=0 user payload meta delivery location workspace window workspace_id surface_id
+  local attachment_count=0
+  local -a attachments=()
   id="$(post_id "${1:-}")"; shift
   while [ $# -gt 0 ]; do
     case "$1" in
       --body) body="$2"; shift 2 ;;
       --agent) agent="$2"; shift 2 ;;
       --ping) ping=1; shift ;;
+      --attach)
+        [ "$#" -ge 2 ] || die "reply: --attach requires a file path"
+        attachments+=("$2"); attachment_count=$((attachment_count + 1)); shift 2
+        ;;
       *) die "reply: unknown argument $1" ;;
     esac
   done
+  if [ "$attachment_count" -gt 0 ]; then validate_attachments "${attachments[@]}"; fi
   body="$(read_body "$body")"
   [ -n "$body" ] || die "reply: empty body"
   if meta="$(post_metadata "$id" 2>/dev/null)"; then
@@ -448,6 +553,7 @@ cmd_reply() {
       printf '%s\n' 'agent-notify: this post is owned by its original CMUX chat. Continue there and do not send this reply to Discord.' >&2
       printf 'Owning CMUX location: workspace "%s" (%s), window/surface "%s" (%s).\nReply to share in that chat:\n%s\n' \
         "$workspace" "$workspace_id" "$window" "$surface_id" "$body" >&2
+      if [ "$attachment_count" -gt 0 ]; then print_attachment_paths "${attachments[@]}"; fi
       return 0
     fi
   fi
@@ -460,7 +566,11 @@ cmd_reply() {
   payload="$(jq -n --arg content "$body" --arg agent "$agent" --arg user "$user" \
     '{content: $content, username: $agent,
       allowed_mentions: (if $user == "" then {parse: []} else {users: [$user]} end)}')"
-  http POST "$DISCORD_WEBHOOK_URL?wait=true&thread_id=$id" "$payload" >/dev/null
+  if [ "$attachment_count" -gt 0 ]; then
+    http_multipart_post "$DISCORD_WEBHOOK_URL?wait=true&thread_id=$id" "$payload" "${attachments[@]}" >/dev/null
+  else
+    http POST "$DISCORD_WEBHOOK_URL?wait=true&thread_id=$id" "$payload" >/dev/null
+  fi
 }
 
 # Prints replies written by people (not bots or webhooks) since the last call,

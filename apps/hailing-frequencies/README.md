@@ -24,6 +24,9 @@ Agent Notify keeps its existing private configuration and thread routing state, 
 Use `--title` for the topic.
 Agent Notify adds the worktree short name and pings the configured user on every new thread, including FYI.
 Use `agent-notify reply THREAD_ID --ping` to ask for action in an existing thread and a plain reply for a silent update.
+Use repeatable `--attach FILE` options on `open` and `reply` to upload up to 10 readable regular files per message, with a default limit of 10 MiB per file and 25 MiB total.
+Set `AGENT_NOTIFY_MAX_ATTACH_BYTES` to change the per-file limit in bytes.
+For an attention route owned by a local chat, Agent Notify prints absolute file paths for that chat and does not upload the attachments.
 `agent-notify doctor --starfleet-json` inspects private file permissions and credential presence locally without sourcing the shell configuration, calling Discord, or writing its cache.
 The local check cannot verify a live Discord webhook, token, account, or forum tags, so intended delivery remains unknown.
 A separate `discord-cleanup` command previews and deletes selected archived, Closed threads from the configured Agent Notify forum.

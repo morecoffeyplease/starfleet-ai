@@ -9,6 +9,9 @@ Use `agent-notify` when the operator requests Discord contact or an unattended t
 Use one post per ask, with context, a concrete question, and a recommendation where useful.
 Pass `--issue N` for issue-related work, keep bodies under 1900 characters, and exclude secrets.
 Pass only the discussion topic to `--title`.
+Attach a file with repeatable `--attach FILE` options when it materially helps the user review or act on the conversation.
+Files are as private as message text, so never attach secrets.
+Attachments support up to 10 files per message, each 10 MiB by default and 25 MiB total.
 For example, `--title "Roadmap alignment"` from the `trip-planner-1` worktree creates `trip-planner-1: Roadmap alignment`.
 Agent Notify adds the worktree short name automatically and shows agent and issue details in the message body.
 Every new thread pings the configured user.
