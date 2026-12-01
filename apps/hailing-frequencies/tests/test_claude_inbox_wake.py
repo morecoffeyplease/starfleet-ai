@@ -404,6 +404,32 @@ class ClaudeInboxWakeTests(unittest.TestCase):
             self.assertTrue(cmux.claude_inbox_wake_binding(self.target))
             guard.update(state="empty", draft_length=0, blocks_typing=False)
             self.assertTrue(cmux.claude_inbox_wake_binding(self.target))
+            guard.update(agent=False, lifecycle="unknown")
+            with self.subTest(composer="empty", lifecycle="unknown"):
+                self.assertTrue(cmux.claude_inbox_wake_binding(self.target))
+            guard.update(state="draft", draft_length=11)
+            with self.subTest(composer="draft", lifecycle="unknown"):
+                self.assertTrue(cmux.claude_inbox_wake_binding(self.target))
+            for rejected in (
+                {"state": "unknown", "draft_length": None},
+                {"state": "dialog", "draft_length": None},
+                {"waiting_on_human": True},
+                {"draft_length": 0},
+                {"blocks_typing": True},
+                {"agent": True},
+                {"lifecycle": "idle"},
+                {"lifecycle": "needsInput"},
+                {"terminal": False},
+            ):
+                with self.subTest(rejected=rejected), patch.dict(guard, rejected):
+                    with self.assertRaisesRegex(ValueError, "Unknown input"):
+                        cmux.claude_inbox_wake_binding(self.target)
+            with patch.dict(record, {"startedAt": "different-generation"}):
+                store_path.write_text(json.dumps(store), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "session generation changed"):
+                    cmux.claude_inbox_wake_binding(self.target)
+            store_path.write_text(json.dumps(store), encoding="utf-8")
+            guard.update(agent=True, lifecycle="idle")
             guard.update(state="unknown", draft_length=0, blocks_typing=False)
             with self.assertRaisesRegex(ValueError, "Unknown input"):
                 cmux.claude_inbox_wake_binding(self.target)

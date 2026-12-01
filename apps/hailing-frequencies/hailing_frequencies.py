@@ -517,12 +517,18 @@ class Cmux:
         guard = self.rpc("surface.input_state", surface_id=target["surface"])
         require(guard.get("surface_id", "").upper() == target["surface"] and
                 guard.get("workspace_id", "").upper() == target["workspace"], "Input owner changed")
+        agent = guard.get("agent")
+        lifecycle = guard.get("lifecycle")
+        # CMUX can lose the pane lifecycle entry while the exact native Claude record is still active.
+        # Screen recognition still works, but CMUX sets blocks_typing for drafts only when agent is true.
+        compatible_lifecycle = ((agent is True and lifecycle in ACTIVE_LIFECYCLES) or
+                                (agent is False and lifecycle == "unknown"))
         empty = (guard.get("state") == "empty" and guard.get("blocks_typing") is False and
                  guard.get("draft_length") in (None, 0))
-        draft = (guard.get("state") == "draft" and guard.get("blocks_typing") is True and
+        draft = (guard.get("state") == "draft" and guard.get("blocks_typing") is agent and
                  type(guard.get("draft_length")) is int and guard["draft_length"] > 0)
-        require(guard.get("agent") is True and guard.get("terminal") is True and (empty or draft) and
-                guard.get("waiting_on_human") is False and guard.get("lifecycle") in ACTIVE_LIFECYCLES,
+        require(compatible_lifecycle and guard.get("terminal") is True and (empty or draft) and
+                guard.get("waiting_on_human") is False,
                 "Unknown input, human obligation, approval, or unsupported composer state")
         settings = self.rpc("agent.message.settings", target=target["surface"])
         require(all(settings.get(key) is True for key in
