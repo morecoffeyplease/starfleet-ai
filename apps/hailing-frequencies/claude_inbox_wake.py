@@ -800,9 +800,12 @@ def run_hook(app, input_stream=None, error_stream=None, *, clock=time.time, slee
                 if event is None:
                     sleep(HOOK_POLL_SECONDS)
                     continue
-                command = app.inbox_command(target, remaining)
-                notice = ("Hailing Frequencies inbox messages are ready for this exact session. "
-                          "At a safe checkpoint, retrieve them with:\n" + command + "\n")
+                command = app.native_wake_ack_command(target, remaining)
+                notice = ("Hailing Frequencies woke this session for CMUX inbox messages. "
+                          "Use the message content supplied by Claude's native CMUX hook. "
+                          "At a safe checkpoint, after seeing the corresponding native messages, "
+                          "acknowledge only their IDs with:\n" + command + "\n"
+                          "Leave any message you did not receive unacknowledged.\n")
                 try:
                     output = notice
                     written = error_stream.write(output)
