@@ -8,7 +8,8 @@ from pathlib import Path
 import shlex
 import sys
 
-from hailing_frequencies import RUNTIME_SOURCE_NAMES as SOURCE_NAMES, atomic_json, require
+from hailing_frequencies import (INSTALLED_LAUNCHER_ENV, RUNTIME_SOURCE_NAMES as SOURCE_NAMES,
+                                 atomic_json, require)
 
 MARKER = "# starfleet-hailing-frequencies:v1"
 BEACON_MARKER = "# starfleet-temporal-beacon:v1"
@@ -58,6 +59,9 @@ def install(runtime_root, bin_dir, uninstall=False, skip_agent_notify=False):
     runtime = runtime_root / digest
     require(not runtime_root.is_symlink() and not runtime.is_symlink(), "Refusing symlink runtime")
     runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
+    runtime_root = runtime_root.resolve(strict=True)
+    runtime = runtime_root / digest
+    require(not runtime.is_symlink(), "Refusing symlink runtime")
     for name, source in sources.items():
         target = runtime / name
         require(not target.is_symlink(), "Refusing symlink source")
@@ -70,10 +74,26 @@ def install(runtime_root, bin_dir, uninstall=False, skip_agent_notify=False):
             target.chmod(0o444)
     target = runtime / "hailing_frequencies.py"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    content = ("#!/bin/sh\n" + MARKER + "\nexec " + shlex.quote(sys.executable) + " " +
-               shlex.quote(str(target.absolute())) + ' "$@"\n')
+    bin_dir = bin_dir.resolve(strict=True)
+    launcher = bin_dir / "hailing-frequencies"
+    beacon_launcher = bin_dir / "temporal-beacon"
+    agent_notify_launcher = bin_dir / "agent-notify"
+    require(not launcher.is_symlink(), "Refusing symlink launcher")
+    if launcher.exists():
+        require(MARKER in launcher.read_text(), "Existing command is not owned by this installer")
+    require(not beacon_launcher.is_symlink(), "Refusing symlink Temporal Beacon launcher")
+    if beacon_launcher.exists():
+        require(BEACON_MARKER in beacon_launcher.read_text(), "Existing Temporal Beacon command is not owned by this installer")
+    if not skip_agent_notify:
+        require(not agent_notify_launcher.is_symlink(), "Refusing symlink agent-notify launcher")
+        if agent_notify_launcher.exists():
+            require(AGENT_NOTIFY_MARKER in agent_notify_launcher.read_text(), "Existing agent-notify command is not owned by this installer")
+    script = target.resolve(strict=True)
+    content = ("#!/bin/sh\n" + MARKER + "\n" + INSTALLED_LAUNCHER_ENV + "=" +
+               shlex.quote(str(launcher)) + "\nexport " + INSTALLED_LAUNCHER_ENV + "\nexec " +
+               shlex.quote(sys.executable) + " " + shlex.quote(str(script)) + ' "$@"\n')
     beacon_content = ("#!/bin/sh\n" + BEACON_MARKER + "\nexec " + shlex.quote(sys.executable) + " " +
-                      shlex.quote(str(target.absolute())) + ' temporal "$@"\n')
+                      shlex.quote(str(script)) + ' temporal "$@"\n')
     temporary = launcher.with_name(".hailing-frequencies-" + str(os.getpid()))
     beacon_temporary = beacon_launcher.with_name(".temporal-beacon-" + str(os.getpid()))
     if not skip_agent_notify:

@@ -12,7 +12,7 @@ The repository does not promise publication to npm, PyPI, Homebrew, or another p
 | Component | What it does |
 | --- | --- |
 | [Starfleet Doctor](apps/starfleet/README.md) | Checks the maintained tool inventory without changing configuration, ownership, or worker state. |
-| [Hailing Frequencies](apps/hailing-frequencies/README.md) | Watches explicitly enrolled CMUX sessions and submits guarded attention prompts. |
+| [Hailing Frequencies](apps/hailing-frequencies/README.md) | Watches explicitly enrolled CMUX sessions and submits guarded attention prompts, with an optional finite native wake route for one enrolled Claude inbox. |
 | [Agent Notify](apps/hailing-frequencies/agent-notify-guide.md) | Opens one Discord forum post per conversation and can register the thread for its exact enrolled owner. |
 | [Replicator](apps/replicator/README.md) | Prints the maintained guide for an explicitly requested orchestrator handoff. |
 | [Discord Watch](apps/discord-watch/README.md) | Uses one reply worker to queue responses from registered Discord threads for their exact enrolled owners. |
@@ -71,7 +71,7 @@ Use the following checklist with the linked component instructions.
 | Tool | Orchestrator setup and registration |
 | --- | --- |
 | [Starfleet Doctor](apps/starfleet/README.md) | Install the read-only aggregate checker and verify that `starfleet guide --print` works outside the checkout. |
-| [Hailing Frequencies](apps/hailing-frequencies/guide.md) | Enroll the exact native session and surface, then verify the existing worker and intended send coverage. |
+| [Hailing Frequencies](apps/hailing-frequencies/guide.md) | Enroll the exact native session and surface, verify the existing worker and intended send coverage, and inspect finite Claude inbox-wake coverage when opted in. |
 | [Temporal Beacon](apps/hailing-frequencies/temporal-beacon.md) | Verify the installed command, register its packaged skill and check its shared Hailing enrollment and worker; no second daemon or test timer is needed. |
 | [Agent Notify](apps/hailing-frequencies/agent-notify-guide.md) | Verify the command and configured Discord route, and register its packaged skill; keep credentials private. |
 | [Discord Watch](apps/discord-watch/guide.md) | Verify the existing reply worker and the exact ownership of each real conversation you open or inherit through a supported handoff. |

@@ -6,7 +6,8 @@ The default `native_empty_composer` policy requires CMUX to report an explicitly
 An explicit experimental `api_sidechannel` policy queues OpenCode attention while the composer state is `draft` or `unknown`, while retaining the exact session, surface, worktree, generation, receiving, API-idle, inbox, permission, form, and human-input guards.
 OpenCode's supported TUI plugin API does not expose composer draft contents, so this opt-in does not infer or claim that the composer is empty.
 It is a local Python 3 standard-library CLI, with an observe-only default, opt-in supervised monitor, and independent health alerts.
-The monitor does not own messages, mark another agent's messages read, poll Discord, install harness hooks, change models, or grant task authority.
+The default monitor does not own messages, mark another agent's messages read, poll Discord, install harness hooks, change models, or grant task authority.
+An explicit Claude inbox-wake opt-in adds project-local Stop hooks for one enrolled Claude session and only changes how Hailing reminder notices reach that inbox.
 `hailing-frequencies doctor --starfleet-json` and `temporal-beacon doctor --starfleet-json` are bounded read-only contracts for Starfleet Doctor; they inspect local configuration and heartbeat files without locks, database creation, or worker startup.
 Fresh heartbeat evidence does not independently prove that a worker process is alive now.
 
@@ -42,6 +43,27 @@ The default timing is a reminder after 300 seconds, escalation after 900 seconds
 These are configurable initial defaults, not a claim that the operator has approved a fleet-wide timing policy.
 Changing a timing setting requires stopping the monitor and editing its private `config.json` before restarting.
 `init` also accepts `--remind-after`, `--escalate-after`, `--cooldown`, and `--interval`, all in seconds.
+
+## Opt one Claude inbox into finite native wake coverage
+
+The default Claude reminder route remains a guarded CMUX prompt.
+From the exact enrolled Claude session, `hailing-frequencies inbox-wake enable --session CLAUDE_SESSION_UUID --project-dir /absolute/project` opts only that session's Hailing inbox reminders into its native Stop and StopFailure hook.
+The command writes marked hooks to that project's `.claude/settings.local.json` and stores the exact Claude session, CMUX surface and workspace, and process birth tuple in Hailing's private config.
+It does not change Claude permissions, a global Claude setting, Codex delivery, timers, Discord Watch, Pattern Buffer, or escalation routing.
+Use `hailing-frequencies inbox-wake status --session CLAUDE_SESSION_UUID` to inspect explicit opt-in, current native hook coverage, its `covered_until` deadline, and pending inbox wake events.
+Each native Stop or StopFailure callback owns a finite eight-hour waiter that ends at its displayed deadline, on SessionEnd, or when the exact owner or input guard fails.
+Known empty input and a known unsent draft are eligible only with the exact active Claude process, no human-input wait, enabled native inbox receiving, and a unique current process record.
+Unknown lifecycle or composer state, approvals, permission or human-input holds, ambiguous process ownership, changed generation, and disabled receiving remain held.
+An accepted callback signals the exact `hailing-frequencies inbox` command for the queued message IDs; it never executes that command or acknowledges the source message.
+Run the supplied inbox command from the exact recipient session and review its records at a safe checkpoint, then use its existing explicit acknowledgment command only after stdout has flushed.
+An exact Claude or Codex recipient can run the inbox command with a draft in its composer; the command leaves the draft intact and unsent.
+`pending_events` with `coverage` set to `unarmed`, `expired`, `stale`, or a refusal state shows work waiting without a current waiter.
+`pending_events` counts only events a future exact hook may claim, while `event_counts` also shows claimed, signaled, resolved, and uncertain events.
+Inspect both fields because zero pending events does not resolve an uncertain or already-claimed wake.
+An uncertain hook feedback result is retained and is never automatically replayed.
+Use `hailing-frequencies inbox-wake disable --session CLAUDE_SESSION_UUID` from that exact session to disable this route while preserving pending events and receipts.
+The command removes Hailing's marked project hooks when no other opted-in Hailing Claude session uses that same project; it preserves a shared hook needed by another opted-in session.
+The opt-in is configured state, while `covered` status is recent waiter evidence; neither status proves that Claude received, read, or acted on a message.
 
 ## Install without activating
 
