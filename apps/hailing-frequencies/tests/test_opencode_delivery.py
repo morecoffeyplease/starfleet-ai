@@ -444,9 +444,18 @@ class OpenCodeDeliveryTests(unittest.TestCase):
                 self.submit(candidate)
         self.assertEqual(self.server.posts, [])
 
+    def test_exact_opencode_binding_can_send_with_missing_pane_lifecycle(self):
+        self.guard["agent"] = False
+        self.guard.pop("lifecycle")
+        self.hook_record.pop("agentLifecycle")
+        self._write_hook()
+        result = self.attention_once(key="missing-pane-lifecycle")
+        self.assertEqual((result["outcome"], result["attempted"]), ("submitted", True))
+        self.assertEqual(len(self.server.posts), 1)
+
     def test_unknown_or_staged_native_input_holds_without_post_or_attempt(self):
         for changes in ({"state": "unknown"}, {"state": "draft"}, {"waiting_on_human": True},
-                        {"blocks_typing": True}, {"agent": False}):
+                        {"blocks_typing": True}, {"agent": None}):
             self.guard.update(changes)
             result = self.attention_once(key="native-hold")
             self.assertEqual((result["outcome"], result["attempted"]), ("held", False))
@@ -554,7 +563,7 @@ class OpenCodeDeliveryTests(unittest.TestCase):
 
         guard_cases = (
             {"waiting_on_human": True}, {"blocks_typing": True}, {"agent": False},
-            {"terminal": False}, {"lifecycle": "needsInput"}, {"lifecycle": "unknown"},
+            {"terminal": False}, {"state": "dialog"},
             {"state": "future-state"},
         )
         for index, changes in enumerate(guard_cases):
@@ -567,7 +576,7 @@ class OpenCodeDeliveryTests(unittest.TestCase):
                               "agent": True, "terminal": True, "blocks_typing": False,
                               "waiting_on_human": False, "lifecycle": "idle"}
         for index, field in enumerate(("surface_id", "workspace_id", "state", "blocks_typing",
-                                       "waiting_on_human", "lifecycle", "agent", "terminal")):
+                                       "waiting_on_human", "agent", "terminal")):
             with self.subTest(missing=field):
                 self.guard.pop(field)
                 key = f"api-policy-missing-guard-{index}"

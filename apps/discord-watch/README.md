@@ -76,7 +76,7 @@ For OpenCode, group wake commands include the exact `--session ses_ID` owner so 
 OpenCode registration, `managed`, `close`, and `receive` verify the exact enrolled owner without checking composer readiness.
 Automatic wake readiness is checked separately against the persisted Hailing Frequencies delivery policy.
 The default `native_empty_composer` policy requires an explicitly empty composer with no human-input obligation.
-For OpenCode only, the explicit `api_sidechannel` policy also permits `draft` or `unknown` composer classifications when there is no blocking input or human-input obligation and every other native, API, lifecycle, receiving, and owner guard passes.
+For OpenCode only, the explicit `api_sidechannel` policy also permits `draft` or `unknown` composer classifications when there is no blocking input or human-input obligation and every other native, API, receiving, and owner guard passes.
 The current native CMUX OpenCode input state remains `unknown`, so default-policy automatic wakes hold until native state is explicitly empty.
 Attachment filenames and HTTPS URLs are printed to the exact recipient during `receive` without downloading the files.
 

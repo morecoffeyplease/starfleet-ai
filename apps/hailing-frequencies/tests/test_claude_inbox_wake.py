@@ -428,6 +428,10 @@ class ClaudeInboxWakeTests(unittest.TestCase):
             guard.update(state="draft", draft_length=11)
             with self.subTest(composer="draft", lifecycle="unknown"):
                 self.assertTrue(cmux.claude_inbox_wake_binding(self.target))
+            guard.pop("lifecycle")
+            record.pop("agentLifecycle")
+            store_path.write_text(json.dumps(store), encoding="utf-8")
+            self.assertTrue(cmux.claude_inbox_wake_binding(self.target))
             message = self.make_message()
             output = io.StringIO()
             with patch.object(cmux, "messages", return_value=[message]):
@@ -442,8 +446,6 @@ class ClaudeInboxWakeTests(unittest.TestCase):
                 {"draft_length": 0},
                 {"blocks_typing": True},
                 {"agent": True},
-                {"lifecycle": "idle"},
-                {"lifecycle": "needsInput"},
                 {"terminal": False},
             ):
                 with self.subTest(rejected=rejected), patch.dict(guard, rejected):

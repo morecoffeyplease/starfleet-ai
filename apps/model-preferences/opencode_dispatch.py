@@ -41,7 +41,6 @@ TUI_CHILD_DESCRIPTOR_SCHEMA = 1
 _BASIC_USER = "opencode"
 _MODEL_ID = re.compile(r"^[A-Za-z0-9_.:+/-]{1,200}$")
 _MESSAGE_ID = re.compile(r"^msg_[A-Za-z0-9]+$")
-_ACTIVE_LIFECYCLES = ("running", "idle", "backgroundWorkPending")
 _PRIVATE_XDG_KEYS = frozenset(("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"))
 _MODEL_PROVIDER_ONLY_SETTING_KEYS = frozenset(("timeout", "headerTimeout", "chunkTimeout", "transport"))
 _MISSING = object()
@@ -1258,9 +1257,6 @@ def require_native_dispatch_binding(*, expected_workspace: str, expected_surface
     for item in current["items"]:
         if not isinstance(item, dict):
             raise OpenCodeDispatchError("native_binding_observation_unknown")
-        lifecycle = item.get("lifecycle")
-        if lifecycle not in _ACTIVE_LIFECYCLES:
-            continue
         placement = item.get("placement")
         if not isinstance(placement, dict):
             raise OpenCodeDispatchError("native_binding_observation_unknown")
@@ -1269,14 +1265,12 @@ def require_native_dispatch_binding(*, expected_workspace: str, expected_surface
         agents = item.get("agents", [])
         if not isinstance(agents, list):
             raise OpenCodeDispatchError("native_binding_observation_unknown")
-        freshness = item.get("freshness")
-        if not isinstance(freshness, dict):
-            raise OpenCodeDispatchError("native_binding_observation_unknown")
         for agent in agents:
             if not isinstance(agent, dict) or agent.get("kind") != "opencode" or agent.get("session_id") != expected_session:
                 continue
+            freshness = item.get("freshness")
             projections = item.get("projections")
-            if not isinstance(projections, list):
+            if not isinstance(freshness, dict) or not isinstance(projections, list):
                 raise OpenCodeDispatchError("native_binding_observation_unknown")
             for projection in projections:
                 if not isinstance(projection, dict):
@@ -1288,7 +1282,7 @@ def require_native_dispatch_binding(*, expected_workspace: str, expected_surface
                     raise OpenCodeDispatchError("native_binding_observation_unknown") from None
                 match = {"workspace_uuid": workspace_uuid,
                          "surface_uuid": surface_uuid, "session_id": expected_session,
-                         "state": agent.get("state"), "lifecycle": lifecycle,
+                         "state": agent.get("state"),
                          "input_state": agent.get("input_state"), "freshness": freshness.get("state")}
                 conflicts.append(match)
                 if match["workspace_uuid"] == expected_workspace and match["surface_uuid"] == expected_surface:
@@ -1304,10 +1298,8 @@ def require_native_dispatch_binding(*, expected_workspace: str, expected_surface
         raise OpenCodeDispatchError("native_session_state_unknown")
     if exact.get("freshness") != "current":
         raise OpenCodeDispatchError("native_session_observation_stale")
-    if exact.get("state") == "unknown" and exact.get("lifecycle") != "idle":
-        if (allow_startup_unknown and exact.get("lifecycle") == "running"
-                and exact.get("input_state") in (None, "unknown", "empty")):
-            return exact
+    if exact.get("state") == "unknown" and not (
+            allow_startup_unknown and exact.get("input_state") in (None, "unknown", "empty")):
         raise OpenCodeDispatchError("native_session_state_unknown")
     return exact
 
@@ -1355,9 +1347,6 @@ def require_native_hook_binding(*, expected_workspace: str, expected_surface: st
     if (type(started_at) not in (int, float) or not math.isfinite(started_at) or started_at < 0
             or (expected_started_at is not None and started_at != expected_started_at)):
         raise OpenCodeDispatchError("native_hook_generation_mismatch")
-    lifecycle = record.get("agentLifecycle")
-    if lifecycle not in _ACTIVE_LIFECYCLES:
-        raise OpenCodeDispatchError("native_hook_session_inactive")
     native_cwd = record.get("cwd") or record.get("workingDirectory")
     try:
         actual_worktree = str(Path(native_cwd).expanduser().resolve(strict=True))
@@ -1367,12 +1356,12 @@ def require_native_hook_binding(*, expected_workspace: str, expected_surface: st
         raise OpenCodeDispatchError("native_hook_worktree_mismatch")
     return {"session_id": expected_session, "workspace_uuid": workspace,
             "surface_uuid": surface, "started_at": started_at,
-            "agent_lifecycle": lifecycle, "worktree_directory": actual_worktree}
+            "worktree_directory": actual_worktree}
 
 
 def require_native_delivery_binding(run_rpc, *, expected_workspace: str, expected_surface: str,
                                     allow_composer_state: bool = False) -> dict:
-    """Require the exact native owner, input, lifecycle and receiving guards before a prompt send."""
+    """Check composer and receiving after the caller has proved exact native and API ownership."""
     try:
         workspace = str(uuid.UUID(expected_workspace))
         surface = str(uuid.UUID(expected_surface))
@@ -1388,11 +1377,12 @@ def require_native_delivery_binding(run_rpc, *, expected_workspace: str, expecte
         raise OpenCodeDispatchError("native_input_state_identity_mismatch") from None
     if input_surface != surface or input_workspace != workspace:
         raise OpenCodeDispatchError("native_input_state_identity_mismatch")
-    allowed_composer_states = ("empty", "draft", "unknown") if allow_composer_state else ("empty",)
-    if (guard.get("agent") is not True or guard.get("terminal") is not True
-            or guard.get("state") not in allowed_composer_states or guard.get("blocks_typing") is not False
-            or guard.get("waiting_on_human") is not False
-            or guard.get("lifecycle") not in _ACTIVE_LIFECYCLES):
+    agent = guard.get("agent")
+    empty = guard.get("state") == "empty" and guard.get("draft_length") in (None, 0)
+    composer_allowed = ((empty and type(agent) is bool) or
+                        (agent is True and allow_composer_state and guard.get("state") in ("draft", "unknown")))
+    if (not composer_allowed or guard.get("terminal") is not True
+            or guard.get("blocks_typing") is not False or guard.get("waiting_on_human") is not False):
         raise OpenCodeDispatchError("native_composer_not_empty")
     settings = run_rpc("agent.message.settings", target=surface)
     if not isinstance(settings, dict):
@@ -1400,7 +1390,7 @@ def require_native_delivery_binding(run_rpc, *, expected_workspace: str, expecte
     if not all(settings.get(key) is True for key in ("messages_enabled", "receiving", "workspace_receiving")):
         raise OpenCodeDispatchError("native_message_receiving_disabled")
     return {"workspace_uuid": workspace, "surface_uuid": surface,
-            "state": guard.get("state"), "lifecycle": guard.get("lifecycle"),
+            "state": guard.get("state"),
             "messages_enabled": True, "receiving": True, "workspace_receiving": True}
 
 

@@ -142,8 +142,7 @@ def worktree(path):
 def active_agent(recipient, inventory):
     """Confirm the exact enrolled owner, with explicit Claude worker sharing."""
     require(not inventory.get("truncated", True), "cmux inventory is incomplete; target not confirmed.")
-    matches = [item for item in inventory.get("items", []) if item.get("lifecycle") == "running" and
-               any(p.get("workspace_id", "").lower() == recipient["workspace"].lower() and
+    matches = [item for item in inventory.get("items", []) if any(p.get("workspace_id", "").lower() == recipient["workspace"].lower() and
                    p.get("panel_id", "").lower() == recipient["surface"].lower()
                    for p in item.get("projections", []))]
     require(len(matches) == 1 and matches[0].get("freshness", {}).get("state") == "current",
@@ -250,8 +249,7 @@ class App(mp.CmuxTransport):
         require(binding and all(binding.get(k, "").lower() == recipient[k].lower()
                                for k in ("workspace", "surface", "session")), "No matching live Muse hook binding.")
         require(not inventory.get("truncated", True), "cmux inventory is incomplete.")
-        matches = [i for i in inventory.get("items", []) if i.get("lifecycle") == "running" and
-                   i.get("freshness", {}).get("state") == "current" and
+        matches = [i for i in inventory.get("items", []) if i.get("freshness", {}).get("state") == "current" and
                    any(p.get("workspace_id", "").lower() == recipient["workspace"].lower() and
                        p.get("panel_id", "").lower() == recipient["surface"].lower() for p in i.get("projections", []))]
         require(len(matches) == 1, "Muse's exact cmux surface is not current.")
@@ -337,7 +335,8 @@ class App(mp.CmuxTransport):
                 if inventory.get("truncated", True):
                     errors.append({"worktree": "cmux inventory", "error": "Inventory truncated; some repositories may be missing."})
                 for item in inventory.get("items", []):
-                    if item.get("lifecycle") == "running" and item.get("cwd"):
+                    if (item.get("freshness", {}).get("state") == "current"
+                            and item.get("projections") and item.get("cwd")):
                         try:
                             roots.add(worktree(item["cwd"]))
                         except Error:

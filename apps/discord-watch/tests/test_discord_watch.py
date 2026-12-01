@@ -1742,8 +1742,9 @@ class DiscordWatchTests(unittest.TestCase):
             owner = watch.current_owner(verify=False)
             watch.scan()
 
-            for composer_state in ("empty", "draft", "unknown"):
-                input_state.update(state=composer_state, lifecycle="unknown")
+            input_state.pop("lifecycle")
+            for composer_state in ("draft", "unknown"):
+                input_state.update(state=composer_state)
                 generic_cmux = watch.cmux_factory()
                 with self.assertRaisesRegex(hf.DeliveryHoldError, "Human draft, approval"):
                     generic_cmux.submit(owner, "ordinary Hailing prompt")

@@ -141,8 +141,6 @@ def _hook_current(app, old_target, from_surface=None):
     require(isinstance(hook_surface, str) and isinstance(hook_workspace, str) and
             hook_surface.upper() == surface and hook_workspace.upper() == workspace,
             "Current native hook surface or workspace changed")
-    require(record.get("agentLifecycle") in hf.ACTIVE_LIFECYCLES,
-            "Current native session is inactive or awaiting background work")
     started_at = record.get("startedAt")
     require(type(started_at) in (int, float) and math.isfinite(started_at) and started_at >= 0,
             "Current native generation is unavailable")

@@ -2013,6 +2013,24 @@ class OpenCodeDispatchTest(unittest.TestCase):
                 setattr(self.state, attribute, {} if attribute == "active_sessions" else [])
         self.assertFalse(any(method == "POST" and path != "/api/session" for method, path, _ in self.state.calls))
 
+    def test_missing_pane_agent_requires_recognized_empty_composer(self):
+        workspace, surface = str(uuid.uuid4()), str(uuid.uuid4())
+        guard = {"workspace_id": workspace, "surface_id": surface, "agent": False, "lifecycle": "unknown",
+                 "terminal": True, "state": "empty", "blocks_typing": False, "waiting_on_human": False}
+        receiving = {"messages_enabled": True, "receiving": True, "workspace_receiving": True}
+
+        def rpc(method, **_params):
+            return guard if method == "surface.input_state" else receiving
+
+        self.assertEqual(dispatch.require_native_delivery_binding(
+            rpc, expected_workspace=workspace, expected_surface=surface)["state"], "empty")
+        for changes in ({"state": "draft"}, {"state": "unknown"}, {"draft_length": 5},
+                        {"waiting_on_human": True}, {"blocks_typing": True}, {"terminal": False}):
+            with self.subTest(changes=changes), patch.dict(guard, changes):
+                with self.assertRaisesRegex(dispatch.OpenCodeDispatchError, "native_composer_not_empty"):
+                    dispatch.require_native_delivery_binding(
+                        rpc, expected_workspace=workspace, expected_surface=surface, allow_composer_state=True)
+
     def test_native_binding_requires_one_exact_surface_known_state_and_fresh_projection(self):
         workspace, surface = str(uuid.uuid4()), str(uuid.uuid4())
         item = {"lifecycle": "running", "placement": {"kind": "local"},
@@ -2082,7 +2100,6 @@ class OpenCodeDispatchTest(unittest.TestCase):
             expected_workspace=workspace, expected_surface=surface, expected_session=SESSION,
             current=current, allow_startup_unknown=True)
         self.assertEqual(binding["state"], "unknown")
-        self.assertEqual(binding["lifecycle"], "running")
 
         held = (
             ({**item, "agents": [{**item["agents"][0], "input_state": "needs_input"}]},
@@ -2090,7 +2107,6 @@ class OpenCodeDispatchTest(unittest.TestCase):
             ({**item, "freshness": {"state": "stale"}}, "native_session_observation_stale"),
             ({**item, "projections": [{"workspace_id": workspace, "panel_id": str(uuid.uuid4())}]},
              "native_session_visible_on_other_surface"),
-            ({**item, "lifecycle": "backgroundWorkPending"}, "native_session_state_unknown"),
         )
         for altered, code in held:
             with self.subTest(code=code), self.assertRaises(dispatch.OpenCodeDispatchError) as raised:
@@ -2399,16 +2415,14 @@ class OpenCodeDispatchTest(unittest.TestCase):
         self.assertEqual(readiness["wait_count"], 0)
         self.assertEqual(self.state.sent_prompts, [])
 
-    def test_working_with_nonrunning_lifecycle_remains_an_immediate_hold(self):
+    def test_working_with_unknown_lifecycle_waits_for_exact_idle_state(self):
         observed = self.dispatch_initial_native_observation(
-            native_states=["working"], native_lifecycles=["idle"], hook_after_poll=0, timeout_seconds=3)
+            native_states=["working", "idle"], native_lifecycles=["unknown", "unknown"], hook_after_poll=0)
+        self.assertIsNotNone(observed["result"])
+        self.assertEqual(observed["current_polls"], 2)
         readiness = observed["launch"]["startup_readiness_observation"]
-        self.assertIsNone(observed["result"])
-        self.assertIn("native_session_state_unknown", observed["failure"])
-        self.assertEqual(observed["current_polls"], 1)
-        self.assertEqual(readiness["state"], "held")
-        self.assertEqual(readiness["native_observation"]["native_lifecycle"], "idle")
-        self.assertEqual(readiness["wait_count"], 0)
+        self.assertEqual(readiness["state"], "ready")
+        self.assertEqual(readiness["native_observation"]["native_lifecycle"], "unrecognized")
         self.assertEqual(self.state.sent_prompts, [])
 
     def test_unavailable_current_observation_is_recorded_as_bounded_hold(self):
