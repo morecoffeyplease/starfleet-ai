@@ -372,9 +372,11 @@ def set_enabled(app, session, enabled, *, project_root=None, reader=None):
         return {"session": session, "enabled": False, "pending_events_preserved": True,
                 "receipts_preserved": True, "shared_project_hook_preserved": bool(other_targets)}
 
-    app.cmux.binding(target)
     record, _records = _native_caller_record(app, target, session, reader=reader)
     generation = _record_process_tuple(record)
+    process = {"enabled": True, "pid": generation[0],
+               "pid_start_seconds": generation[1], "pid_start_microseconds": generation[2]}
+    app.cmux.claude_inbox_wake_binding({**target, "claude_inbox_wake": process}, allow_draft=False)
 
     explicit_project_root = project_root or os.environ.get("CLAUDE_PROJECT_DIR")
     current_root = explicit_project_root or record.get("cwd") or os.getcwd()
@@ -391,8 +393,7 @@ def set_enabled(app, session, enabled, *, project_root=None, reader=None):
         _add_hook(settings, event, command, async_rewake=True)
     _add_hook(settings, "SessionEnd", command)
 
-    process = {"enabled": True, "project_root": str(root), "pid": generation[0],
-               "pid_start_seconds": generation[1], "pid_start_microseconds": generation[2]}
+    process["project_root"] = str(root)
     existing = target.get("claude_inbox_wake")
     if existing is not None and existing != process:
         raise ValueError("Claude inbox wake is bound to another process generation; disable before re-enrolling")

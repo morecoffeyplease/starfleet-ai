@@ -34,7 +34,7 @@ class Host:
     def messages(self, _target):
         return copy.deepcopy(self.rows)
 
-    def claude_inbox_wake_binding(self, _target):
+    def claude_inbox_wake_binding(self, _target, *, allow_draft=True):
         if self.binding_error:
             raise ValueError(self.binding_error)
         return True
@@ -407,9 +407,34 @@ class ClaudeInboxWakeTests(unittest.TestCase):
             guard.update(agent=False, lifecycle="unknown")
             with self.subTest(composer="empty", lifecycle="unknown"):
                 self.assertTrue(cmux.claude_inbox_wake_binding(self.target))
+
+            app = hf.Monitor(self.app.directory, cmux, clock=lambda: self.now)
+            project = self.root / "project"
+            project.mkdir()
+            installation = install.install(self.root / "runtime", self.root / "bin")
+            opted_out = copy.deepcopy(self.config)
+            opted_out["targets"][0].pop("claude_inbox_wake")
+            hf.atomic_json(app.directory / "config.json", opted_out)
+            record["cwd"] = str(project)
+            with patch.object(app, "installed_launcher", return_value=installation["command"]), \
+                    patch("claude_inbox_wake._native_caller_record", return_value=(record, {})):
+                with self.subTest(action="opt-in"):
+                    with patch.dict(guard, {"state": "draft", "draft_length": 11}):
+                        with self.assertRaisesRegex(ValueError, "Unknown input"):
+                            wake.set_enabled(app, session, True, project_root=project)
+                    enabled = wake.set_enabled(app, session, True, project_root=project)
+                    self.assertTrue(enabled["native_consent_required"])
+
             guard.update(state="draft", draft_length=11)
             with self.subTest(composer="draft", lifecycle="unknown"):
                 self.assertTrue(cmux.claude_inbox_wake_binding(self.target))
+            message = self.make_message()
+            output = io.StringIO()
+            with patch.object(cmux, "messages", return_value=[message]):
+                with self.subTest(action="receipt"):
+                    receipt = app.consume_inbox(session, [message["id"]], surface, output)
+                    self.assertTrue(receipt["acknowledged"])
+                    self.assertEqual(json.loads(output.getvalue())["messages"][0]["id"], message["id"])
             for rejected in (
                 {"state": "unknown", "draft_length": None},
                 {"state": "dialog", "draft_length": None},
