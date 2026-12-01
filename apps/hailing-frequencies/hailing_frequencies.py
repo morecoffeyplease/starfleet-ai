@@ -1206,15 +1206,21 @@ class Monitor:
         return selected
 
     def inbox_command(self, target, message_ids):
-        return self._inbox_command(target, message_ids, self.installed_launcher())
+        return self._message_command(target, message_ids, self.installed_launcher())
 
-    def _inbox_command(self, target, message_ids, launcher):
+    def native_wake_ack_command(self, target, message_ids):
+        return self._message_command(target, message_ids, self.installed_launcher(), native_ack=True)
+
+    def _message_command(self, target, message_ids, launcher, *, native_ack=False):
+        action = "ack" if native_ack else "inbox"
         if launcher is not None:
-            command = [str(launcher), "--state-dir", str(self.directory), "inbox", "--session", target["session"]]
+            command = [str(launcher), "--state-dir", str(self.directory), action, "--session", target["session"]]
         else:
             command = [sys.executable, str(Path(__file__).resolve()),
                        "--state-dir", str(self.directory), "--cmux", self.cmux.executable,
-                       "inbox", "--session", target["session"]]
+                       action, "--session", target["session"]]
+        if native_ack:
+            command.append("--native-delivery")
         for message_id in message_ids:
             command.extend(("--message", identity(message_id)))
         return shlex.join(command)
@@ -1296,7 +1302,7 @@ class Monitor:
         launcher = self.installed_launcher()
         batches = (message_ids[offset:offset + INBOX_MESSAGE_LIMIT]
                    for offset in range(0, len(message_ids), INBOX_MESSAGE_LIMIT))
-        return "\n".join(self._inbox_command(target, batch, launcher) for batch in batches)
+        return "\n".join(self._message_command(target, batch, launcher) for batch in batches)
 
     def _inbox_binding(self, target):
         if target.get("harness") == "opencode":
@@ -1430,7 +1436,7 @@ class Monitor:
                            "--state-dir", str(self.directory), "--cmux", self.cmux.executable,
                            "ack", "--session", target["session"], "--message", identity(message_id)])
 
-    def acknowledge(self, session_id, message_id, surface_id):
+    def acknowledge(self, session_id, message_id, surface_id, *, native_delivery=False):
         config = self.config()
         session = session_identity(session_id)
         source_id = identity(message_id)
@@ -1441,13 +1447,25 @@ class Monitor:
         require(surface == target["surface"], "CMUX_SURFACE_ID does not match the enrolled surface")
         require(not self.custody_adoption_hold("hailing_session", target["session"]),
                 "Session is held by an explicit custody adoption")
-        self.cmux.binding(target)
+        binding = self.cmux.binding
+        if native_delivery:
+            require(target.get("claude_inbox_wake"), "Native delivery acknowledgment requires Claude inbox wake")
+            binding = self.cmux.claude_inbox_wake_binding
+        binding(target)
         rows = self.cmux.messages(target)
         require(len(rows) < SCAN_LIMIT, "Inbox scan saturated; no acknowledgment recorded")
         sources = self.source_messages(target, rows)
         matches = [message for message in sources if identity(message["id"]) == source_id]
         require(len(matches) == 1, "Message is missing, ambiguous, or outside this session's enrollment")
-        self.cmux.binding(target)
+        if native_delivery:
+            message = matches[0]
+            delivered_at = message.get("delivered_at")
+            require(message.get("state") in ("delivered", "read")
+                    and message.get("delivered_via") in ("claude.prompt-submit", "claude.wake")
+                    and type(delivered_at) in (int, float) and math.isfinite(delivered_at)
+                    and message["created_at"] <= delivered_at <= self.clock(),
+                    "Exact native Claude delivery is not recorded; no acknowledgment recorded")
+        binding(target)
         with contextlib.closing(self.database()) as db:
             self.record_explicit_acknowledgement(db, target, source_id, self.clock())
         return {"session": session, "message": source_id, "acknowledged": True,
@@ -2029,6 +2047,8 @@ def parser():
     ack = sub.add_parser("ack", help="Acknowledge your own queue alerts, without completing the task")
     ack.add_argument("--session", required=True)
     ack.add_argument("--message", required=True, action="append")
+    ack.add_argument("--native-delivery", action="store_true",
+                     help="Require native Claude delivery for a Claude inbox wake acknowledgment")
     attention = sub.add_parser("attention-once", help="Submit one deduplicated prompt to your own enrolled session")
     attention.add_argument("--session", required=True)
     attention.add_argument("--event-key", required=True)
@@ -2226,7 +2246,8 @@ def main(argv=None):
                 raise ValueError("Inbox output failed; no messages were acknowledged") from exc
             return None
         if args.command == "ack":
-            return {"acknowledgments": [app.acknowledge(args.session, mid, os.environ.get("CMUX_SURFACE_ID"))
+            return {"acknowledgments": [app.acknowledge(args.session, mid, os.environ.get("CMUX_SURFACE_ID"),
+                                                       native_delivery=args.native_delivery)
                                          for mid in args.message]}
         if args.command == "replace":
             return app.replace_enrollment(config, args)
