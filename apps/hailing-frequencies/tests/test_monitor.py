@@ -1303,6 +1303,36 @@ class BindingTests(unittest.TestCase):
                 self.cmux.submit(self.t, "nudge")
             self.guard = original
 
+    def test_missing_pane_agent_requires_a_live_exclusive_process_and_empty_composer(self):
+        self.guard.update(agent=False, lifecycle="unknown")
+        record = self.store["sessions"][self.t["session"]]
+        record.pop("agentLifecycle")
+        self.guard.pop("lifecycle")
+        record.update(pid=4321, pidStartSeconds=100, pidStartMicroseconds=12)
+        for harness, command in (("claude", b"claude.exe"), ("codex", b"codex")):
+            with self.subTest(harness=harness):
+                self.t["harness"] = harness
+                self.current["items"][0]["agents"][0]["kind"] = harness
+                path = Path(self.temp.name, harness + "-hook-sessions.json")
+                self.save()
+                path.chmod(0o600)
+                with patch("claude_inbox_wake._process_reader", return_value=lambda pid: (1, command, 100, 12)):
+                    self.assertTrue(self.cmux.binding(self.t))
+                    with patch.dict(self.guard, {"agent": True}):
+                        self.assertTrue(self.cmux.binding(self.t))
+                    for changes in ({"state": "draft"}, {"state": "unknown"}, {"draft_length": 3},
+                                    {"waiting_on_human": True}, {"blocks_typing": True}):
+                        with patch.dict(self.guard, changes), self.assertRaisesRegex(ValueError, "Human draft"):
+                            self.cmux.binding(self.t)
+                    with patch.dict(self.store["sessions"], {uid(): {**record}}):
+                        self.save()
+                        with self.assertRaisesRegex(ValueError, "ambiguous"):
+                            self.cmux.binding(self.t)
+                    self.save()
+                with patch("claude_inbox_wake._process_reader", return_value=lambda pid: (1, command, 100, 13)):
+                    with self.assertRaisesRegex(ValueError, "no longer live"):
+                        self.cmux.binding(self.t)
+
     def test_exact_inbox_receipt_preserves_a_draft_for_claude_and_codex(self):
         directory = Path(self.temp.name)
         app = hf.Monitor(directory, self.cmux, clock=lambda: 500)
@@ -1407,7 +1437,7 @@ class BindingTests(unittest.TestCase):
             self.assertEqual(queue_calls, [["codex", "queue", "--thread", self.t["session"],
                                             "--message", "one native event"]])
             for change in ({"state": "unknown"}, {"waiting_on_human": True},
-                           {"blocks_typing": True}, {"lifecycle": "unknown"}):
+                           {"blocks_typing": True}, {"state": "dialog"}):
                 original = dict(self.guard)
                 self.guard.update(change)
                 started.clear()

@@ -166,7 +166,7 @@ class LaunchRecoveryTest(unittest.TestCase):
                 self.assertEqual(self.app.state(f"launches/{launch['id']}", None), before)
         with patch.object(mp.App, "caller", return_value=identity), \
                 patch.object(mp.App, "current", return_value=self.inventory(
-                    launch, identity, child_state="ended", child_lifecycle="running")), \
+                    launch, identity, child_state="unknown", child_lifecycle="running")), \
                 patch.object(mp, "observe_process", return_value="stopped"):
             with self.assertRaisesRegex(mp.PreferenceError, "fresh exact native-session"):
                 self.reconcile(launch)
