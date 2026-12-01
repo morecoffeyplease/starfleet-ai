@@ -50,7 +50,9 @@ Claude may require its own native project trust confirmation before loading proj
 Each native Stop or StopFailure callback parks a finite waiter for up to eight hours, and `status` reports whether recent coverage exists and its `covered_until` deadline.
 The existing Hailing worker continues to scan the inbox; this hook adds no persistent worker or duplicate service.
 The wake path requires the exact active Claude session, surface, workspace, process birth tuple, enabled native message receiving, and a unique active hook record.
-Known empty input or a known unsent draft is eligible only when CMUX reports no human-input wait; unknown lifecycle or input, approval, permission, identity, generation, or receiving holds remain held.
+A recognized empty composer or unsent draft can qualify when the exact native Claude record is active and CMUX has no live lifecycle entry for its pane.
+Opt-in requires an empty composer, while the native wake and receipt can preserve a recognized draft.
+Unknown composer input, conflicting lifecycle signals, human-input waits, approval dialogs, and identity, generation, permission or receiving holds still prevent delivery.
 The hook signals the exact Hailing inbox command for the pending message IDs and never executes it or acknowledges the source message.
 Read the inbox from the exact recipient session at a safe checkpoint, then use the existing explicit acknowledgment command only after its output flushes.
 An exact Claude or Codex recipient can run the inbox command with a draft in its composer; the command leaves the draft intact and unsent.

@@ -53,7 +53,9 @@ It does not change Claude permissions, a global Claude setting, Codex delivery, 
 Use `hailing-frequencies inbox-wake status --session CLAUDE_SESSION_UUID` to inspect explicit opt-in, current native hook coverage, its `covered_until` deadline, and pending inbox wake events.
 Each native Stop or StopFailure callback owns a finite eight-hour waiter that ends at its displayed deadline, on SessionEnd, or when the exact owner or input guard fails.
 Known empty input and a known unsent draft are eligible only with the exact active Claude process, no human-input wait, enabled native inbox receiving, and a unique current process record.
-Unknown lifecycle or composer state, approvals, permission or human-input holds, ambiguous process ownership, changed generation, and disabled receiving remain held.
+For this native hook route, opt-in, delivery, and inbox receipt can use the exact active Claude record when the CMUX pane lifecycle entry is missing and the composer is positively recognized.
+Opt-in requires an empty composer.
+Unknown composer input, approval dialogs, conflicting lifecycle signals, human-input or permission holds, ambiguous process ownership, changed generation, and disabled receiving still prevent delivery.
 An accepted callback signals the exact `hailing-frequencies inbox` command for the queued message IDs; it never executes that command or acknowledges the source message.
 Run the supplied inbox command from the exact recipient session and review its records at a safe checkpoint, then use its existing explicit acknowledgment command only after stdout has flushed.
 An exact Claude or Codex recipient can run the inbox command with a draft in its composer; the command leaves the draft intact and unsent.

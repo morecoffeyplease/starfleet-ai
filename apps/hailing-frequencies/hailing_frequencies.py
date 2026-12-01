@@ -461,7 +461,7 @@ class Cmux:
             self.codex_queue_available()
         return True
 
-    def claude_inbox_wake_binding(self, target):
+    def claude_inbox_wake_binding(self, target, *, allow_draft=True):
         """Validate exact Claude ownership for the inbox-only async hook route."""
         from claude_inbox_wake import _record_process_tuple, _require_process_live, _target_process_tuple
 
@@ -517,12 +517,18 @@ class Cmux:
         guard = self.rpc("surface.input_state", surface_id=target["surface"])
         require(guard.get("surface_id", "").upper() == target["surface"] and
                 guard.get("workspace_id", "").upper() == target["workspace"], "Input owner changed")
+        agent = guard.get("agent")
+        lifecycle = guard.get("lifecycle")
+        # CMUX can lose the pane lifecycle entry while the exact native Claude record is still active.
+        # Screen recognition still works, but CMUX sets blocks_typing for drafts only when agent is true.
+        compatible_lifecycle = ((agent is True and lifecycle in ACTIVE_LIFECYCLES) or
+                                (agent is False and lifecycle == "unknown"))
         empty = (guard.get("state") == "empty" and guard.get("blocks_typing") is False and
                  guard.get("draft_length") in (None, 0))
-        draft = (guard.get("state") == "draft" and guard.get("blocks_typing") is True and
+        draft = (guard.get("state") == "draft" and guard.get("blocks_typing") is agent and
                  type(guard.get("draft_length")) is int and guard["draft_length"] > 0)
-        require(guard.get("agent") is True and guard.get("terminal") is True and (empty or draft) and
-                guard.get("waiting_on_human") is False and guard.get("lifecycle") in ACTIVE_LIFECYCLES,
+        require(compatible_lifecycle and guard.get("terminal") is True and (empty or (allow_draft and draft)) and
+                guard.get("waiting_on_human") is False,
                 "Unknown input, human obligation, approval, or unsupported composer state")
         settings = self.rpc("agent.message.settings", target=target["surface"])
         require(all(settings.get(key) is True for key in
@@ -1296,7 +1302,14 @@ class Monitor:
         if target.get("harness") == "opencode":
             # A recipient tool is already running while reading its own inbox.
             return self.cmux.enrollment_binding(target)
+        if target.get("claude_inbox_wake"):
+            return self.cmux.claude_inbox_wake_binding(target)
         return self.cmux.binding(target, readiness_policy=INBOX_RECEIPT_READINESS)
+
+    def _reminder_binding(self, target):
+        if target.get("claude_inbox_wake"):
+            return self.cmux.claude_inbox_wake_binding(target)
+        return self.cmux.binding(target)
 
     def consume_inbox(self, session_id, message_ids, surface_id, output, details=False):
         require(isinstance(message_ids, list) and 0 < len(message_ids) <= INBOX_MESSAGE_LIMIT,
@@ -1466,7 +1479,7 @@ class Monitor:
         reply_ids = self.reply_acknowledgements(target, current_sources, current_rows)
         if reply_ids:
             try:
-                self.cmux.binding(target)
+                self._reminder_binding(target)
             except (ValueError, OSError, subprocess.SubprocessError):
                 reply_ids = set()
         self.record_acknowledgements(db, target, reply_ids, "reply", now)
@@ -1569,7 +1582,7 @@ class Monitor:
                 if reply_ids:
                     binding_checked = True
                     try:
-                        self.cmux.binding(target)
+                        self._reminder_binding(target)
                     except (ValueError, OSError, subprocess.SubprocessError) as exc:
                         reply_hold = str(exc)
                         reply_ids = set()
@@ -1595,10 +1608,7 @@ class Monitor:
                     continue
                 if not binding_checked:
                     try:
-                        if target.get("claude_inbox_wake"):
-                            self.cmux.claude_inbox_wake_binding(target)
-                        else:
-                            self.cmux.binding(target)
+                        self._reminder_binding(target)
                     except (ValueError, OSError, subprocess.SubprocessError) as exc:
                         result["hold"] = str(exc)
                         continue
