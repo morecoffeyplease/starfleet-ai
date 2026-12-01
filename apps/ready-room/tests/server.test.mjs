@@ -1,0 +1,158 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { assembleState, createRouteHandler, startServer } from "../lib/server.mjs";
+import { acquireLock } from "../lib/serve.mjs";
+import { FIXTURES, snapshotFixture } from "./helpers.mjs";
+
+function stateDirectory(t, includeOptional = true) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-server-"));
+  const directory = path.join(root, "trailhead");
+  fs.mkdirSync(directory, { recursive: true });
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.copyFileSync(path.join(FIXTURES, "page.snapshot.json"), path.join(directory, "snapshot.json"));
+  fs.copyFileSync(path.join(FIXTURES, "page.config.json"), path.join(directory, "config.json"));
+  if (includeOptional) {
+    for (const name of ["briefing", "notes", "queue", "acks", "threads"])
+      fs.copyFileSync(path.join(FIXTURES, `page.${name}.json`), path.join(directory, `${name}.json`));
+  }
+  return directory;
+}
+
+test("API routes require the per-start credential", async (t) => {
+  const directory = stateDirectory(t);
+  const routes = createRouteHandler({ stateDirectory: directory, credential: "fixture-key" });
+  const denied = await routes.dispatch({ method: "GET", url: "/api/state" });
+  assert.equal(denied.status, 401);
+  const allowed = await routes.dispatch({ method: "GET", url: "/api/state", headers: { authorization: "Bearer fixture-key" } });
+  assert.equal(allowed.status, 200);
+  assert.equal(JSON.parse(allowed.body).snapshot.project, "Trailhead");
+  const entry = await routes.dispatch({ method: "GET", url: "/?key=fixture-key" });
+  assert.equal(entry.status, 303);
+  assert.equal(entry.headers.Location, "/");
+  assert.match(entry.headers["Set-Cookie"], /HttpOnly/);
+});
+
+test("state assembly reads all optional files and supplies empty defaults", (t) => {
+  const complete = assembleState(stateDirectory(t, true));
+  assert.equal(complete.briefing.focus, "Clear the handoff issue before opening the second route.");
+  assert.equal(complete.notes["1001"].next, "Pick up the route marker check.");
+  assert.deepEqual(complete.queue.order, [1001, 1002, 1003, 1004, 1005]);
+  assert.deepEqual(complete.acks, { revision: 0, acknowledged: [] });
+  assert.equal(complete.threads.revision, 0);
+  assert.equal(complete.threads.threads.length, 2);
+  assert.equal(complete.threads.threads.some((thread) => thread.anchor.issue === 4001), true);
+
+  const empty = assembleState(stateDirectory(t, false));
+  assert.deepEqual(empty.briefing, { progress: "", focus: "", scope: "", updatedAt: null });
+  assert.deepEqual(empty.notes, {});
+  assert.deepEqual(empty.queue, { order: [], placements: {} });
+  assert.deepEqual(empty.acks, { revision: 0, acknowledged: [] });
+  assert.deepEqual(empty.threads, { revision: 0, threads: [] });
+});
+
+test("refresh is rate limited and announces successful state changes", async (t) => {
+  const directory = stateDirectory(t);
+  let timestamp = 100_000;
+  let refreshes = 0;
+  const routes = createRouteHandler({
+    stateDirectory: directory,
+    credential: "refresh-key",
+    now: () => timestamp,
+    refreshSnapshot: async () => {
+      refreshes += 1;
+      return { ...snapshotFixture(), takenAt: new Date(timestamp).toISOString() };
+    },
+  });
+  const received = [];
+  routes.subscribe((event) => received.push(event));
+  const headers = { authorization: "Bearer refresh-key" };
+  const first = await routes.dispatch({ method: "POST", url: "/api/refresh", headers });
+  assert.equal(first.status, 200);
+  assert.equal(refreshes, 1);
+  assert.match(received[0], /event: state/);
+  const limited = await routes.dispatch({ method: "POST", url: "/api/refresh", headers });
+  assert.equal(limited.status, 429);
+  assert.equal(refreshes, 1);
+  timestamp += 60_000;
+  const second = await routes.dispatch({ method: "POST", url: "/api/refresh", headers });
+  assert.equal(second.status, 200);
+  assert.equal(refreshes, 2);
+});
+
+test("the lock prevents a second server and releases only its own file", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-lock-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const lock = acquireLock(root, 1234);
+  assert.equal(JSON.parse(fs.readFileSync(lock.file, "utf8")).pid, 1234);
+  assert.throws(() => acquireLock(root, 5678), /server lock already exists/);
+  lock.release();
+  assert.equal(fs.existsSync(lock.file), false);
+  lock.release();
+});
+
+test("HTTP server serves the capability URL and credentialed state", async (t) => {
+  const directory = stateDirectory(t);
+  let app;
+  try {
+    app = await startServer({ stateDirectory: directory, port: 0 });
+  } catch (error) {
+    if (["EACCES", "EPERM", "EADDRNOTAVAIL"].includes(error.code)) {
+      t.skip(`Loopback socket binding is unavailable: ${error.code}`);
+      return;
+    }
+    throw error;
+  }
+  t.after(() => app?.close());
+  const denied = await fetch(`${app.origin}/api/state`);
+  assert.equal(denied.status, 401);
+  const challenge = await fetch(app.url, { redirect: "manual" });
+  assert.equal(challenge.status, 303);
+  const cookie = challenge.headers.get("set-cookie").split(";")[0];
+  const page = await fetch(new URL(challenge.headers.get("location"), app.origin), { headers: { cookie } });
+  assert.equal(page.status, 200);
+  const response = await fetch(`${app.origin}/api/state`, { headers: { cookie } });
+  assert.equal(response.status, 200);
+  const value = await response.json();
+  assert.equal(value.snapshot.project, "Trailhead");
+  assert.equal(value.threads.threads.length, 2);
+  assert.equal(value.threads.threads.some((thread) => thread.anchor.issue === 4001), true);
+});
+
+
+test("credential entry redirects without losing print or other query parameters", async (t) => {
+  const routes = createRouteHandler({ stateDirectory: stateDirectory(t), credential: "fixture-key" });
+  const entry = await routes.dispatch({ method: "GET", url: "/?key=fixture-key&print=1&tab=map&tab=queue" });
+  assert.equal(entry.status, 303);
+  assert.equal(entry.headers.Location, "/?print=1&tab=map&tab=queue");
+  assert.match(entry.headers["Set-Cookie"], /readyroom=fixture-key/);
+});
+
+test("print response inlines escaped authenticated state and normal response stays unchanged", async (t) => {
+  const directory = stateDirectory(t);
+  const snapshotFile = path.join(directory, "snapshot.json");
+  const snapshot = JSON.parse(fs.readFileSync(snapshotFile, "utf8"));
+  const title = "</script><script>alert(1)</script>&>\u2028\u2029";
+  snapshot.items[0].title = title;
+  fs.writeFileSync(snapshotFile, JSON.stringify(snapshot, null, 2) + "\n");
+  const routes = createRouteHandler({ stateDirectory: directory, credential: "fixture-key" });
+  const headers = { authorization: "Bearer fixture-key" };
+  const normal = await routes.dispatch({ method: "GET", url: "/", headers });
+  assert.equal(normal.status, 200);
+  assert.equal(normal.body, fs.readFileSync(new URL("../web/index.html", import.meta.url), "utf8"));
+  assert.equal(normal.body.includes("initial-state"), false);
+
+  const printable = await routes.dispatch({ method: "GET", url: "/?print=1", headers });
+  assert.equal(printable.status, 200);
+  assert.match(printable.body, /<title>Ready Room \(not drawn\)<\/title>/);
+  const block = printable.body.match(/<script type="application\/json" id="initial-state">([\s\S]*?)<\/script>/);
+  assert.ok(block);
+  assert.equal(block[1].includes("</script>"), false);
+  for (const escaped of ["\\u003c", "\\u003e", "\\u0026", "\\u2028", "\\u2029"])
+    assert.equal(block[1].includes(escaped), true, `${escaped} should be escaped in the JSON script block`);
+  const inlined = JSON.parse(block[1]);
+  assert.deepEqual(Object.keys(inlined).sort(), ["acks", "briefing", "config", "notes", "queue", "snapshot", "threads"]);
+  assert.equal(inlined.snapshot.items[0].title, title);
+});

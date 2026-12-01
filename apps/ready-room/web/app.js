@@ -1,0 +1,1110 @@
+const $ = (selector, root = document) => root.querySelector(selector);
+const NS = "http://www.w3.org/2000/svg";
+const LATER = "Available in a later version";
+const PRINTABLE_WIDTH_PX = 277 * 96 / 25.4;
+const STAGES = [
+  ["on_main", "On main", "stage-main"],
+  ["on_integration", "On release candidate", "stage-integration"],
+  ["landing", "Landing", "stage-landing"],
+  ["merged_other", "Merged elsewhere", "stage-merged"],
+  ["review", "Review and fixes", "stage-review"],
+  ["building", "Building", "stage-building"],
+  ["not_started", "Not started", "stage-none"],
+];
+const WATCH = [
+  ["stuck", "Stuck"],
+  ["bottleneck", "Bottleneck"],
+  ["quiet", "No visible activity"],
+  ["idleLane", "Idle lane"],
+  ["offStrategy", "Off-strategy work"],
+];
+let state = null;
+const initialStateNode = $("#initial-state");
+const printMode = Boolean(initialStateNode);
+let selectedView = "map";
+let selectedMilestone = null;
+let sectionErrors = 0;
+
+function node(tag, text, className) {
+  const result = document.createElement(tag);
+  if (text !== undefined && text !== null) result.textContent = String(text);
+  if (className) result.className = className;
+  return result;
+}
+
+function append(parent, tag, text, className) {
+  const child = node(tag, text, className);
+  parent.append(child);
+  return child;
+}
+
+function safeNumber(value, fallback = 0) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
+function safeLink(value, label, className = "") {
+  let url;
+  try { url = new URL(String(value)); } catch { return node("span", label, className); }
+  if (url.protocol !== "https:") return node("span", label, className);
+  const link = node("a", label, className);
+  link.href = url.href;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
+}
+
+function formatTime(value, options = { dateStyle: "medium", timeStyle: "short" }) {
+  if (!value) return "Not recorded";
+  const date = new Date(value);
+  if (Number.isNaN(date.valueOf())) return String(value);
+  return new Intl.DateTimeFormat(undefined, options).format(date);
+}
+
+function age(value) {
+  const date = Date.parse(value || "");
+  if (!Number.isFinite(date)) return "";
+  const hours = Math.max(0, Math.floor((Date.now() - date) / 3_600_000));
+  if (hours < 1) return "updated less than an hour ago";
+  if (hours < 24) return `updated ${hours} hour${hours === 1 ? "" : "s"} ago`;
+  const days = Math.floor(hours / 24);
+  return `updated ${days} day${days === 1 ? "" : "s"} ago`;
+}
+
+function waitingAge(value) {
+  const opened = Date.parse(value || "");
+  if (!Number.isFinite(opened)) return "waiting age unknown";
+  const minutes = Math.max(0, Math.floor((Date.now() - opened) / 60_000));
+  if (minutes < 60) return "waiting less than an hour";
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `waiting ${hours} hour${hours === 1 ? "" : "s"}`;
+  const days = Math.floor(hours / 24);
+  return `waiting ${days} day${days === 1 ? "" : "s"}`;
+}
+
+function valuesOf(list) {
+  return Array.isArray(list) ? list : [];
+}
+
+function itemByNumber(number) {
+  return valuesOf(state?.snapshot?.items).find((item) => Number(item.number) === Number(number));
+}
+
+function milestoneByNumber(number) {
+  return valuesOf(state?.snapshot?.milestones).find((item) => Number(item.number) === Number(number));
+}
+
+function itemName(number) {
+  const item = itemByNumber(number);
+  return item ? item.title : `Issue #${number}`;
+}
+
+function milestoneName(number) {
+  const milestone = milestoneByNumber(number);
+  return milestone ? milestone.title : `Milestone #${number}`;
+}
+
+function noteFor(number) {
+  const notes = state?.notes || {};
+  return notes[String(number)] || notes[number] || {};
+}
+
+function normalizedAckList() {
+  if (Array.isArray(state?.acks)) return state.acks;
+  if (Array.isArray(state?.acks?.acknowledged)) return state.acks.acknowledged;
+  return [];
+}
+
+function acknowledged(issue, entry = undefined) {
+  const acknowledgements = normalizedAckList();
+  if (acknowledgements.includes(`item:${issue}`) || acknowledgements.includes(`milestone:${issue}`)) return true;
+  if (entry !== undefined && acknowledgements.includes(`entry:${issue}:${entry}`)) return true;
+  return acknowledgements.some((record) => {
+    if (record === issue || record === String(issue)) return entry === undefined;
+    if (!record || typeof record !== "object") return false;
+    const sameIssue = Number(record.issue ?? record.item ?? record.number) === Number(issue);
+    if (!sameIssue) return false;
+    if (entry === undefined) return record.all === true || record.entry === undefined;
+    return record.entry === undefined || Number(record.entry) === Number(entry);
+  });
+}
+
+function issueRefs(value) {
+  if (!Array.isArray(value)) return [];
+  return value.map((record) => typeof record === "object" && record !== null ? record.number ?? record.issue : record).filter((number) => Number.isFinite(Number(number))).map(Number);
+}
+
+function statusClass(value) {
+  const status = String(value || "").toLowerCase();
+  if (status.includes("done") || status === "closed") return "done";
+  if (status.includes("block")) return "blocked";
+  if (status.includes("you") || status.includes("waiting") || status.includes("decision")) return "needs-you";
+  if (status.includes("hold")) return "on-hold";
+  if (status.includes("progress") || status.includes("active") || status.includes("review") || status.includes("build") || status.includes("landing")) return "in-progress";
+  return "";
+}
+
+function pill(value) {
+  return node("span", value || "Not started", `pill ${statusClass(value)}`);
+}
+
+function stageBar(record, extraClass = "") {
+  const counts = record?.counts || {};
+  const total = Math.max(0, safeNumber(record?.total, Object.values(counts).reduce((sum, value) => sum + safeNumber(value), 0)));
+  const bar = node("div", null, `stage-bar ${extraClass}`.trim());
+  bar.setAttribute("role", "img");
+  bar.setAttribute("aria-label", `${total} entries across roadmap stages`);
+  const values = STAGES.map(([key, label, className]) => [key, label, className, safeNumber(counts[key])]);
+  const otherCount = safeNumber(counts.merged_other);
+  for (const [key, label, className, count] of values) {
+    if (count <= 0) continue;
+    const segment = node("span", null, className);
+    segment.style.width = `${Math.max(0, total ? count / total * 100 : 0)}%`;
+    segment.title = `${label}: ${count}`;
+    segment.setAttribute("aria-hidden", "true");
+    bar.append(segment);
+  }
+  if (total > 0 && !bar.childElementCount && otherCount === 0) {
+    const segment = node("span", null, "stage-none");
+    segment.style.width = "100%";
+    bar.append(segment);
+  }
+  return bar;
+}
+
+function labelledRow(label, value, style = "") {
+  if (value === undefined || value === null || value === "") return null;
+  const row = node("div", null, `map-label-row ${style}`.trim());
+  append(row, "span", label, "label");
+  const content = append(row, "span", typeof value === "string" || typeof value === "number" ? value : "");
+  if (value instanceof Node) content.replaceWith(value);
+  return row;
+}
+
+function disabledButton(label, className = "button disabled-action") {
+  const button = node("button", label, className);
+  button.type = "button";
+  button.disabled = true;
+  button.title = LATER;
+  return button;
+}
+
+function disabledReplyBox(parent, placeholder = "Reply in a later version") {
+  const reply = node("textarea", null, "reply");
+  reply.disabled = true;
+  reply.title = LATER;
+  reply.placeholder = placeholder;
+  parent.append(reply);
+  return reply;
+}
+
+function disabledSelect(options, label) {
+  const select = node("select");
+  select.disabled = true;
+  select.title = LATER;
+  select.setAttribute("aria-label", label);
+  for (const optionValue of options) {
+    const option = node("option", optionValue.title || optionValue.label || optionValue);
+    option.value = String(optionValue.number ?? optionValue.value ?? optionValue);
+    select.append(option);
+  }
+  return select;
+}
+
+function messageList(thread) {
+  return valuesOf(thread?.messages || thread?.replies || thread?.thread);
+}
+
+function threadRecords() {
+  if (Array.isArray(state?.threads)) return state.threads;
+  return valuesOf(state?.threads?.threads);
+}
+
+function threadItemNumber(thread) {
+  return Number(thread?.anchor?.issue ?? thread?.anchor?.item ?? thread?.item ?? thread?.issue ?? thread?.number ?? thread?.milestone);
+}
+
+function threadIsOpen(thread) {
+  return thread?.closed !== true && thread?.status !== "closed" && thread?.state !== "closed";
+}
+
+function threadAnsweredByMaintainer(thread) {
+  const operator = state?.config?.operator?.name;
+  if (thread?.maintainerAnsweredLast === true || thread?.lastFromMaintainer === true) return true;
+  if (thread?.lastAuthor && operator && thread.lastAuthor === operator) return true;
+  const messages = messageList(thread);
+  const last = messages.at(-1);
+  return Boolean(last && (last.fromMaintainer || last.role === "maintainer" || last.author === "maintainer" || (operator && (last.author === operator || last.name === operator))));
+}
+
+function matchingThreads(number) {
+  return threadRecords().filter((thread) => threadItemNumber(thread) === Number(number));
+}
+
+function milestoneDependentItemCount(number) {
+  const milestones = valuesOf(state?.snapshot?.milestones);
+  const seen = new Set([Number(number)]);
+  const stack = [Number(number)];
+  while (stack.length) {
+    const current = stack.pop();
+    for (const milestone of milestones) {
+      if (issueRefs(milestone.waitsOn).includes(current) && !seen.has(Number(milestone.number))) {
+        seen.add(Number(milestone.number));
+        stack.push(Number(milestone.number));
+      }
+    }
+  }
+  const downstreamItems = valuesOf(state?.snapshot?.items).filter((item) => seen.has(Number(item.milestone)) && Number(item.milestone) !== Number(number));
+  const directlyBlockedItems = valuesOf(state?.snapshot?.items).filter((item) => issueRefs(item.blockers).includes(Number(number)));
+  return new Set([...downstreamItems, ...directlyBlockedItems].map((item) => Number(item.number))).size;
+}
+
+function attentionCard(title, kind) {
+  const card = node("article", null, "attention-card");
+  append(card, "span", kind, `kind-chip ${kind === "New" ? "new" : kind === "Conversation" ? "thread" : ""}`.trim());
+  append(card, "h3", title);
+  return card;
+}
+
+function attentionLabeledRow(parent, label, value) {
+  if (value === undefined || value === null || value === "") return null;
+  const row = append(parent, "div", null, "attention-labeled-row");
+  append(row, "span", label, "label");
+  append(row, "span", value);
+  return row;
+}
+
+function renderAttention() {
+  const host = $("#attention-cards");
+  host.replaceChildren();
+  const snapshot = state.snapshot;
+  const asks = valuesOf(snapshot.asks).filter((ask) => ask.awaiting === true).sort((a, b) => Date.parse(a.openedAt || 0) - Date.parse(b.openedAt || 0));
+  const threads = threadRecords().filter((thread) => threadIsOpen(thread) && threadAnsweredByMaintainer(thread));
+  const blockerFixes = valuesOf(snapshot.items).filter((item) => ["blocker_fix", "blocker-fix"].includes(item.approval) && !acknowledged(item.number));
+  const additions = valuesOf(snapshot.changes?.added).map((value) => typeof value === "object" ? value.number ?? value.issue : value).filter((number) => Number.isFinite(Number(number))).map(Number).filter((number) => !blockerFixes.some((item) => Number(item.number) === number));
+
+  for (const ask of asks) {
+    const card = attentionCard(ask.title || "A decision is waiting", `Decision - ${waitingAge(ask.openedAt)}`);
+    append(card, "p", `Decision opened ${formatTime(ask.openedAt)}.`, "meta");
+    if (ask.question) append(card, "p", ask.question);
+    if (ask.issue) {
+      const matching = itemByNumber(ask.issue);
+      const milestone = matching ? milestoneByNumber(matching.milestone) : milestoneByNumber(ask.issue);
+      const issueUrl = matching?.url || milestone?.url;
+      const issueTitle = matching?.title || milestone?.title || `Issue #${ask.issue}`;
+      const issueLine = append(card, "p", null, "meta");
+      issueLine.append(document.createTextNode("Issue: "));
+      issueLine.append(safeLink(issueUrl, `#${ask.issue} ${issueTitle}`, "meta"));
+      if (milestone) {
+        attentionLabeledRow(card, "Holds up", `${milestone.title} and ${milestoneDependentItemCount(milestone.number)} items waiting on it.`);
+      }
+    }
+    if (valuesOf(ask.options).length) {
+      attentionLabeledRow(card, "You choose", valuesOf(ask.options).join(" · "));
+    }
+    const footer = append(card, "div", null, "foot");
+    if (ask.url) footer.append(safeLink(ask.url, "Answer in Discord ↗", "button discord-link"));
+    footer.append(disabledButton("Ask about this", "button disabled-action"));
+    host.append(card);
+  }
+
+  for (const thread of threads) {
+    const number = threadItemNumber(thread);
+    const title = thread.anchor?.label || (Number.isFinite(number) ? itemName(number) : "A conversation");
+    const card = attentionCard(title, "Conversation");
+    const last = messageList(thread).at(-1);
+    append(card, "p", last?.text || last?.body || "The maintainer has replied.", "meta");
+    const footer = append(card, "div", null, "foot");
+    disabledReplyBox(card);
+    footer.append(disabledButton("Reply", "button disabled-action"));
+    host.append(card);
+  }
+
+  for (const item of blockerFixes) {
+    const card = attentionCard(item.title, "Blocker fix");
+    append(card, "p", `Issue #${item.number} was added to unblock other work.`, "meta");
+    card.append(disabledButton("Acknowledge", "button disabled-action"));
+    host.append(card);
+  }
+
+  const remainingAdditions = additions.filter((number) => !acknowledged(number));
+  if (remainingAdditions.length) {
+    const card = attentionCard(`${remainingAdditions.length} new item${remainingAdditions.length === 1 ? "" : "s"} need a look`, "New");
+    append(card, "p", remainingAdditions.map((number) => `#${number} ${itemName(number)}`).join(" · "), "meta");
+    card.append(disabledButton("Acknowledge all", "button disabled-action"));
+    host.append(card);
+  }
+  if (!host.childElementCount) append(host, "p", "Nothing needs your attention right now.", "meta");
+  $("#attention-count").textContent = String(host.querySelectorAll(".attention-card").length);
+}
+
+function watchNumber(signal) {
+  if (typeof signal === "number" || typeof signal === "string") return Number(signal);
+  if (!signal || typeof signal !== "object") return NaN;
+  const number = Number(signal.number ?? signal.issue ?? signal.item);
+  return Number.isFinite(number) ? number : NaN;
+}
+
+function watchBlockedText(note) {
+  const blocked = note?.blocked;
+  if (blocked && typeof blocked === "object") return blocked.text || blocked.reason || "";
+  return blocked || "";
+}
+
+function renderWatchCard(kind, signal) {
+  const record = typeof signal === "object" && signal !== null ? signal : {};
+  const number = watchNumber(signal);
+  const item = Number.isFinite(number) ? itemByNumber(number) : null;
+  const lane = record.name || item?.lane || "";
+  const title = record.title || item?.title || (Number.isFinite(number) ? itemName(number) : "Roadmap signal");
+  const note = Number.isFinite(number) ? noteFor(number) : {};
+  const card = append($("#watch-list"), "article", null, "watch-card");
+  append(card, "span", kind, "watch-kind");
+  append(card, "h3", title);
+  const blocked = watchBlockedText(note);
+  if (blocked) detailLine(card, "Blocked by", blocked, "watch-detail");
+  detailLine(card, "Next step", record.nextStep || note.next || "No next step recorded.", "watch-detail");
+  const refs = append(card, "div", null, "watch-refs");
+  if (Number.isFinite(number)) {
+    refs.append(safeLink(item?.url, `#${number} ${item?.title || record.title || itemName(number)}`));
+  }
+  if (lane && lane !== title) append(refs, "span", lane, "watch-lane");
+}
+
+function renderWatch() {
+  const host = $("#watch-list");
+  host.replaceChildren();
+  const watch = state.snapshot.watch || {};
+  const lanesConfigured = state.config?.lanes?.source !== "none";
+  let count = 0;
+  for (const [key, label] of WATCH) {
+    if (key === "idleLane" && !lanesConfigured) continue;
+    const signals = valuesOf(watch[key]);
+    for (const signal of signals) {
+      renderWatchCard(label, signal);
+      count += 1;
+    }
+  }
+  if (!count) append(host, "p", "No current watch items.", "meta");
+}
+
+function renderLanes() {
+  const block = $("#lanes-block");
+  const host = $("#lane-list");
+  host.replaceChildren();
+  if (state.config?.lanes?.source === "none") {
+    block.hidden = true;
+    return;
+  }
+  block.hidden = false;
+  const lanes = valuesOf(state.snapshot.lanes);
+  if (!lanes.length) {
+    append(host, "p", "No lanes are active.", "meta");
+    return;
+  }
+  for (const lane of lanes) {
+    const row = append(host, "div", null, "lane-row");
+    append(row, "span", lane.name || "Lane", "lane-name");
+    row.append(pill(lane.pill || (lane.item ? "Active" : "Idle")));
+    const itemNumber = typeof lane.item === "object" && lane.item !== null ? lane.item.number : lane.item;
+    append(row, "span", itemNumber ? `#${itemNumber} ${itemName(itemNumber)}` : "No open item");
+  }
+}
+
+function milestoneRows(milestone) {
+  const rows = [];
+  const note = noteFor(milestone.number);
+  let blocked = note.blocked;
+  if (blocked && typeof blocked === "object") blocked = blocked.text || blocked.reason || "";
+  if (/^no blocker recorded\.?$/i.test(String(blocked || "").trim())) blocked = "";
+  if (!blocked) {
+    const blockedItems = valuesOf(state.snapshot.items).filter((item) => Number(item.milestone) === Number(milestone.number) && issueRefs(item.blockers).length);
+    if (blockedItems.length) blocked = blockedItems.map((item) => `${item.title} waits on ${issueRefs(item.blockers).map((number) => `#${number} ${itemName(number)}`).join(", ")}`).join("; ");
+  }
+  if (milestone.kind !== "gate" && milestone.charter?.unlockedBy) rows.push(["Unlocked by", milestone.charter.unlockedBy, ""]);
+  if (blocked) rows.push(["Blocked by", blocked, "blocked"]);
+  if (milestone.kind === "gate") {
+    const upstream = issueRefs(milestone.waitsOn).map((number) => milestoneName(number));
+    if (upstream.length) rows.push(["Waits on", upstream.join(" · "), "waiting"]);
+  }
+  const ageText = age(note.updatedAt);
+  rows.push(["Next step", `${note.next || "No next step recorded."}${ageText ? ` (${ageText})` : ""}`, "next"]);
+  return rows;
+}
+
+function relatedAttentionCount(milestone) {
+  const itemNumbers = new Set(valuesOf(milestone.items).map(Number));
+  const asks = valuesOf(state.snapshot.asks).filter((ask) => ask.awaiting && (Number(ask.issue) === Number(milestone.number) || itemNumbers.has(Number(ask.issue))));
+  const additions = valuesOf(state.snapshot.changes?.added).filter((value) => {
+    const number = Number(typeof value === "object" ? value.number ?? value.issue : value);
+    return itemNumbers.has(number) && !acknowledged(number);
+  });
+  const blockerFixes = valuesOf(state.snapshot.items).filter((item) => itemNumbers.has(Number(item.number)) && ["blocker_fix", "blocker-fix"].includes(item.approval) && !acknowledged(item.number));
+  return { decisions: asks.length, additions: additions.length + blockerFixes.length, conversations: itemNumbers.size ? threadRecords().filter((thread) => itemNumbers.has(threadItemNumber(thread))).length : 0 };
+}
+
+function addMapLabelRows(parent, milestone) {
+  for (const [label, value, style] of milestoneRows(milestone)) {
+    const row = labelledRow(label, value, style);
+    if (row) parent.append(row);
+  }
+}
+
+function makeGateCard(milestone, position) {
+  const card = node("button", null, "map-card gate-card");
+  card.type = "button";
+  card.dataset.milestone = String(milestone.number);
+  card.dataset.column = String(safeNumber(milestone.column));
+  card.dataset.lane = milestone.lane || "Unassigned";
+  card.style.left = `${position.left}px`;
+  card.style.top = `${position.top}px`;
+  card.style.width = `${position.width}px`;
+  card.addEventListener("click", () => showDrill(Number(milestone.number)));
+  const head = append(card, "div", null, "map-card-head");
+  append(head, "span", milestone.kind || "Gate", "kind");
+  head.append(pill(milestone.pill));
+  append(card, "h3", milestone.title);
+  card.append(stageBar(milestone));
+  append(card, "div", `${safeNumber(milestone.counts?.on_main)} of ${safeNumber(milestone.total)} entries on main`, "map-count");
+  addMapLabelRows(card, milestone);
+  addMapBadges(card, milestone);
+  return card;
+}
+
+function addMapBadges(parent, milestone) {
+  const badges = append(parent, "div", null, "map-badges");
+  const related = relatedAttentionCount(milestone);
+  if (related.decisions) append(badges, "span", `${related.decisions} decision${related.decisions === 1 ? "" : "s"} for you`, "badge");
+  if (related.additions) append(badges, "span", `${related.additions} new`, "badge new");
+  if (safeNumber(milestone.growth) > 0) append(badges, "span", `+${milestone.growth} since approval`, "badge growth");
+  if (related.conversations) append(badges, "span", `${related.conversations} conversation${related.conversations === 1 ? "" : "s"}`, "conversation-badge");
+}
+
+function makeMilestoneBar(milestone, position) {
+  const button = node("button", null, `map-card milestone-bar ${milestone.kind === "stretch" ? "stretch" : ""}`.trim());
+  button.type = "button";
+  button.dataset.milestone = String(milestone.number);
+  button.dataset.span = valuesOf(milestone.span).map((value) => safeNumber(value)).join(",");
+  button.dataset.lane = milestone.lane || "Unassigned";
+  button.style.left = `${position.left}px`;
+  button.style.top = `${position.top}px`;
+  button.style.width = `${position.width}px`;
+  button.addEventListener("click", () => showDrill(Number(milestone.number)));
+  const top = append(button, "div", null, "map-card-head");
+  append(top, "span", milestone.kind === "workstream" ? "Workstream" : "Stretch", "kind");
+  top.append(pill(milestone.pill));
+  append(button, "h3", milestone.title);
+  button.append(stageBar(milestone));
+  append(button, "div", `${safeNumber(milestone.counts?.on_main)} of ${safeNumber(milestone.total)} entries on main`, "map-count");
+  addMapLabelRows(button, milestone);
+  addMapBadges(button, milestone);
+  return button;
+}
+
+function renderLegend() {
+  const legend = $(".legend");
+  legend.replaceChildren();
+  for (const [, label, className] of STAGES) {
+    const entry = append(legend, "span", null, "legend-item");
+    append(entry, "i", null, `legend-color ${className}`);
+    append(entry, "span", label);
+  }
+}
+
+function renderMapContents() {
+  const milestones = valuesOf(state.snapshot.milestones);
+  $("#map-title").textContent = state.config?.mapTitle || "Roadmap path";
+  $("#map-tab-count").textContent = String(milestones.length);
+  renderLegend();
+  const empty = $("#map-empty");
+  const scroll = $("#map-scroll");
+  const canvas = $("#map-canvas");
+  canvas.replaceChildren();
+  if (!milestones.length) {
+    empty.hidden = false;
+    empty.textContent = "This map is empty. Add a milestone issue with the ready-room:milestone label to start the roadmap.";
+    scroll.hidden = true;
+    return;
+  }
+  empty.hidden = true;
+  scroll.hidden = false;
+  const lanes = [...new Set(milestones.map((milestone) => milestone.lane || "Unassigned"))];
+  const maxColumn = Math.max(0, ...milestones.flatMap((milestone) => [safeNumber(milestone.column), ...valuesOf(milestone.span).map((value) => safeNumber(value))]));
+  const leftStart = 150;
+  const columnStep = 340;
+  const cardWidth = 280;
+  const milestonePositions = new Map();
+  const width = leftStart + (maxColumn + 1) * columnStep + 24;
+  canvas.style.width = `${Math.max(width, 840)}px`;
+
+  const svg = document.createElementNS(NS, "svg");
+  svg.classList.add("wires");
+  svg.setAttribute("width", String(width));
+  svg.setAttribute("height", "1");
+  svg.setAttribute("viewBox", `0 0 ${width} 1`);
+  svg.setAttribute("aria-label", "Milestone dependency arrows");
+  const defs = document.createElementNS(NS, "defs");
+  for (const [id, fill] of [["arrow-default", "#78838b"], ["arrow-hold", "#d99a2b"]]) {
+    const marker = document.createElementNS(NS, "marker");
+    marker.setAttribute("id", id);
+    marker.setAttribute("viewBox", "0 0 10 10");
+    marker.setAttribute("refX", "8");
+    marker.setAttribute("refY", "5");
+    marker.setAttribute("markerWidth", "6");
+    marker.setAttribute("markerHeight", "6");
+    marker.setAttribute("orient", "auto-start-reverse");
+    const arrow = document.createElementNS(NS, "path");
+    arrow.setAttribute("d", "M 0 0 L 10 5 L 0 10 z");
+    arrow.setAttribute("fill", fill);
+    marker.append(arrow);
+    defs.append(marker);
+  }
+  svg.append(defs);
+  canvas.append(svg);
+
+  const entriesByLane = new Map(lanes.map((lane) => [lane, []]));
+  for (const milestone of milestones) {
+    const lane = milestone.lane || "Unassigned";
+    const span = valuesOf(milestone.span).length === 2 ? valuesOf(milestone.span).map((value) => safeNumber(value)) : [safeNumber(milestone.column), safeNumber(milestone.column)];
+    const start = Math.max(0, Math.min(span[0], span[1]));
+    const end = Math.max(start, Math.max(span[0], span[1]));
+    const left = leftStart + start * columnStep;
+    const element = milestone.kind === "gate"
+      ? makeGateCard(milestone, { left, top: 0, width: cardWidth })
+      : makeMilestoneBar(milestone, { left, top: 0, width: Math.max(cardWidth, (end - start) * columnStep + cardWidth) });
+    canvas.append(element);
+    entriesByLane.get(lane).push({ milestone, element, start, end, left, width: Number.parseFloat(element.style.width), column: start });
+  }
+
+  let laneTop = 0;
+  lanes.forEach((lane, index) => {
+    const entries = entriesByLane.get(lane) || [];
+    const rows = [];
+    for (const entry of entries.sort((a, b) => a.start - b.start || a.end - b.end || safeNumber(a.milestone.number) - safeNumber(b.milestone.number))) {
+      let row = rows.find((candidate) => candidate.every((placed) => entry.end < placed.start || entry.start > placed.end));
+      if (!row) {
+        row = [];
+        rows.push(row);
+      }
+      row.push(entry);
+      entry.height = entry.element.offsetHeight;
+    }
+    const rowHeights = rows.map((row) => Math.max(0, ...row.map((entry) => entry.height)));
+    let rowTop = laneTop + 20;
+    rows.forEach((row, rowIndex) => {
+      for (const entry of row) {
+        entry.top = rowTop;
+        entry.element.style.top = `${rowTop}px`;
+        milestonePositions.set(Number(entry.milestone.number), { left: entry.left, top: rowTop, width: entry.width, height: entry.height, column: entry.column, lane, row: rowIndex });
+      }
+      rowTop += rowHeights[rowIndex] + 12;
+    });
+    const contentHeight = rowHeights.reduce((sum, value) => sum + value, 0) + Math.max(0, rows.length - 1) * 12;
+    const laneHeight = contentHeight + 40;
+    const band = append(canvas, "div", null, `lane-band ${index % 2 ? "alt" : ""}`.trim());
+    band.dataset.lane = lane;
+    band.style.top = `${laneTop}px`;
+    band.style.height = `${laneHeight}px`;
+    const label = append(canvas, "div", null, "lane-label");
+    label.style.top = `${laneTop}px`;
+    label.style.height = `${laneHeight}px`;
+    append(label, "b", lane);
+    laneTop += laneHeight;
+  });
+
+  const height = Math.max(laneTop, 140);
+  canvas.style.height = `${height}px`;
+  svg.setAttribute("width", String(width));
+  svg.setAttribute("height", String(height));
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+
+  for (const target of milestones) {
+    for (const sourceNumber of issueRefs(target.waitsOn)) {
+      const source = milestoneByNumber(sourceNumber);
+      const sourcePosition = milestonePositions.get(sourceNumber);
+      const targetPosition = milestonePositions.get(Number(target.number));
+      if (!source || !sourcePosition || !targetPosition) continue;
+      const group = document.createElementNS(NS, "g");
+      const holding = source.holdsChain === true;
+      group.setAttribute("class", holding ? "holding-chain" : "dependency-arrow");
+      group.dataset.from = String(sourceNumber);
+      group.dataset.to = String(target.number);
+      if (holding) group.setAttribute("aria-label", "holding the chain");
+      const forward = sourcePosition.column <= targetPosition.column;
+      const startX = forward ? sourcePosition.left + sourcePosition.width : sourcePosition.left;
+      const endX = forward ? targetPosition.left : targetPosition.left + targetPosition.width;
+      const path = document.createElementNS(NS, "path");
+      path.setAttribute("class", holding ? "wire holding" : "wire");
+      const sameRow = sourcePosition.lane === targetPosition.lane && sourcePosition.row === targetPosition.row;
+      const sharedY = sourcePosition.top + Math.min(sourcePosition.height, targetPosition.height) / 2;
+      const startY = sameRow ? sharedY : sourcePosition.top + sourcePosition.height / 2;
+      const endY = sameRow ? sharedY : targetPosition.top + targetPosition.height / 2;
+      if (sameRow) path.setAttribute("d", `M ${startX} ${startY} L ${endX} ${endY}`);
+      else {
+        const controlStartX = startX + (forward ? 40 : -40);
+        const controlEndX = endX - (forward ? 40 : -40);
+        path.setAttribute("d", `M ${startX} ${startY} C ${controlStartX} ${startY}, ${controlEndX} ${endY}, ${endX} ${endY}`);
+      }
+      path.setAttribute("marker-end", `url(#${holding ? "arrow-hold" : "arrow-default"})`);
+      group.append(path);
+      if (holding) {
+        const label = document.createElementNS(NS, "text");
+        label.setAttribute("class", "wire-label");
+        label.setAttribute("text-anchor", "middle");
+        label.setAttribute("x", String((startX + endX) / 2));
+        label.setAttribute("y", String(Math.max(12, sourcePosition.top - 7)));
+        label.textContent = "holding the chain";
+        group.append(label);
+      }
+      svg.append(group);
+    }
+  }
+  if (printMode) {
+    const scale = Math.min(1, PRINTABLE_WIDTH_PX / width);
+    const canvasHeight = Number.parseFloat(canvas.style.height) || height;
+    canvas.style.transformOrigin = "top left";
+    canvas.style.transform = `scale(${scale})`;
+    canvas.style.marginBottom = `${-canvasHeight * (1 - scale)}px`;
+    canvas.dataset.printScale = String(scale);
+  }
+}
+
+function renderMap() {
+  const mapView = $("#map-view");
+  const wasHidden = mapView.hidden;
+  mapView.hidden = false;
+  try {
+    renderMapContents();
+  } finally {
+    mapView.hidden = wasHidden;
+  }
+}
+
+function strategyContent() {
+  const strategy = state.snapshot.strategy;
+  const host = $("#strategy");
+  host.replaceChildren();
+  append(host, "h2", "Prioritization strategy");
+  if (!strategy || !valuesOf(strategy.ranking).length) {
+    append(host, "p", "No prioritization strategy has been set.");
+    return;
+  }
+  const columns = append(host, "div", null, "strategy-content");
+  const ranking = append(columns, "ol");
+  for (const goal of valuesOf(strategy.ranking)) append(ranking, "li", goal);
+  append(columns, "p", strategy.direction || "No direction paragraph is recorded.");
+  append(host, "p", `Last changed ${formatTime(strategy.updatedAt)}${strategy.approvedBy ? ` · approved by ${strategy.approvedBy}` : ""}.`, "strategy-meta");
+}
+
+function queueRecord(value) {
+  const record = typeof value === "object" && value !== null ? value : { number: value };
+  const number = Number(record.number ?? record.issue);
+  const saved = state.queue?.placements?.[String(number)] || state.queue?.placements?.[number] || {};
+  return { ...saved, ...record, number, reason: record.reason || saved.reason || "No placement reason recorded.", moved: record.moved === true || saved.moved === true };
+}
+
+function queueItemCell(row) {
+  const td = node("td");
+  const item = itemByNumber(row.number);
+  const title = node("a", `#${row.number} ${item?.title || `Issue #${row.number}`}`, "issue-title");
+  if (item?.url) {
+    const link = safeLink(item.url, `#${row.number} ${item.title}`, "issue-title");
+    td.append(link);
+  } else td.append(title);
+  append(td, "div", item?.lane ? `Lane: ${item.lane}` : "Lane not set", "sub");
+  return td;
+}
+
+function milestoneChip(item) {
+  const milestone = item ? milestoneByNumber(item.milestone) : null;
+  const kind = milestone?.kind || "gate";
+  const style = kind === "workstream" ? "workstream" : kind === "stretch" ? "stretch" : "";
+  return node("span", milestone ? milestone.title : item?.milestone ? `Milestone #${item.milestone}` : "No milestone", `milestone-chip ${style}`.trim());
+}
+
+function detailLine(parent, label, value, className = "") {
+  if (value === undefined || value === null || value === "") return;
+  const row = append(parent, "div", null, `detail-row ${className}`.trim());
+  append(row, "span", label, "label");
+  append(row, "span", value);
+}
+
+function renderQueueDetails(parent, item, section, placement) {
+  const note = item ? noteFor(item.number) : {};
+  if (section === "todo") {
+    if (placement.moved) {
+      detailLine(parent, "Moved", `“${placement.reason}”`, "moved-detail");
+    } else {
+      detailLine(parent, "Why here", placement.reason);
+    }
+    if (placement.proposed) append(parent, "span", "Proposed place", "kind-chip new");
+    detailLine(parent, "Goes to", note.next || "No next step recorded.");
+    return;
+  }
+  if (section === "done") {
+    detailLine(parent, "Result", item?.closedAt ? `Closed ${formatTime(item.closedAt)}` : "Complete");
+    return;
+  }
+  const blockers = issueRefs(item?.blockers).map((number) => `#${number} ${itemName(number)}`).join(" · ");
+  if (placement.proposed) append(parent, "span", "Proposed place", "kind-chip new");
+  if (blockers) detailLine(parent, "Blocked by", blockers);
+  const milestone = milestoneByNumber(item?.milestone);
+  if (milestone && issueRefs(milestone.waitsOn).length) detailLine(parent, "Waits on", issueRefs(milestone.waitsOn).map(milestoneName).join(" · "));
+  detailLine(parent, "Next step", note.next || "No next step recorded.");
+}
+
+function renderQueue() {
+  const snapshotQueue = state.snapshot.queue || {};
+  const todo = valuesOf(snapshotQueue.todo).map((record) => queueRecord(record));
+  const inProgress = valuesOf(snapshotQueue.inProgress).map((record) => queueRecord(record));
+  const done = valuesOf(snapshotQueue.done).map((record) => queueRecord(record));
+  const sections = [["todo", "To do", todo, "#queue-todo"], ["in-progress", "In progress", inProgress, "#queue-progress"], ["done", "Done in the last 24 hours", done, "#queue-done"]];
+  const total = todo.length + inProgress.length + done.length;
+  $("#queue-tab-count").textContent = String(total);
+  strategyContent();
+  for (const [key, label, rows, selector] of sections) {
+    const body = $(selector);
+    body.replaceChildren();
+    const sectionRow = append(body, "tr", null, "queue-section");
+    const sectionCell = append(sectionRow, "td", null);
+    sectionCell.colSpan = 5;
+    sectionCell.append(document.createTextNode(label));
+    append(sectionCell, "span", `${rows.length} item${rows.length === 1 ? "" : "s"}`);
+    rows.forEach((placement, index) => {
+      const edge = (key === "todo" && index === 0) || (key === "in-progress" && index === rows.length - 1);
+      const row = append(body, "tr", null, `queue-row ${placement.moved ? "moved" : ""} ${edge ? "edge" : ""}`.trim());
+      row.dataset.item = String(placement.number);
+      const item = itemByNumber(placement.number);
+      const status = append(row, "td", null);
+      status.append(pill(item?.pill || (key === "done" ? "Done" : key === "in-progress" ? "In progress" : "To do")));
+      if (edge) append(status, "span", key === "todo" ? "Next to assign" : "Closest to done", "edge-tag");
+      row.append(queueItemCell(placement));
+      const milestoneCell = append(row, "td", null);
+      milestoneCell.append(milestoneChip(item));
+      const progress = append(row, "td", null);
+      progress.append(stageBar(item || {}));
+      const details = append(row, "td", null);
+      renderQueueDetails(details, item, key, placement);
+    });
+  }
+}
+
+function proposalThread(number) {
+  const matches = matchingThreads(number);
+  return matches.at(-1);
+}
+
+function renderProposalOpening(thread, parent) {
+  const opening = messageList(thread)[0];
+  if (!opening) return;
+  const row = append(parent, "div", null, "thread-message proposal-opening");
+  append(row, "b", opening.author || opening.name || opening.role || "Proposer");
+  append(row, "span", opening.text || opening.body || "");
+}
+
+function renderProposal(item, origin) {
+  const details = node("details", null, "proposal");
+  details.open = true;
+  details.dataset.proposedItem = String(item.number);
+  const summary = append(details, "summary");
+  const summaryText = append(summary, "span", null, "proposal-summary");
+  append(summaryText, "b", item.title);
+  append(summaryText, "span", `#${item.number} · ${origin}`, "sub");
+  summary.append(node("span", "Proposed", "kind-chip new"));
+  const body = append(details, "div", null, "proposal-body");
+  const thread = append(body, "section", null);
+  renderProposalOpening(proposalThread(item.number), thread);
+  disabledReplyBox(thread);
+  thread.append(disabledButton("Reply"));
+  const decision = append(body, "section", null, "disabled-control");
+  decision.append(disabledButton("Approve"));
+  decision.append(disabledButton("Park until"));
+  decision.append(disabledButton("Not for this roadmap"));
+  return details;
+}
+
+function milestoneReference(number) {
+  const milestone = milestoneByNumber(number);
+  return milestone ? `${milestone.title} (#${milestone.number})` : `#${number}`;
+}
+
+function destinationLabel(value) {
+  const match = String(value || "").match(/\bmilestone\s+#?(\d+)\b/i);
+  return match ? milestoneReference(Number(match[1])) : value || "Planning";
+}
+
+function renderProposed() {
+  const proposed = $("#proposed-items");
+  const parked = $("#parked-items");
+  proposed.replaceChildren();
+  parked.replaceChildren();
+  const proposedItems = valuesOf(state.snapshot.proposed).map((value) => typeof value === "object" ? itemByNumber(value.number) || value : itemByNumber(value)).filter(Boolean);
+  const parkedItems = valuesOf(state.snapshot.parked).map((value) => {
+    const record = typeof value === "object" ? value : { number: value };
+    return { ...record, item: itemByNumber(record.number) };
+  });
+  $("#proposed-tab-count").textContent = String(proposedItems.length);
+  if (!proposedItems.length) append(proposed, "p", "No proposed items.", "meta");
+  for (const item of proposedItems) {
+    const origin = item.parent ? `Added under ${milestoneReference(item.parent)}` : item.milestone ? `Suggested for ${milestoneReference(item.milestone)}` : "Recently added";
+    proposed.append(renderProposal(item, origin));
+  }
+  if (!parkedItems.length) append(parked, "p", "No parked items.", "meta");
+  for (const record of parkedItems) {
+    const row = append(parked, "div", null, "parked-row");
+    const item = record.item;
+    append(row, "span", item ? `#${item.number} ${item.title}` : `Issue #${record.number}`, "issue-title");
+    append(row, "span", `Comes back: ${destinationLabel(record.until)}`);
+    const actions = append(row, "span", null, "parked-actions");
+    actions.append(disabledButton("Bring back now"));
+    actions.append(disabledButton("Drop it"));
+  }
+}
+
+function itemEntryRow(item, entry) {
+  const row = node("div", null, "entry-row");
+  append(row, "span", entry.id ?? 0, "num");
+  const text = append(row, "span", entry.text || "");
+  if (entry.blocker) {
+    const blocker = typeof entry.blocker === "object" ? entry.blocker.title || entry.blocker.text || entry.blocker.number : entry.blocker;
+    append(text, "span", ` Blocked by ${blocker}`, "sub");
+  }
+  append(row, "span", entry.stage || "not started", `pill ${statusClass(entry.stage)}`);
+  const prs = append(row, "span");
+  for (const number of valuesOf(entry.prs)) {
+    const pr = valuesOf(state.snapshot.prs).find((candidate) => Number(candidate.number) === Number(number));
+    if (prs.childElementCount) prs.append(document.createTextNode(" · "));
+    if (pr?.url) prs.append(safeLink(pr.url, `PR #${number}`));
+    else prs.append(document.createTextNode(`PR #${number}`));
+  }
+  const actions = append(row, "span", null, "entry-actions");
+  if (!acknowledged(item.number, entry.id)) {
+    actions.append(disabledButton("Acknowledge"));
+    actions.append(disabledButton("Defer"));
+  }
+  return row;
+}
+
+function renderDrillItems(milestone) {
+  const host = $("#drill-items");
+  host.replaceChildren();
+  const items = valuesOf(state.snapshot.items).filter((item) => Number(item.milestone) === Number(milestone.number));
+  $("#drill-item-count").textContent = String(items.length);
+  for (const item of items) {
+    const row = append(host, "tr", null, "item-row");
+    const itemCell = append(row, "td");
+    const toggle = append(itemCell, "button", `#${item.number} ${item.title}`, "item-toggle");
+    toggle.type = "button";
+    append(itemCell, "div", item.pill || item.approval || "", "sub");
+    const lane = append(row, "td", item.lane || "Not assigned");
+    lane.className = "sub";
+    const progress = append(row, "td", null);
+    progress.append(stageBar(item));
+    const stateCell = append(row, "td");
+    const blockers = issueRefs(item.blockers).map((number) => `#${number} ${itemName(number)}`).join(" · ");
+    if (blockers) detailLine(stateCell, "Blocked by", blockers);
+    detailLine(stateCell, "Next step", noteFor(item.number).next || "No next step recorded.");
+    const entryRow = append(host, "tr", null, "entries-row");
+    entryRow.hidden = true;
+    const entryCell = append(entryRow, "td");
+    entryCell.colSpan = 4;
+    const list = append(entryCell, "div");
+    const entries = valuesOf(item.entries);
+    if (!entries.length) append(list, "p", "No entries recorded.", "meta");
+    for (const entry of entries) list.append(itemEntryRow(item, entry));
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.addEventListener("click", () => {
+      entryRow.hidden = !entryRow.hidden;
+      toggle.setAttribute("aria-expanded", String(!entryRow.hidden));
+    });
+  }
+}
+
+function renderDrillAttention(milestone) {
+  const host = $("#drill-attention");
+  host.replaceChildren();
+  const itemNumbers = new Set(valuesOf(milestone.items).map(Number));
+  const asks = valuesOf(state.snapshot.asks).filter((ask) => ask.awaiting && (Number(ask.issue) === Number(milestone.number) || itemNumbers.has(Number(ask.issue))));
+  const items = valuesOf(state.snapshot.items).filter((item) => itemNumbers.has(Number(item.number)) && (["blocker_fix", "blocker-fix"].includes(item.approval) || !acknowledged(item.number)));
+  for (const ask of asks) {
+    const card = append(host, "div", null, "aside-card");
+    append(card, "b", ask.title || "Decision needed");
+    append(card, "p", ask.question || "A decision is waiting.");
+  }
+  for (const item of items) {
+    const card = append(host, "div", null, "aside-card");
+    append(card, "b", item.title);
+    append(card, "p", `#${item.number} · ${item.approval || "New item"}`);
+  }
+  if (!host.childElementCount) append(host, "p", "No milestone-specific decisions are waiting.", "meta");
+}
+
+function renderDrill(milestone) {
+  $("#drill-error").hidden = true;
+  $("#drill-title").textContent = milestone.title;
+  $("#drill-kind").textContent = milestone.kind || "Milestone";
+  const drillPill = $("#drill-pill");
+  drillPill.replaceWith(pill(milestone.pill));
+  const newPill = $("#drill-view .drill-heading .pill");
+  newPill.id = "drill-pill";
+  const link = $("#drill-link");
+  if (milestone.url) {
+    const safe = safeLink(milestone.url, "Open milestone ↗");
+    if (safe instanceof HTMLAnchorElement) {
+      link.href = safe.href;
+      link.hidden = false;
+    } else link.hidden = true;
+  } else link.hidden = true;
+  const rowHost = $("#drill-rows");
+  rowHost.replaceChildren();
+  for (const [label, value, style] of milestoneRows(milestone)) {
+    const row = labelledRow(label, value, style);
+    if (row) rowHost.append(row);
+  }
+  $("#charter-done").textContent = milestone.charter?.doneMeans || "Not recorded.";
+  $("#charter-belongs").textContent = milestone.charter?.belongs || "Not recorded.";
+  $("#charter-outside").textContent = milestone.charter?.doesNotBelong || "Not recorded.";
+  $("#drill-scope").textContent = `${safeNumber(milestone.total)} entries now. Baseline: ${safeNumber(milestone.baseline)} entries. ${safeNumber(milestone.growth)} added since.`;
+  const stageHost = $("#drill-stage-bar");
+  stageHost.replaceChildren(stageBar(milestone, "drill-stage"));
+  renderDrillItems(milestone);
+  renderDrillAttention(milestone);
+  window.scrollTo({ top: 0, behavior: "auto" });
+}
+
+function showDrill(number) {
+  const milestone = milestoneByNumber(number);
+  if (!milestone) return;
+  selectedMilestone = number;
+  $("#home-view").hidden = true;
+  $("#drill-view").hidden = false;
+  renderSection("drill-in", "#drill-error", () => renderDrill(milestone));
+}
+
+function showHome() {
+  selectedMilestone = null;
+  $("#home-view").hidden = false;
+  $("#drill-view").hidden = true;
+  selectView(selectedView);
+  window.scrollTo({ top: 0, behavior: "auto" });
+}
+
+function selectView(view) {
+  selectedView = view;
+  for (const button of document.querySelectorAll(".tab")) {
+    const active = button.dataset.view === view;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", String(active));
+  }
+  for (const name of ["map", "queue", "proposed"]) $(`#${name}-view`).hidden = name !== view;
+}
+
+function renderHeader() {
+  $("#project-name").textContent = state.snapshot.project || state.config?.name || "Roadmap";
+  $("#snapshot-time").textContent = `Snapshot · ${formatTime(state.snapshot.takenAt)}`;
+  const threads = threadRecords().filter(threadIsOpen).length;
+  $("#conversation-count").textContent = `Conversations · ${threads} open`;
+}
+
+function renderBriefing() {
+  $("#briefing-error").hidden = true;
+  const briefing = state.briefing || {};
+  const briefingUpdatedAt = briefing.updatedAt || briefing.writtenAt;
+  $("#briefing-time").textContent = briefingUpdatedAt ? `Written ${formatTime(briefingUpdatedAt)}` : "No briefing has been written";
+  const nextBriefing = briefing.nextAt || state.config?.briefing?.nextAt;
+  $("#next-briefing").textContent = nextBriefing ? `Next · ${formatTime(nextBriefing)}` : "Next update · not scheduled";
+  const history = $("#briefing-history");
+  const historyUrl = state.config?.briefingHistoryUrl || state.config?.briefing?.historyUrl;
+  if (historyUrl) {
+    const safe = safeLink(historyUrl, "Earlier briefings");
+    if (safe instanceof HTMLAnchorElement) {
+      history.href = safe.href;
+      history.hidden = false;
+    }
+  }
+  $("#briefing-progress").textContent = briefing.progress || "No progress summary has been written.";
+  $("#briefing-focus").textContent = briefing.focus || "No current focus has been written.";
+  $("#briefing-scope").textContent = briefing.scope || "No scope changes have been written.";
+}
+
+function renderSection(name, selector, renderContent) {
+  const target = $(selector);
+  if (!target) return;
+  try {
+    target.classList.remove("section-failed");
+    renderContent();
+  } catch {
+    sectionErrors += 1;
+    if (name === "drill-in" || name === "briefing") {
+      target.textContent = "This section could not be drawn.";
+      target.hidden = false;
+    } else {
+      target.replaceChildren(node("p", "This section could not be drawn.", "section-error"));
+      target.classList.add("section-failed");
+    }
+  }
+  $("#app").dataset.sectionErrors = String(sectionErrors);
+}
+
+function render() {
+  sectionErrors = 0;
+  $("#app").dataset.sectionErrors = "0";
+  renderSection("header", ".top", renderHeader);
+  renderSection("briefing", "#briefing-error", renderBriefing);
+  renderSection("attention", "#attention-cards", renderAttention);
+  renderSection("watch list", "#watch-list", renderWatch);
+  renderSection("lanes", "#lanes-block", renderLanes);
+  renderSection("map", "#map-view", renderMap);
+  renderSection("queue", "#queue-view", renderQueue);
+  renderSection("proposed", "#proposed-view", renderProposed);
+  $("#app").dataset.ready = "true";
+  if (printMode) {
+    $("#home-view").hidden = false;
+    $("#drill-view").hidden = true;
+    for (const name of ["map", "queue", "proposed"]) $(`#${name}-view`).hidden = false;
+    if (sectionErrors === 0) document.title = "Ready Room roadmap";
+  } else if (selectedMilestone !== null) showDrill(selectedMilestone);
+  else selectView(selectedView);
+}
+
+async function loadState() {
+  const response = await fetch("/api/state", { headers: { Accept: "application/json" } });
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error || `Could not load roadmap state (${response.status}).`);
+  state = payload;
+  $("#load-error").hidden = true;
+  render();
+}
+
+$("#collapse-briefing").addEventListener("click", (event) => {
+  const briefing = $("#briefing");
+  const shut = briefing.classList.toggle("shut");
+  event.currentTarget.textContent = shut ? "Expand" : "Collapse";
+  event.currentTarget.setAttribute("aria-expanded", String(!shut));
+});
+$("#back-to-map").addEventListener("click", showHome);
+for (const button of document.querySelectorAll(".tab")) button.addEventListener("click", () => selectView(button.dataset.view));
+
+if (printMode) {
+  document.documentElement.classList.add("print-mode");
+  try {
+    state = JSON.parse(initialStateNode.textContent);
+    render();
+  } catch (error) {
+    $("#load-error").hidden = false;
+    $("#load-error").textContent = error.message;
+    $("#app").dataset.ready = "error";
+  }
+} else {
+  loadState().catch((error) => {
+    $("#load-error").hidden = false;
+    $("#load-error").textContent = error.message;
+    $("#app").dataset.ready = "error";
+  });
+
+  const events = new EventSource("/api/events");
+  events.addEventListener("state", () => loadState().catch((error) => {
+    $("#load-error").hidden = false;
+    $("#load-error").textContent = error.message;
+  }));
+}

@@ -31,7 +31,7 @@ try {
     fs.mkdirSync(bin, { recursive: true });
     const release = path.join(prefix, "releases", `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`);
     fs.mkdirSync(release, { recursive: true, mode: 0o700 });
-    for (const name of ["package.json", "README.md", "guide.md", "bin", "lib", "docs"])
+    for (const name of ["package.json", "README.md", "guide.md", "bin", "lib", "docs", "web"])
       if (fs.existsSync(path.join(source, name))) fs.cpSync(path.join(source, name), path.join(release, name), { recursive: true });
     const check = spawnSync(process.execPath, [path.join(release, "bin/ready-room.mjs"), "--help"], { encoding: "utf8" });
     if (check.status !== 0) throw new Error("Installed runtime check failed; the previous runtime was left active.");

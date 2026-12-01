@@ -85,6 +85,10 @@ export function validateConfig(config) {
     return { valid: false, message: "lanes.source must be none or project_field." };
   if (!config.reviewRule || !["comment_prefix", "github_review"].includes(config.reviewRule.type))
     return { valid: false, message: "reviewRule.type must be comment_prefix or github_review." };
+  if (config.pdf !== undefined && (!config.pdf || typeof config.pdf !== "object" || Array.isArray(config.pdf)))
+    return { valid: false, message: "pdf must be an object." };
+  if (config.pdf?.browser !== undefined && (typeof config.pdf.browser !== "string" || !config.pdf.browser.trim()))
+    return { valid: false, message: "pdf.browser must be a non-empty path string." }
   if (config.watch.strategySlack !== undefined && (!Number.isFinite(config.watch.strategySlack) || config.watch.strategySlack < 0))
     return { valid: false, message: "watch.strategySlack must be a non-negative number." };
   return { valid: true, message: "Configuration is valid." };

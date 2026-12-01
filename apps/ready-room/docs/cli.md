@@ -10,7 +10,7 @@ Errors are written to standard error with a nonzero exit code.
 | Command | Arguments | Effect |
 | --- | --- | --- |
 | `ready-room guide --print` | `--print` | Prints the installed guide without reading state. |
-| `ready-room doctor` | `[--project NAME] [--json]` | Reads installation, GitHub login, local config, snapshot age, prioritization strategy, briefing age, and command configuration without writing or sending. |
+| `ready-room doctor` | `[--project NAME] [--browser PATH] [--json]` | Reads installation, GitHub login, local config, snapshot age, prioritization strategy, briefing age, browser availability, and command configuration without writing or sending. |
 | `ready-room init` | `--project NAME --repo OWNER/REPOSITORY [--json]` | Writes a starter local `config.json` and refuses to replace an existing project config. |
 | `ready-room snapshot` | `--project NAME [--json]` | Reads GitHub and the configured asks source, reconciles the Queue, then saves the snapshot and previous snapshot. |
 | `ready-room check` | `--project NAME [--json]` | Reads GitHub and the configured asks source, then reports contract gaps and Queue proposals without writing state. |
@@ -32,11 +32,14 @@ Errors are written to standard error with a nonzero exit code.
 | `ready-room split` | `PARENT --into CHILD --entries N,N [--dry-run] [--json]` | Registers a split issue and prints the parent body edit. |
 | `ready-room propose` | `ISSUE --suggest MILESTONE [--message TEXT \| -] [--dry-run] [--json]` | Labels a candidate as proposed and returns an opening message for the caller to store. |
 | `ready-room baseline` | `MILESTONE [--dry-run] [--json]` | Writes a marker with the milestone's current derived entry total. |
+| `ready-room serve` | `--project NAME [--port N]` | Serves the saved roadmap page on this computer. |
+| `ready-room pdf` | `--project NAME [--out FILE] [--browser PATH] [--json]` | Prints the saved roadmap page to a local PDF. |
 | `ready-room --help` | `--help` | Prints command usage. |
 
 `guide` does not accept `--json` because its output is Markdown.
 `doctor` exits `0` when its local checks are known, and `4` when a required diagnostic is unknown.
-`init`, `snapshot`, `show`, `note`, `briefing`, `queue`, `next`, `strategy`, `inbox`, `reply`, `threads`, and successful write commands exit `0`.
+`init`, `snapshot`, `show`, `note`, `briefing`, `queue`, `next`, `strategy`, `inbox`, `reply`, `threads`, `pdf`, and successful write commands exit `0`.
+`serve` stays in the foreground and exits successfully after Ctrl-C.
 `check` exits `0` when no gaps exist and `3` when one or more gaps exist.
 Invalid arguments, invalid config, missing files, and read failures exit nonzero.
 
@@ -139,6 +142,7 @@ Snapshot, note, briefing set, Queue changes, and strategy set write local state 
 The reader commands do not write to GitHub. The `add`, `split`, `propose`, and `baseline` commands are documented below.
 
 ## Checker gap codes
+
 
 The checker can report `PR_UNATTRIBUTED`, `PR_UNTRUSTED_AUTHOR`, `MARKER_UNTRUSTED_AUTHOR`, `ENTRY_UNNUMBERED`, `ENTRY_DUPLICATE_ID`, `MILESTONE_NO_KIND`, `MILESTONE_CHARTER_EMPTY`, `NO_MILESTONES`, `MILESTONE_NO_LANE`, `MILESTONE_NO_ITEMS`, `ITEM_UNCONFIRMED`, `ASK_NO_ISSUE`, `ROUND_COMMENT_MALFORMED`, `SPLIT_TOOK_NO_ENTRIES`, `DEPENDENCY_CYCLE`, `QUEUE_ORDER_STALE`, `STRATEGY_MISSING`, `STRATEGY_GOAL_UNRANKED`, `STRATEGY_GOAL_FINISHED`, and `STRATEGY_NAMES_CLOSED_MILESTONE`.
 `MARKER_UNTRUSTED_AUTHOR` means a Ready Room marker or fix-round comment was ignored because its author association was not trusted.
@@ -443,5 +447,50 @@ The baseline preview uses the saved Trailhead milestone total:
     }
   ],
   "markerComment": "ready-room: baseline 16 entries on 2026-12-01"
+}
+```
+
+## Serve the read-only page
+
+`ready-room serve --project trailhead [--port N]` starts the local roadmap page for an initialized project.
+The server binds to `127.0.0.1` and chooses an available port when `--port` is omitted.
+It prints a one-time URL with a random per-start credential and holds a project lock until stopped with Ctrl-C.
+The command reads the saved snapshot and local state without contacting GitHub.
+An explicit `POST /api/refresh` runs a fresh snapshot and is limited to one request every 60 seconds.
+The command does not accept `--json` and stays in the foreground until stopped.
+It exits successfully after Ctrl-C and nonzero if it cannot load the project or bind its local port.
+
+Example human output:
+
+```text
+Ready Room is running at http://127.0.0.1:<port>/?key=<one-time-credential>
+```
+
+
+## Export a PDF
+
+Run `ready-room pdf --project trailhead [--out FILE] [--browser PATH] [--json]` to print the saved roadmap page as a multi-page PDF.
+The command reads the saved snapshot and state files without contacting GitHub or refreshing the snapshot.
+It opens a local print page that inlines authenticated state and draws synchronously before Chrome prints.
+The print page places the briefing, Map, Queue, and Proposed views on separate pages in landscape orientation.
+The browser selection order is `--browser PATH`, `READY_ROOM_BROWSER`, `pdf.browser` in `config.json`, then standard application paths for Google Chrome, Chromium, Microsoft Edge, and Brave Browser.
+Set `pdf.browser` to a browser executable path when the standard application paths do not fit the installation.
+The default output is `exports/ready-room-trailhead-<timestamp>.pdf` inside the project state directory, with the configured time zone or local time used for the timestamp.
+After a default export, only the three newest matching PDF files are kept.
+Pass `--out FILE` to choose an absolute output path or a path relative to the current directory, and to skip export pruning.
+The command verifies that the PDF document title is exactly `Ready Room roadmap` before keeping the export.
+It prints the absolute PDF path as its only standard output line, or prints a JSON object with `path`, `bytes`, `takenAt`, and `project` when `--json` is used.
+The PDF contains private roadmap information, so handle it like other private project state.
+The browser executable can also be checked without launching it with `ready-room doctor --project trailhead`.
+
+Example JSON output uses the Trailhead fixture snapshot:
+
+<!-- example: ready-room pdf --project trailhead --json -->
+```json
+{
+  "path": "<absolute path to PDF>",
+  "bytes": 1200,
+  "takenAt": "2026-12-01T22:00:00.000Z",
+  "project": "Trailhead"
 }
 ```

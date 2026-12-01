@@ -11,6 +11,8 @@ import { atomicWrite, outsideGit, projectHome, readJson, saveSnapshot, starterCo
 import { executeConversationCommand } from "../lib/conversation-commands.mjs";
 import { runWriteCommand } from "../lib/write-commands.mjs";
 import { writeHuman } from "../lib/terminal.mjs";
+import { serveCommand } from "../lib/serve.mjs";
+import { pdfCommand, resolveBrowser } from "../lib/pdf.mjs";
 
 export const COMMAND_TABLE = Object.freeze([
   { name: "guide", usage: "guide --print", description: "Print the setup guide without reading state." },
@@ -31,9 +33,11 @@ export const COMMAND_TABLE = Object.freeze([
   { name: "split", usage: "split PARENT --into CHILD --entries N,N [--dry-run] [--json]", description: "Register a split issue and print the parent body edit." },
   { name: "propose", usage: "propose ISSUE --suggest MILESTONE [--message TEXT | -] [--dry-run] [--json]", description: "Label an issue proposed and return an opening message for the caller." },
   { name: "baseline", usage: "baseline MILESTONE [--dry-run] [--json]", description: "Write the milestone's current entry baseline marker." },
+  { name: "serve", usage: "serve --project NAME [--port N]", description: "Serve the saved roadmap page on this computer." },
+  { name: "pdf", usage: "pdf --project NAME [--out FILE] [--browser PATH] [--json]", description: "Export the saved roadmap page as a local PDF." },
 ]);
 
-const HELP = `Ready Room - a local GitHub roadmap reader\n\n${COMMAND_TABLE.map((command) => `${command.usage.padEnd(64)} ${command.description}`).join("\n")}\n\nOptions include --state DIR, --project NAME, --repo OWNER/REPOSITORY, --next TEXT, --blocked TEXT, --progress TEXT, --focus TEXT, --scope TEXT, --before ISSUE, --after ISSUE, --first, --last, --reason TEXT, --lane NAME, --file FILE, --approved-by NAME, --json, and --help.\nState is local and must remain outside Git repositories.\n`;
+const HELP = `Ready Room - a local GitHub roadmap reader\n\n${COMMAND_TABLE.map((command) => `${command.usage.padEnd(64)} ${command.description}`).join("\n")}\n\nOptions include --state DIR, --project NAME, --repo OWNER/REPOSITORY, --port N, --out FILE, --browser PATH, --next TEXT, --blocked TEXT, --progress TEXT, --focus TEXT, --scope TEXT, --before ISSUE, --after ISSUE, --first, --last, --reason TEXT, --lane NAME, --file FILE, --approved-by NAME, --milestone N, --ref TEXT, --parent N, --blocks N, --into N, --entries N,N, --suggest N, --message TEXT, --status STATE, --dry-run, --json, and --help.\nState is local and must remain outside Git repositories.\n`;
 
 function parse(argv) {
   const { values, positionals } = parseArgs({
@@ -42,6 +46,7 @@ function parse(argv) {
     strict: true,
     options: {
       state: { type: "string" }, project: { type: "string" }, repo: { type: "string" },
+      port: { type: "string" }, out: { type: "string" }, browser: { type: "string" },
       json: { type: "boolean" }, print: { type: "boolean" }, help: { type: "boolean" },
       next: { type: "string" }, blocked: { type: "string" }, progress: { type: "string" }, focus: { type: "string" }, scope: { type: "string" },
       before: { type: "string" }, after: { type: "string" }, first: { type: "boolean" }, last: { type: "boolean" }, reason: { type: "string" },
@@ -54,8 +59,8 @@ function parse(argv) {
   return { values, positionals };
 }
 
-function printJson(value) {
-  process.stdout.write(JSON.stringify(value, null, 2) + "\n");
+function printJson(value, write = (text) => process.stdout.write(text)) {
+  write(JSON.stringify(value, null, 2) + "\n");
 }
 
 function locateProject(flags, allowSingle = false) {
@@ -201,13 +206,12 @@ async function freshSnapshot(location, config) {
   });
 }
 
-function commandExists(command) {
+function commandExists(command, pathValue = process.env.PATH || "") {
   if (typeof command !== "string" || !command) return null;
   if (path.isAbsolute(command)) {
     try { fs.accessSync(command, fs.constants.X_OK); return fs.statSync(command).isFile() ? command : null; }
     catch { return null; }
   }
-  const pathValue = process.env.PATH || "";
   for (const directory of pathValue.split(path.delimiter)) {
     const candidate = path.join(directory || ".", command);
     try {
@@ -218,10 +222,10 @@ function commandExists(command) {
   return null;
 }
 
-function doctor(flags) {
+function doctor(flags, dependencies = {}) {
   const checks = [];
   checks.push({ name: "installation", status: "ready", detail: "The Ready Room command is running.", next: "none" });
-  const gh = commandExists("gh");
+  const gh = commandExists("gh", dependencies.env?.PATH);
   let ghStatus = "unknown", ghDetail = "GitHub CLI is not available on PATH.", ghNext = "Install GitHub CLI and complete gh auth login.";
   if (gh) {
     const result = spawnSync(gh, ["auth", "status"], { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"] });
@@ -239,6 +243,10 @@ function doctor(flags) {
     catch (error) { configError = error.message; }
     const valid = config ? validateConfig(config) : { valid: false, message: configError || "No local project config is present." };
     checks.push({ name: "configuration", status: valid.valid ? "ready" : "unknown", detail: valid.message, next: valid.valid ? "none" : `Run ready-room init --project ${flags.project} --repo OWNER/REPOSITORY.` });
+    const selectedBrowser = resolveBrowser({ browser: flags.browser, env: dependencies.env || process.env, config, exists: dependencies.browserExists });
+    checks.push(selectedBrowser
+      ? { name: "pdf_browser", status: "ready", detail: selectedBrowser.name, next: "none" }
+      : { name: "pdf_browser", status: "not_configured", detail: "No supported Chromium browser file was found.", next: "Set --browser PATH, READY_ROOM_BROWSER, or pdf.browser in the project config, or install Chrome, Chromium, Microsoft Edge, or Brave Browser." });
     let snapshot = null, snapshotError = null;
     try { snapshot = readJson(path.join(location.directory, "snapshot.json")); }
     catch (error) { snapshotError = error.message; }
@@ -260,13 +268,17 @@ function doctor(flags) {
     const commandCheck = (name, value) => {
       if (!value) return { name, status: "not_configured", detail: `No ${name === "asks_command" ? "asks" : "maintainer notification"} command is configured.`, next: "none" };
       const command = Array.isArray(value) ? value[0] : null;
-      const available = commandExists(command);
+      const available = commandExists(command, dependencies.env?.PATH);
       return { name, status: available ? "configured" : "unknown", detail: available ? `Command is configured and ${command} is available; it was not run.` : "A command is configured, but its executable is unavailable.", next: available ? "none" : "Check the configured executable and PATH." };
     };
     checks.push(commandCheck("asks_command", config?.asks?.command));
     checks.push(commandCheck("maintainer_notify", config?.maintainer?.notify));
   } else {
     checks.push({ name: "configuration", status: "unknown", detail: "No project was selected for inspection.", next: "Pass --project NAME or run ready-room init." });
+    const selectedBrowser = resolveBrowser({ browser: flags.browser, env: dependencies.env || process.env, exists: dependencies.browserExists });
+    checks.push(selectedBrowser
+      ? { name: "pdf_browser", status: "ready", detail: selectedBrowser.name, next: "none" }
+      : { name: "pdf_browser", status: "not_configured", detail: "No supported Chromium browser file was found.", next: "Set --browser PATH, READY_ROOM_BROWSER, or pdf.browser in the project config, or install Chrome, Chromium, Microsoft Edge, or Brave Browser." });
     checks.push({ name: "snapshot", status: "unknown", detail: "No project was selected for inspection.", next: "Pass --project NAME." });
     checks.push({ name: "prioritization_strategy", status: "unknown", detail: "No project was selected for inspection.", next: "Pass --project NAME." });
     checks.push({ name: "briefing", status: "unknown", detail: "No project was selected for inspection.", next: "Pass --project NAME." });
@@ -313,26 +325,28 @@ function humanShow(value) {
   humanLog(`${value.milestones.length} milestones, ${value.items.length} items, ${value.gaps.length} contract gaps.`);
 }
 
-export async function main(argv = process.argv.slice(2)) {
+export async function main(argv = process.argv.slice(2), dependencies = {}) {
+  const writeStdout = dependencies.writeStdout || ((text) => process.stdout.write(text));
+  const writeStderr = dependencies.writeStderr || ((text) => process.stderr.write(text));
   let parsed;
   try { parsed = parse(argv); }
-  catch (error) { writeHuman(`ready-room: ${error.message}\n`, process.stderr); return 2; }
+  catch (error) { writeStderr(`ready-room: ${error.message}\n`); return 2; }
   const { values: flags, positionals } = parsed;
   const command = positionals[0];
   if (!command || flags.help) {
-    writeHuman(HELP);
+    writeStdout(HELP);
     return 0;
   }
   try {
     if (!COMMAND_TABLE.some((entry) => entry.name === command)) throw new Error(`Unknown command: ${command}`);
     if (command === "guide") {
       if (!flags.print) throw new Error("Use ready-room guide --print.");
-      writeHuman(fs.readFileSync(new URL("../guide.md", import.meta.url), "utf8"));
+      writeStdout(fs.readFileSync(new URL("../guide.md", import.meta.url), "utf8"));
       return 0;
     }
     if (command === "doctor") {
-      const report = doctor(flags);
-      if (flags.json) printJson(report); else humanDoctor(report);
+      const report = doctor(flags, dependencies);
+      if (flags.json) printJson(report, writeStdout); else humanDoctor(report);
       return report.status === "unknown" ? 4 : 0;
     }
     if (["add", "split", "propose", "baseline"].includes(command))
@@ -355,9 +369,18 @@ export async function main(argv = process.argv.slice(2)) {
         positionals,
         readStdin: () => fs.readFileSync(0, "utf8"),
       });
-      if (flags.json) printJson(output.data);
-      else writeHuman(output.human + "\n");
+      if (flags.json) printJson(output.data, writeStdout);
+      else writeStdout(output.human + "\n");
       output.afterOutput?.();
+      return 0;
+    }
+    if (command === "serve") {
+      await serveCommand(flags, (config, directory) => freshSnapshot({ directory }, config));
+      return 0;
+    }
+    if (command === "pdf") {
+      const result = await pdfCommand(flags, dependencies.pdf || {});
+      if (flags.json) printJson(result, writeStdout); else writeStdout(`${result.path}\n`);
       return 0;
     }
     const location = locateProject(flags, ["note", "briefing", "queue", "next", "strategy"].includes(command));

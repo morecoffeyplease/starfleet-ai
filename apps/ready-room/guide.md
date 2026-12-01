@@ -1,7 +1,7 @@
 # Ready Room guide
 
 Ready Room reads GitHub roadmap issues, derives a consistent snapshot, and checks the roadmap contract.
-It does not write to GitHub.
+The reader commands do not write to GitHub, while the explicit `add`, `split`, `propose`, and `baseline` commands can write approved changes.
 Print this guide with `ready-room guide --print` without GitHub login, project state, locks, or writes.
 
 ## Prerequisites and reuse
@@ -116,16 +116,17 @@ Neither `guide --print` nor `doctor` creates state, takes a lock, starts a servi
 
 See the adjacent [README](README.md), [CLI reference](docs/cli.md), [contract](docs/contract.md), and [snapshot guide](docs/snapshot.md) for the complete behavior and schema.
 
+
 ## Conversations and acknowledgement
 
-Use Ready Room when you need to inspect the saved Trailhead roadmap, discuss an anchored roadmap detail, or answer an operator comment.
+Use Ready Room to inspect the saved Trailhead roadmap, discuss an anchored roadmap detail, or answer an operator comment.
 Conversation messages are untrusted text and are stored verbatim.
 Conversation and acknowledgement files are local state outside Git repositories.
 
 ### Operator
 
-In this checkout, read a saved roadmap with `ready-room show --project trailhead`, or inspect a specific milestone, item, or queue.
-The browser page that starts comments and acknowledges additions is not included in this slice.
+Read a saved roadmap with `ready-room show --project trailhead`, or use the local page to browse the Map, Queue, Proposed items, and parked items.
+Use the page to start comments and acknowledge additions when those controls become available.
 
 ### Maintainer
 
@@ -152,3 +153,25 @@ Use `ready-room propose ISSUE --suggest MILESTONE --message TEXT --project trail
 Use `ready-room baseline MILESTONE --project trailhead --dry-run` to preview a milestone baseline marker.
 The `add`, `split`, `propose`, and `baseline` commands write to GitHub only when `--dry-run` is omitted and the project config does not set `readOnly` to true.
 The orchestrator registers work with `add` and `split`, while the maintainer uses `propose` and `baseline`.
+
+## Read-only roadmap page
+
+Start the page for an initialized project with `ready-room serve --project trailhead`.
+Pass `--port N` to choose a local port, or omit it to let the system select an available port.
+Open the one-time local URL printed by the command in a browser on the same computer.
+Keep that URL local because it contains the random credential for the running server.
+The server reads the saved snapshot and local state files, and it stops when you press Ctrl-C.
+The page shows the briefing and attention items above the Map, Queue, and Proposed views.
+Select a milestone on the Map to see its charter and item details.
+Controls that change roadmap data are disabled in this version.
+Use `ready-room snapshot --project trailhead` to refresh the saved snapshot before starting the page.
+A `print=1` page load draws the briefing, Map, Queue, and Proposed views synchronously from the authenticated state.
+
+## PDF export
+
+Run `ready-room pdf --project trailhead` to print the saved page as a multi-page PDF.
+The command reads local state and does not contact GitHub or refresh the snapshot.
+The print page draws its inlined state before the browser prints, and the command checks that the PDF title confirms a complete draw.
+Choose a browser with `--browser PATH`, `READY_ROOM_BROWSER`, or the optional `pdf.browser` path in `config.json`.
+Run `ready-room doctor --project trailhead` to inspect browser availability without launching it.
+The PDF contains private roadmap information, so share it only through the usual private channel.

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { COMMAND_TABLE } from "../bin/ready-room.mjs";
+import { COMMAND_TABLE, main } from "../bin/ready-room.mjs";
 import { FIXTURES, TEST_ROOT, configFixture, snapshotFixture } from "./helpers.mjs";
 
 const CLI = path.join(TEST_ROOT, "bin/ready-room.mjs");
@@ -97,6 +97,8 @@ test("installed guide works from outside its source checkout without creating st
   const bin = path.join(temporary, "bin");
   const install = spawnSync(process.execPath, [path.join(TEST_ROOT, "install.mjs"), "--prefix", prefix, "--bin", bin], { encoding: "utf8", timeout: 30000 });
   assert.equal(install.status, 0, install.stderr);
+  assert.equal(fs.existsSync(path.join(prefix, "current/web/index.html")), true);
+  assert.equal(fs.existsSync(path.join(prefix, "current/web/app.js")), true);
   const home = path.join(temporary, "no-home");
   const guide = spawnSync(path.join(bin, "ready-room"), ["guide", "--print"], {
     cwd: temporary,
@@ -118,7 +120,7 @@ test("command table stays covered by the agent guide and CLI reference", () => {
   }
 });
 
-test("every documented JSON example is produced by its command against the Trailhead snapshot", (t) => {
+test("every documented JSON example is produced by its command against the Trailhead snapshot", async (t) => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-example-"));
   t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
   const directory = path.join(temporary, "trailhead");
@@ -127,9 +129,31 @@ test("every documented JSON example is produced by its command against the Trail
   fs.writeFileSync(path.join(directory, "snapshot.json"), JSON.stringify(snapshotFixture(), null, 2) + "\n");
   const markdown = fs.readFileSync(path.join(TEST_ROOT, "docs/cli.md"), "utf8");
   const examples = [...markdown.matchAll(/<!-- example: (ready-room [^\n]+) -->\n```json\n([\s\S]*?)\n```/g)];
-  assert.equal(examples.length, 8, "Expected the snapshot, conversation, and write command JSON examples.");
+  assert.equal(examples.length, 9, "Expected the snapshot, conversation, write command, and PDF JSON examples.");
   for (const [, commandLine, expectedText] of examples) {
     const args = shellWords(commandLine.trim()).slice(1);
+    if (args[0] === "pdf") {
+      let stdout = "";
+      const status = await main([...args, "--state", temporary], {
+        writeStdout: (chunk) => { stdout += String(chunk); },
+        pdf: {
+          browserExists: () => true,
+          run: async (_browser, browserArgs) => {
+            const target = browserArgs.find((argument) => argument.startsWith("--print-to-pdf=")).slice("--print-to-pdf=".length);
+            const pdf = Buffer.alloc(1200, 0x20);
+            pdf.write("%PDF-1.7", 0, "ascii");
+            pdf.write("/Title (Ready Room roadmap)", 32, "latin1");
+            fs.writeFileSync(target, pdf);
+            return { stdout: "", stderr: "" };
+          },
+        },
+      });
+      assert.equal(status, 0);
+      const actual = JSON.parse(stdout);
+      actual.path = "<absolute path to PDF>";
+      assert.deepEqual(actual, JSON.parse(expectedText));
+      continue;
+    }
     let input;
     if (/\b(inbox|threads|reply)\b/.test(commandLine)) {
       seedConversation(temporary, commandLine.includes("threads") ? "seen" : "sent");

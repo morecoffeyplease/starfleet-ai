@@ -14,8 +14,8 @@ Print the installed guide with `ready-room guide --print`.
 
 Read the saved Trailhead roadmap with `ready-room show --project trailhead`, adding `queue`, `strategy`, `milestone N`, or `item N` when useful.
 Read conversations through `ready-room threads --project trailhead [--status STATE]`.
-This checkout includes conversation and acknowledgement storage for the later page integration.
-It does not include the browser page or server that starts comments and acknowledges additions.
+Conversation and acknowledgement state is revision checked and stored outside Git repositories.
+Use `ready-room serve --project trailhead` for the read-only local page, and `ready-room pdf --project trailhead` for a landscape PDF of the saved briefing, Map, Queue, and Proposed views.
 
 ## Maintainer
 
@@ -42,3 +42,14 @@ Use `ready-room split PARENT --into CHILD --entries N,N` to register a split and
 Pass `--dry-run` to inspect a GitHub call plan before a write.
 Use `ready-room show --project trailhead` and `ready-room check --project trailhead` to review the resulting roadmap.
 Report gap codes without copying private issue text into a handoff.
+
+
+## Page and PDF
+
+Start the local page with `ready-room serve --project trailhead` and open its one-time local URL on the same computer.
+The page reads the saved snapshot and local briefing, notes, queue, acknowledgement, and conversation state.
+The `print=1` mode draws inlined state synchronously and shows the briefing, Map, Queue, and Proposed views for print.
+Export those views with `ready-room pdf --project trailhead`.
+The command uses the saved state without contacting GitHub and verifies the PDF document title before keeping the export.
+Use `--browser PATH`, `READY_ROOM_BROWSER`, or `pdf.browser` in the project config to select the browser.
+Run `ready-room doctor --project trailhead` to check browser availability without launching it.
