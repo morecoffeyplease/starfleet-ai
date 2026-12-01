@@ -47,10 +47,14 @@ function noBrowserMessage() {
 }
 
 function timestamp(date, timeZone) {
+  if (!timeZone) {
+    const parts = [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0"), String(date.getHours()).padStart(2, "0"), String(date.getMinutes()).padStart(2, "0")];
+    return `${parts[0]}${parts[1]}${parts[2]}-${parts[3]}${parts[4]}`;
+  }
   let formatter;
   try {
     formatter = new Intl.DateTimeFormat("en-US", {
-      ...(timeZone ? { timeZone } : {}),
+      timeZone,
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
@@ -174,7 +178,7 @@ export async function pdfCommand(flags = {}, dependencies = {}) {
   const isDefault = !flags.out;
   const outputDirectory = isDefault ? path.join(stateDirectory, "exports") : path.dirname(path.resolve(flags.out));
   const outputPath = isDefault
-    ? path.join(outputDirectory, `ready-room-${project}-${timestamp((dependencies.now || (() => new Date()))(), config.timeZone || undefined)}.pdf`)
+    ? path.join(outputDirectory, `ready-room-${project}-${timestamp((dependencies.now || (() => new Date()))(), config.timeZone)}.pdf`)
     : path.resolve(flags.out);
   fs.mkdirSync(outputDirectory, { recursive: true, mode: 0o700 });
   const temporaryPdf = path.join(outputDirectory, `.${path.basename(outputPath)}.${crypto.randomBytes(10).toString("hex")}.tmp.pdf`);

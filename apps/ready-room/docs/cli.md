@@ -450,15 +450,23 @@ The baseline preview uses the saved Trailhead milestone total:
 }
 ```
 
-## Serve the read-only page
+## Serve the interactive page
 
 `ready-room serve --project trailhead [--port N]` starts the local roadmap page for an initialized project.
 The server binds to `127.0.0.1` and chooses an available port when `--port` is omitted.
 It prints a one-time URL with a random per-start credential and holds a project lock until stopped with Ctrl-C.
-The command reads the saved snapshot and local state without contacting GitHub.
+The command reads the saved snapshot and local state without contacting GitHub until the operator confirms a page decision.
 An explicit `POST /api/refresh` runs a fresh snapshot and is limited to one request every 60 seconds.
 The command does not accept `--json` and stays in the foreground until stopped.
 It exits successfully after Ctrl-C and nonzero if it cannot load the project or bind its local port.
+The operator can browse the Map, Queue, and Proposed views, comment on an anchored detail, reply to conversations, close conversations, and acknowledge additions.
+The page shows message delivery as Sent, Seen, Answered, or Not delivered with the reason and a Send again action when notification delivery fails.
+Proposal decisions first request a preview with plain-language GitHub changes.
+Only Confirm sends the confirmed decision request to GitHub, while Cancel sends no confirmation.
+Set `readOnly: true` in the project config to disable GitHub decision controls; their title gives the server's explanation.
+The maintainer receives page comments through the configured `maintainer.notify` command and reviews or answers them with `ready-room inbox` and `ready-room reply`.
+The orchestrator continues to inspect and register work with the documented GitHub contract and commands.
+See [page actions](page-actions.md) for HTTP routes, request bodies, response shapes, and server guards.
 
 Example human output:
 

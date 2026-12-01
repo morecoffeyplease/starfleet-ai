@@ -16,11 +16,16 @@
         <span id="snapshot-time" class="snapshot-time"></span>
         <span class="space"></span>
         <div class="mode-switch" role="group" aria-label="Page mode">
-          <button class="mode-button active" type="button">Browse</button>
-          <button class="mode-button" type="button" disabled title="Available in a later version">Comment on anything</button>
+          <button id="browse-mode" class="mode-button active" type="button" aria-pressed="true">Browse</button>
+          <button id="comment-mode" class="mode-button" type="button" aria-pressed="false">Comment on anything</button>
         </div>
-        <span id="conversation-count" class="conversation-count">Conversations · 0 open</span>
+        <button id="conversation-count" class="conversation-count" type="button" aria-expanded="false" aria-controls="conversations-panel">Conversations · 0 open</button>
       </header>
+      <section id="conversations-panel" class="conversations-panel" aria-label="Open conversations" hidden>
+        <h2>Open conversations</h2>
+        <div id="conversation-list"></div>
+        <button id="close-all-conversations" class="button" type="button">Close all conversations</button>
+      </section>
       <main class="wrap">
         <div id="load-error" class="load-error" role="alert" hidden></div>
         <section id="briefing" class="panel briefing">
@@ -112,6 +117,10 @@
           <aside class="panel drill-aside"><h2>Needs your attention</h2><div id="drill-attention"></div></aside>
         </section>
       </main>
+      <div id="comment-mode-bar" class="comment-mode-bar" hidden>
+        <span>Comment mode is on. Select any outlined roadmap detail to start a conversation.</span>
+        <button id="finish-comment-mode" class="button primary" type="button">Done</button>
+      </div>
     </div>
   </body>
 </html>

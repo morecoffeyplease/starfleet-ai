@@ -37,9 +37,36 @@ function check(condition, message) {
   console.log(`PASS ${message}`);
 }
 
+async function assertCommentComposer(page, target, label, expectedView) {
+  assert.equal(await target.count(), 1, `${label} test target is unique`);
+  await target.click();
+  const composer = page.getByRole("dialog", { name: "Start a conversation" });
+  await composer.waitFor({ state: "visible" });
+  assert.equal(await page.locator("#drill-view").isVisible(), false, `${label} does not open the drill-in`);
+  assert.equal(await page.locator(expectedView).isVisible(), true, `${label} leaves the current view selected`);
+  assert.equal(await page.locator("#conversations-panel").isVisible(), false, "the conversations panel does not cover the comment target");
+  await page.keyboard.press("Escape");
+  await composer.waitFor({ state: "detached" });
+  check(true, `${label} opens a composer without changing views`);
+}
+
 try {
   const stateDirectory = makeState("trailhead");
-  app = await startServer({ stateDirectory, port: 0 });
+  const commandCalls = [];
+  const confirmedDecisions = [];
+  app = await startServer({
+    stateDirectory,
+    projectName: "trailhead",
+    port: 0,
+    run: async (command, args, options) => {
+      commandCalls.push({ command, args, options });
+      if (args[0] === "api" && args[1]?.match(/\/issues\/(\d+)$/)) {
+        const number = Number(args[1].match(/\/issues\/(\d+)$/)[1]);
+        return { status: 0, stdout: JSON.stringify({ id: number + 10000, number }) };
+      }
+      return { status: 0, stdout: "{}" };
+    },
+  });
   browser = await chromium.launch({
     headless: true,
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined,
@@ -50,6 +77,12 @@ try {
   const requests = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("request", (request) => requests.push(request.url()));
+  page.on("request", (request) => {
+    if (request.url().endsWith("/api/decisions") && request.method() === "POST") {
+      try { confirmedDecisions.push(request.postDataJSON()); }
+      catch {}
+    }
+  });
   await page.goto(app.url);
   await page.locator('#app[data-ready="true"]').waitFor();
   assert.equal(await page.locator("#app").getAttribute("data-section-errors"), "0");
@@ -158,26 +191,165 @@ try {
   await page.locator('.tab[data-view="proposed"]').click();
   assert.equal(await page.locator("#proposed-items [data-proposed-item]").count(), 3);
   assert.equal(await page.locator("#parked-items .parked-row").count(), 2);
-  assert.equal(await page.locator('#proposed-view button[disabled][title="Available in a later version"]').count() > 0, true);
+  assert.equal(await page.locator('#proposed-view button[disabled][title="Available in a later version"]').count(), 0);
   assert.match(await page.locator('#proposed-items [data-proposed-item="4001"]').textContent(), /Added under Complete the trail \(#104\)/);
-  assert.match(await page.locator("#parked-items .parked-row").first().textContent(), /Comes back: Complete the trail \(#104\)/);
-  check(true, "Proposed lists three decisions and two parked items with milestone titles and disabled actions");
+  const returningParkedItem = page.locator("#parked-items .parked-row").filter({ hasText: "Comes back: Complete the trail (#104)" });
+  assert.equal(await returningParkedItem.count(), 1);
+  assert.match(await returningParkedItem.textContent(), /Comes back: Complete the trail \(#104\)/);
+  check(true, "Proposed lists three decisions and two parked items with milestone titles and working actions");
   const proposalControls = await page.locator("#proposed-items .proposal").evaluateAll((cards) => cards.every((card) => {
-    const disabledLabels = [...card.querySelectorAll("button[disabled]")].map((button) => button.textContent.trim());
-    return ["Approve", "Park until", "Not for this roadmap", "Reply"].every((label) => disabledLabels.includes(label)) && card.querySelector("textarea[disabled]");
+    const labels = [...card.querySelectorAll("button")].map((button) => button.textContent.trim());
+    return ["Approve", "Park until", "Not for this roadmap", "Reply"].every((label) => labels.includes(label)) && card.querySelector("textarea:not([disabled])");
   }));
   assert.equal(proposalControls, true);
-  check(true, "each proposal has three disabled decisions and a disabled reply box");
+  check(true, "each proposal has enabled decisions and a reply box");
   assert.match(await page.locator('#proposed-items [data-proposed-item="4001"]').textContent(), /Could we offer a printed route card for visitors\?/);
   check(true, "a proposal card shows its anchored conversation opening message");
 
   await page.locator('.tab[data-view="map"]').click();
-  await page.locator("#map-view .gate-card").first().click();
+  await page.locator('#map-view .gate-card[data-milestone="100"]').click();
   assert.equal(await page.locator("#drill-view").isVisible(), true);
   assert.equal(await page.locator("#drill-items .item-row").count() > 0, true);
   await page.locator("#back-to-map").click();
   assert.equal(await page.locator("#map-view").isVisible(), true);
   check(true, "milestone drill-in opens and returns to the map");
+
+  await page.locator("#comment-mode").click();
+  await page.locator("#conversation-count").filter({ hasText: "2 open" }).waitFor({ state: "visible" });
+  const milestoneCard = page.locator('#map-view .gate-card[data-milestone="100"]');
+  assert.equal(await milestoneCard.count(), 1);
+  const milestoneCardSize = await milestoneCard.evaluate((card) => ({ width: card.offsetWidth, height: card.offsetHeight }));
+  await milestoneCard.click({ position: { x: milestoneCardSize.width / 2, y: milestoneCardSize.height / 2 } });
+  const innerRowComposer = page.getByRole("dialog", { name: "Start a conversation" });
+  await innerRowComposer.waitFor({ state: "visible" });
+  assert.match(await innerRowComposer.locator(".popover-anchor-label").textContent(), /^About: Blocked by:/);
+  assert.equal(await page.locator("#drill-view").isVisible(), false);
+  await innerRowComposer.getByRole("button", { name: "Hide this panel" }).click();
+  await innerRowComposer.waitFor({ state: "detached" });
+  await page.locator("#conversation-count").filter({ hasText: "2 open" }).waitFor({ state: "visible" });
+
+  await milestoneCard.click({ position: { x: 40, y: 12 } });
+  const milestoneComposer = page.getByRole("dialog", { name: "Start a conversation" });
+  await milestoneComposer.waitFor({ state: "visible" });
+  assert.equal(await page.locator("#drill-view").isVisible(), false);
+  assert.equal(await page.locator("#map-view").isVisible(), true);
+  await milestoneComposer.locator("textarea").fill("Please explain the route milestone.");
+  await milestoneComposer.locator(".popover-actions button").click();
+  const milestoneConversation = page.getByRole("dialog", { name: "Prepare the trail" });
+  await milestoneConversation.waitFor({ state: "visible" });
+  await milestoneConversation.getByText("Please explain the route milestone.", { exact: true }).waitFor({ state: "visible" });
+  await page.locator("#conversation-count").filter({ hasText: "3 open" }).waitFor({ state: "visible" });
+  const gateCardBadgeCount = () => page.locator(".conversation-marker").evaluateAll((badges) => {
+    const target = document.querySelector('#map-view .gate-card[data-milestone="100"]');
+    return badges.filter((badge) => badge.anchorTarget === target).length;
+  });
+  assert.equal(await gateCardBadgeCount(), 1);
+  await milestoneConversation.locator("textarea").fill("Add a short progress note.");
+  await milestoneConversation.locator(".popover-actions button.primary").click();
+  const repliedMilestoneConversation = page.getByRole("dialog", { name: "Prepare the trail" });
+  await repliedMilestoneConversation.getByText("Add a short progress note.", { exact: true }).waitFor({ state: "visible" });
+  await page.locator("#conversation-count").filter({ hasText: "3 open" }).waitFor({ state: "visible" });
+  assert.equal(await gateCardBadgeCount(), 1);
+  await repliedMilestoneConversation.getByRole("button", { name: "Close conversation", exact: true }).click();
+  await page.locator("#conversation-count").filter({ hasText: "2 open" }).waitFor({ state: "visible" });
+  check(true, "comment mode starts a milestone conversation, shows its badge, accepts a reply, and closes the thread");
+
+  await page.locator('.tab[data-view="queue"]').click();
+  await assertCommentComposer(page, page.locator('#queue-progress .queue-row[data-item="1002"] > td:first-child .pill'), "a Queue row", "#queue-view");
+
+  await page.locator('.tab[data-view="map"]').click();
+  await assertCommentComposer(page, page.locator('#watch-list > .watch-card[data-anchor*="2003"] h3'), "a watch-list card", "#map-view");
+  await assertCommentComposer(page, page.locator('#lane-list > .lane-row[data-anchor*="1002"] .lane-name'), "a lane row", "#map-view");
+
+  const answerInDiscord = page.locator('#attention-cards a.discord-link[href*="333333333333333333"]');
+  assert.equal(await answerInDiscord.count(), 1);
+  const pageUrlBeforeDiscordClick = page.url();
+  const requestsBeforeDiscordClick = requests.length;
+  await answerInDiscord.evaluate((link) => {
+    link.addEventListener("click", (event) => {
+      event.preventDefault();
+      link.dataset.testNavigationPrevented = "true";
+    }, { once: true });
+  });
+  await answerInDiscord.click();
+  assert.equal(await answerInDiscord.getAttribute("data-test-navigation-prevented"), "true");
+  assert.equal(page.url(), pageUrlBeforeDiscordClick);
+  assert.equal(await page.locator(".action-popover").count(), 0);
+  assert.deepEqual(requests.slice(requestsBeforeDiscordClick).filter((url) => new URL(url).origin !== app.origin), []);
+  assert.equal(await page.locator("#map-view").isVisible(), true);
+  check(true, "Answer in Discord remains a working link, navigates nowhere in the test, and opens no composer");
+
+  await page.locator('.tab[data-view="map"]').click();
+  await page.locator("#browse-mode").click();
+  await page.locator('#map-view .gate-card[data-milestone="100"]').click();
+  assert.equal(await page.locator("#drill-view").isVisible(), true);
+  assert.equal(await page.locator(".action-popover").count(), 0);
+  await page.locator("#back-to-map").click();
+  const trialWindowAsk = page.locator('#attention-cards .attention-card[data-anchor*="1002"]');
+  assert.equal(await trialWindowAsk.count(), 1);
+  await trialWindowAsk.getByRole("button", { name: "Ask about this" }).click();
+  const askComposer = page.getByRole("dialog", { name: "Start a conversation" });
+  await askComposer.waitFor({ state: "visible" });
+  await askComposer.locator("textarea").fill("Could you clarify the trial window?");
+  await askComposer.locator(".popover-actions button").click();
+  const askConversation = page.getByRole("dialog", { name: "Choose a trial window" });
+  await askConversation.waitFor({ state: "visible" });
+  await askConversation.getByText("Could you clarify the trial window?", { exact: true }).waitFor({ state: "visible" });
+  await page.locator("#conversation-count").filter({ hasText: "3 open" }).waitFor({ state: "visible" });
+  await askConversation.getByRole("button", { name: "Close conversation" }).click();
+  check(true, "Ask about this starts a conversation outside comment mode while ordinary browsing does not");
+
+  const blockerCard = page.locator("#attention-cards .attention-card").filter({ hasText: "Blocker fix" });
+  assert.equal(await blockerCard.count(), 1);
+  await blockerCard.getByRole("button", { name: "Acknowledge" }).click();
+  await blockerCard.waitFor({ state: "detached" });
+  const newCard = page.locator("#attention-cards .attention-card").filter({ hasText: "new items need a look" });
+  assert.equal(await newCard.count(), 1);
+  await newCard.getByRole("button", { name: "Acknowledge all" }).click();
+  assert.equal(await page.locator("#attention-cards .kind-chip.new").count(), 0);
+  check(true, "the operator can acknowledge one blocker fix and all remaining new items");
+
+  await page.locator('.tab[data-view="proposed"]').click();
+  const proposal = page.locator('#proposed-items [data-proposed-item="4001"]');
+  assert.equal(await proposal.count(), 1);
+  await proposal.getByRole("button", { name: "Not for this roadmap" }).click();
+  await proposal.getByText("This will change on GitHub:").waitFor({ state: "visible" });
+  assert.equal(commandCalls.length, 0);
+  await proposal.getByRole("button", { name: "Cancel" }).click();
+  assert.equal(confirmedDecisions.filter((request) => request.confirm === true).length, 0);
+  await proposal.getByRole("button", { name: "Not for this roadmap" }).click();
+  const confirmedResponse = page.waitForResponse((response) => response.url().endsWith("/api/decisions") && response.request().method() === "POST" && response.request().postDataJSON()?.confirm === true);
+  await proposal.getByRole("button", { name: "Confirm" }).click();
+  await confirmedResponse;
+  assert.equal(confirmedDecisions.filter((request) => request.confirm === true).length, 1);
+  assert.equal(commandCalls.length > 0, true);
+  check(true, "a decision shows a GitHub preview, Cancel sends no confirmation, and Confirm sends one confirmed request");
+
+  await page.locator('.tab[data-view="map"]').click();
+  await page.locator("#comment-mode").click();
+  const staleMilestoneCard = page.locator('#map-view .gate-card[data-milestone="101"]');
+  assert.equal(await staleMilestoneCard.count(), 1);
+  await staleMilestoneCard.click();
+  const staleText = "Please keep this draft after a stale revision.";
+  await page.locator(".action-popover textarea").fill(staleText);
+  const threadsFile = path.join(stateDirectory, "threads.json");
+  const threadsStore = JSON.parse(fs.readFileSync(threadsFile, "utf8"));
+  threadsStore.revision += 1;
+  fs.writeFileSync(threadsFile, JSON.stringify(threadsStore, null, 2) + "\n");
+  await page.locator(".action-popover .popover-actions button").click();
+  await page.locator(".action-popover .action-error").filter({ hasText: "Your message was not sent yet" }).waitFor({ state: "visible" });
+  assert.equal(await page.locator(".action-popover textarea").inputValue(), staleText);
+  await page.keyboard.press("Escape");
+  await fs.promises.writeFile(path.join(stateDirectory, "config.json"), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(stateDirectory, "config.json"), "utf8")), readOnly: true }, null, 2) + "\n");
+  await page.reload();
+  await page.locator('#app[data-ready="true"]').waitFor();
+  await page.locator('.tab[data-view="proposed"]').click();
+  const readOnlyButton = page.locator('#proposed-items [data-proposed-item="4001"] button').filter({ hasText: "Approve" });
+  assert.equal(await readOnlyButton.count(), 1);
+  assert.equal(await readOnlyButton.isVisible(), true);
+  assert.equal(await readOnlyButton.isDisabled(), true);
+  assert.equal(await readOnlyButton.getAttribute("title"), "This Ready Room project is read-only; GitHub writes are disabled.");
+  check(true, "stale revisions keep the typed message and read-only projects disable decisions with the server message");
 
   const documentWidth = await page.evaluate(() => document.documentElement.scrollWidth);
   assert.equal(documentWidth > 1440, false);
@@ -202,12 +374,13 @@ try {
   assert.deepEqual(printRequests.filter((route) => route === "/api/state" || route === "/api/events"), []);
   const printMapFits = await printPage.evaluate(() => {
     const map = document.querySelector("#map-canvas").getBoundingClientRect();
-    const content = document.querySelector(".wrap").getBoundingClientRect();
-    return map.width <= content.width + 1;
+    const target = Number(document.querySelector("#map-canvas").dataset.printTargetWidth);
+    return Math.abs(map.width - target) / target <= 0.02;
   });
   assert.equal(printMapFits, true);
+  assert.equal(await printPage.locator('#proposed-items [data-proposed-item="4002"] .proposal-body').count(), 0);
   assert.deepEqual(printErrors, []);
-  check(true, "print mode draws inline without API requests, shows all views, fits the map, and sets the export title");
+  check(true, "print mode draws inline without API requests, fills the printable map width, omits an empty proposal body, and sets the export title");
   await printPage.close();
 
   await page.close();
@@ -233,6 +406,7 @@ try {
   assert.equal(realErrors.length, 0);
   assert.equal(await realPage.locator(".gate-card").count(), realSnapshot.milestones.filter((milestone) => milestone.kind === "gate").length);
   assert.equal(await realPage.locator(".milestone-bar").count(), realSnapshot.milestones.filter((milestone) => milestone.kind !== "gate").length);
+  await realPage.locator('.tab[data-view="queue"]').click();
   for (const [selector, expected] of [
     ["#queue-todo", realSnapshot.queue.todo.map((item) => item.number)],
     ["#queue-progress", realSnapshot.queue.inProgress],
@@ -269,6 +443,8 @@ try {
   await nullPage.locator('#app[data-ready="true"]').waitFor();
   assert.equal(await nullPage.locator("#app").getAttribute("data-section-errors"), "0");
   assert.deepEqual(nullErrors, []);
+  await nullPage.locator('.tab[data-view="queue"]').click();
+  await nullPage.locator("#strategy").waitFor({ state: "visible" });
   assert.match(await nullPage.locator("#strategy").textContent(), /No prioritization strategy has been set\./);
   check(true, "null idle lane items and a null strategy render with no section errors");
   await nullPage.close();

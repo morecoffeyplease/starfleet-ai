@@ -375,7 +375,7 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
       return 0;
     }
     if (command === "serve") {
-      await serveCommand(flags, (config, directory) => freshSnapshot({ directory }, config));
+      await serveCommand(flags, (config, directory) => freshSnapshot({ directory }, config), ghRun);
       return 0;
     }
     if (command === "pdf") {

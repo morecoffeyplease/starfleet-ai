@@ -23,6 +23,8 @@ No CMUX registration, session enrollment, or shared worker applies to this local
 ## Operator
 
 Own the prioritization strategy wording and approve changes to it.
+Use the local roadmap page to comment on anchored details, reply to conversations, acknowledge additions, and decide what happens to proposals.
+Review the page's GitHub change preview and select Confirm before an approval, park, decline, bring-back, drop, or defer action is sent.
 The strategy lives in local state, outside Git, and has an ordered goal list and a Direction paragraph.
 Read the current prioritization strategy and its local path with:
 
@@ -105,6 +107,7 @@ An error reading GitHub exits nonzero and names the failed query when applicable
 Before registering work, read the [GitHub contract](docs/contract.md) and use its labels, issue hierarchy, entry syntax, and pull request attribution.
 Use GitHub as the source of work and use Ready Room to inspect the derived view.
 Run `ready-room check --project trailhead` after a roadmap change and report gap codes without copying private issue text into a handoff.
+The page does not grant an agent authority to make roadmap decisions; continue to register work through the documented contract and commands.
 
 ## Read-only diagnostics
 
@@ -154,7 +157,7 @@ Use `ready-room baseline MILESTONE --project trailhead --dry-run` to preview a m
 The `add`, `split`, `propose`, and `baseline` commands write to GitHub only when `--dry-run` is omitted and the project config does not set `readOnly` to true.
 The orchestrator registers work with `add` and `split`, while the maintainer uses `propose` and `baseline`.
 
-## Read-only roadmap page
+## Interactive roadmap page
 
 Start the page for an initialized project with `ready-room serve --project trailhead`.
 Pass `--port N` to choose a local port, or omit it to let the system select an available port.
@@ -163,7 +166,18 @@ Keep that URL local because it contains the random credential for the running se
 The server reads the saved snapshot and local state files, and it stops when you press Ctrl-C.
 The page shows the briefing and attention items above the Map, Queue, and Proposed views.
 Select a milestone on the Map to see its charter and item details.
-Controls that change roadmap data are disabled in this version.
+Choose Comment on anything to hover-highlight and comment on milestones, Queue rows, drill-in items and entries, blocker or next-step lines, lanes, watch cards, briefing sections, and proposals.
+Open the message-count badge on an anchored element to read or reply to its thread, or choose Conversations in the header to open or close threads.
+Ask about this starts a conversation from an attention card while Browse mode is active.
+The maintainer reviews operator messages with `ready-room inbox --project trailhead` and replies with `ready-room reply THREAD -`.
+The page reports operator message delivery as Sent, Seen, Answered, or Not delivered with its reason, and the operator can send an undelivered notification again.
+Use Acknowledge on a blocker-fix card or entry, and Acknowledge all on the new-items card, to clear new markers.
+Proposal actions ask the server to prepare a plain list of GitHub changes.
+Only Confirm submits the confirmed action, and Cancel does not send it.
+Approve asks for a milestone when the proposal has none, while Park until offers a milestone or the next planning.
+The read-only setting disables GitHub decision controls and shows the server's explanation as their title.
+After page decisions change GitHub, the server refreshes the saved snapshot when a refresh command is configured.
+The operator makes roadmap decisions, the maintainer receives comments through the inbox, and the orchestrator continues to register work through the documented GitHub contract and commands.
 Use `ready-room snapshot --project trailhead` to refresh the saved snapshot before starting the page.
 A `print=1` page load draws the briefing, Map, Queue, and Proposed views synchronously from the authenticated state.
 

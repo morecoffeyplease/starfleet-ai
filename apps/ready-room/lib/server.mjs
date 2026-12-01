@@ -4,9 +4,12 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { saveSnapshot } from "./store.mjs";
+import { getUnacknowledgedAdditions } from "./acks.mjs";
+import { handlePageAction } from "./page-actions.mjs";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../web");
 const mime = { ".css": "text/css; charset=utf-8", ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8" };
+const MAX_ACTION_BODY_BYTES = 64 * 1024;
 const stateFiles = {
   briefing: ["briefing.json", { progress: "", focus: "", scope: "", updatedAt: null }],
   notes: ["notes.json", {}],
@@ -49,6 +52,7 @@ export function assembleState(stateDirectory) {
   for (const [key, [file, fallback]] of Object.entries(stateFiles)) {
     state[key] = readJson(path.join(stateDirectory, file), fallback);
   }
+  state.unacknowledged = getUnacknowledgedAdditions(stateDirectory, snapshot);
   return state;
 }
 
@@ -57,16 +61,30 @@ function authorized(headers, credential) {
   return (headers.cookie || "").split(";").some((part) => part.trim() === `readyroom=${credential}`);
 }
 
-export function createRouteHandler({ stateDirectory, credential = crypto.randomBytes(32).toString("base64url"), refreshSnapshot, now = Date.now }) {
+function isJsonContentType(value) {
+  return typeof value === "string" && /^application\/json(?:\s*;|\s*$)/i.test(value.trim());
+}
+
+function requestBytes(body) {
+  if (body === undefined) return 0;
+  try { return Buffer.byteLength(JSON.stringify(body)); }
+  catch { return MAX_ACTION_BODY_BYTES + 1; }
+}
+
+export function createRouteHandler({ stateDirectory, credential = crypto.randomBytes(32).toString("base64url"), refreshSnapshot, run = async () => { throw new Error("No command runner is configured."); }, projectName, now = Date.now }) {
   let lastRefreshAt = null;
   const subscribers = new Set();
+  let ownOrigin = "http://127.0.0.1";
 
   function announce(snapshot) {
     const payload = JSON.stringify({ takenAt: snapshot.takenAt || null });
-    for (const send of subscribers) send(`event: state\ndata: ${payload}\n\n`);
+    for (const send of subscribers) {
+      try { send(`event: state\ndata: ${payload}\n\n`); }
+      catch { subscribers.delete(send); }
+    }
   }
 
-  async function dispatch({ method = "GET", url = "/", headers = {} }) {
+  async function dispatch({ method = "GET", url = "/", headers = {}, body, bodyBytes, parseError }) {
     const requestUrl = new URL(url, "http://127.0.0.1");
     const route = requestUrl.pathname;
     const authenticated = authorized(headers, credential);
@@ -84,6 +102,47 @@ export function createRouteHandler({ stateDirectory, credential = crypto.randomB
       };
     }
     if (!authenticated) return json({ error: "Open the Ready Room URL printed by the serve command." }, 401);
+
+    if (method === "POST" && route.startsWith("/api/") && route !== "/api/refresh") {
+      if (headers.origin !== undefined && headers.origin !== ownOrigin)
+        return json({ error: "This request came from another website." }, 403);
+      if (!isJsonContentType(headers["content-type"]))
+        return json({ error: "Page actions require Content-Type application/json." }, 415);
+      const size = Number.isInteger(bodyBytes) ? bodyBytes : requestBytes(body);
+      if (size > MAX_ACTION_BODY_BYTES)
+        return json({ error: "Page action bodies must be 64 KB or smaller." }, 413);
+      if (parseError) return json({ error: "Page action body must be valid JSON." }, 400);
+      try {
+        const current = assembleState(stateDirectory);
+        const result = await handlePageAction({ method, route, body }, {
+          stateDirectory,
+          projectName: projectName || current.config?.name || current.snapshot.project,
+          config: current.config,
+          snapshot: current.snapshot,
+          run,
+          now: () => new Date(now()),
+        });
+        const isPreview = route === "/api/decisions" && body?.confirm !== true;
+        const changed = !isPreview && (result.status < 300 || (result.status >= 500 && result.body?.done?.length > 0));
+        let refreshed = false;
+        if (route === "/api/decisions" && body?.confirm === true && result.body?.done?.length && typeof refreshSnapshot === "function") {
+          try {
+            const snapshot = await refreshSnapshot();
+            if (!snapshot || !Array.isArray(snapshot.milestones) || !Array.isArray(snapshot.items))
+              throw new Error("Refresh did not return a valid roadmap snapshot.");
+            saveSnapshot(stateDirectory, snapshot);
+            announce(snapshot);
+            refreshed = true;
+          } catch (error) {
+            result.body.refreshError = `GitHub changed, but the roadmap could not be refreshed: ${error.message}`;
+          }
+        }
+        if (changed && !refreshed) announce(current.snapshot);
+        return json(result.body, result.status);
+      } catch (error) {
+        return json({ error: error.message || "Page action failed." }, error.status || 500);
+      }
+    }
 
     if (method === "GET" && route === "/") {
       return {
@@ -141,23 +200,81 @@ export function createRouteHandler({ stateDirectory, credential = crypto.randomB
     return () => subscribers.delete(send);
   }
 
-  return { dispatch, subscribe, credential };
+  return {
+    dispatch,
+    subscribe,
+    credential,
+    authorized: (headers) => authorized(headers, credential),
+    setOrigin: (value) => { ownOrigin = value; },
+  };
 }
 
-export async function startServer({ stateDirectory, port = 0, credential, refreshSnapshot }) {
-  const routes = createRouteHandler({ stateDirectory, credential, refreshSnapshot });
+async function readJsonBody(req) {
+  const declared = Number(req.headers["content-length"]);
+  if (Number.isFinite(declared) && declared > MAX_ACTION_BODY_BYTES) {
+    req.resume();
+    throw Object.assign(new Error("Page action bodies must be 64 KB or smaller."), { status: 413 });
+  }
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of req) {
+    bytes += chunk.length;
+    if (bytes > MAX_ACTION_BODY_BYTES) {
+      req.resume();
+      throw Object.assign(new Error("Page action bodies must be 64 KB or smaller."), { status: 413 });
+    }
+    chunks.push(chunk);
+  }
+  if (!bytes) return { body: undefined, bodyBytes: 0 };
+  try {
+    return { body: JSON.parse(Buffer.concat(chunks).toString("utf8")), bodyBytes: bytes };
+  } catch {
+    return { body: undefined, bodyBytes: bytes, parseError: true };
+  }
+}
+
+export async function startServer({ stateDirectory, port = 0, credential, refreshSnapshot, run, projectName }) {
+  const routes = createRouteHandler({ stateDirectory, credential, refreshSnapshot, run, projectName });
   let origin;
   const server = http.createServer(async (req, res) => {
     try {
-      if (req.method !== "GET" && req.method !== "HEAD") req.resume();
       const host = req.headers.host;
       if (origin && host !== new URL(origin).host) {
+        req.resume();
         res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
         return res.end(JSON.stringify({ error: "Invalid host." }));
       }
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Referrer-Policy", "no-referrer");
-      const result = await routes.dispatch({ method: req.method, url: req.url, headers: req.headers });
+      let parsed = {};
+      const route = new URL(req.url, "http://127.0.0.1").pathname;
+      if (req.method === "POST" && route.startsWith("/api/") && route !== "/api/refresh") {
+        if (!routes.authorized(req.headers)) {
+          req.resume();
+          const denied = json({ error: "Open the Ready Room URL printed by the serve command." }, 401);
+          res.writeHead(denied.status, denied.headers);
+          return res.end(denied.body);
+        }
+        if (req.headers.origin !== undefined && req.headers.origin !== origin) {
+          req.resume();
+          const denied = json({ error: "This request came from another website." }, 403);
+          res.writeHead(denied.status, denied.headers);
+          return res.end(denied.body);
+        }
+        if (!isJsonContentType(req.headers["content-type"])) {
+          req.resume();
+          const denied = json({ error: "Page actions require Content-Type application/json." }, 415);
+          res.writeHead(denied.status, denied.headers);
+          return res.end(denied.body);
+        }
+        try { parsed = await readJsonBody(req); }
+        catch (error) {
+          const denied = json({ error: error.message }, error.status || 400);
+          res.writeHead(denied.status, denied.headers);
+          return res.end(denied.body);
+        }
+      } else if (req.method !== "GET" && req.method !== "HEAD") req.resume();
+      const result = await routes.dispatch({ method: req.method, url: req.url, headers: req.headers, ...parsed });
       res.writeHead(result.status, result.headers);
       if (result.eventStream) {
         res.write(": connected\n\n");
@@ -180,6 +297,7 @@ export async function startServer({ stateDirectory, port = 0, credential, refres
     server.listen(port, "127.0.0.1", resolve);
   });
   origin = `http://127.0.0.1:${server.address().port}`;
+  routes.setOrigin(origin);
   return {
     server,
     routes,

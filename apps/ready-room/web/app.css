@@ -136,6 +136,41 @@ h1, h2, h3, h4, p { margin: 0; }
 .badge.new { background: var(--new-bg); color: var(--new); }
 .badge.growth { background: var(--gray-bg); color: var(--muted); }
 .conversation-badge { border: 1px solid var(--accent); border-radius: 99px; padding: 0 7px; color: var(--accent); font-size: 10px; font-weight: 700; }
+.conversation-count { border: 0; border-radius: 6px; background: transparent; padding: 5px 8px; cursor: pointer; }
+.conversation-count:hover, .conversation-count:focus-visible { background: var(--tint); color: var(--accent); }
+.conversations-panel { position: fixed; z-index: 20; top: 58px; right: 18px; width: min(440px, calc(100vw - 24px)); max-height: min(70vh, 520px); overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); padding: 14px; box-shadow: 0 12px 32px rgba(32,43,56,.2); }
+.conversations-panel h2 { margin-bottom: 8px; font-size: 15px; }
+.conversation-menu-row { display: grid; gap: 4px; border-top: 1px solid var(--line); padding: 8px 0; font-size: 12px; }
+.conversation-menu-row .text-button { justify-self: start; }
+.conversations-panel > .action-error { display: block; }
+.comment-highlight { outline: 2px solid var(--accent) !important; outline-offset: 2px; cursor: crosshair !important; }
+.comment-mode [data-anchor]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.conversation-marker { position: fixed; z-index: 19; min-width: 22px; height: 22px; border: 1px solid var(--accent); border-radius: 99px; background: var(--paper); padding: 0 6px; color: var(--accent); font-size: 10px; font-weight: 800; line-height: 18px; box-shadow: 0 2px 6px rgba(32,43,56,.22); }
+.conversation-marker.answered { background: var(--accent); color: #fff; }
+.comment-mode-bar { position: fixed; z-index: 18; right: 16px; bottom: 14px; left: 16px; display: flex; align-items: center; justify-content: space-between; gap: 16px; border: 1px solid var(--accent); border-radius: 9px; background: var(--ink); padding: 10px 14px; color: #fff; box-shadow: 0 6px 18px rgba(32,43,56,.2); }
+.action-popover { position: fixed; z-index: 30; max-height: min(75vh, 560px); overflow: auto; border: 1px solid var(--accent); border-radius: 9px; background: var(--paper); padding: 14px; box-shadow: 0 12px 34px rgba(32,43,56,.24); }
+.action-popover-heading { padding-right: 52px; font-size: 14px; font-weight: 800; }
+.popover-close { position: absolute; top: 9px; right: 9px; border: 0; background: transparent; padding: 3px 6px; color: var(--muted); font-size: 11px; }
+.popover-anchor-label { margin-top: 5px; color: var(--muted); font-size: 11px; }
+.popover-text { min-height: 74px; margin-top: 9px; background: #fff; }
+.popover-actions, .preview-actions { display: flex; justify-content: flex-end; gap: 7px; margin-top: 9px; }
+.popover-messages { max-height: 280px; overflow: auto; margin-top: 6px; }
+.message-delivery { margin-top: 3px; color: var(--muted); font-size: 10px; }
+.text-button { border: 0; background: none; padding: 0; color: var(--accent); font-size: 11px; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
+.action-error { display: block; color: var(--error); font-size: 11px; line-height: 1.35; }
+.action-popover .action-error { margin-top: 6px; }
+.decision-control { display: flex; flex-direction: column; gap: 7px; border-radius: 8px; background: var(--bg); padding: 10px; font-size: 11px; }
+.decision-control .control-row { display: flex; min-width: 0; gap: 6px; }
+.decision-control select { min-width: 0; flex: 1; border: 1px solid var(--line); border-radius: 5px; background: #fff; padding: 4px; font-size: 11px; }
+.decision-preview, .decision-result { border: 1px solid var(--line); border-radius: 7px; background: #fff; padding: 9px; font-size: 11px; }
+.decision-preview ul, .decision-result ul { margin: 5px 0 0; padding-left: 18px; }
+.decision-preview li, .decision-result li { margin-top: 2px; overflow-wrap: anywhere; }
+.decision-result b { display: block; margin-top: 5px; }
+.decision-result b:first-child { margin-top: 0; }
+.defer-reason { min-width: 110px; max-width: 180px; border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; font-size: 11px; }
+.proposal-thread { min-width: 0; }
+.empty-proposal-body { border-top: 0; padding-top: 0; }
+.entry-row[data-anchor], .detail-row[data-anchor], .map-label-row[data-anchor], .queue-row[data-anchor], .item-row[data-anchor], .watch-card[data-anchor], .lane-row[data-anchor] { transition: outline-color .12s ease; }
 .milestone-bar { display: flex; flex-direction: column; gap: 5px; cursor: pointer; border-left: 5px solid #3b4a8f; background: #f7f8fc; }
 .milestone-bar.stretch { border-style: dashed; background: #faf9f5; }
 .milestone-bar:hover { border-color: var(--accent); }
@@ -252,10 +287,19 @@ html.print-mode .mode-switch,
 html.print-mode .tabs,
 html.print-mode #collapse-briefing,
 html.print-mode #conversation-count,
+html.print-mode .conversations-panel,
+html.print-mode .comment-mode-bar,
+html.print-mode .conversation-marker,
+html.print-mode .action-popover,
 html.print-mode .button:disabled,
+html.print-mode .attention-card button,
+html.print-mode .proposal-thread button,
+html.print-mode .parked-actions,
+html.print-mode .defer-reason,
 html.print-mode select:disabled,
 html.print-mode textarea,
 html.print-mode .disabled-control,
+html.print-mode .decision-control,
 html.print-mode .entry-actions,
 html.print-mode .crumb { display: none !important; }
 html.print-mode .wrap { max-width: none; padding: 16px 0 24px; }
@@ -267,6 +311,7 @@ html.print-mode .view-title { display: none; }
 html.print-mode .map-scroll { height: auto; overflow: visible; }
 html.print-mode .table-scroll { overflow: visible; }
 html.print-mode .queue-table { min-width: 0; }
+html.print-mode .empty-proposal-body { display: none !important; }
 
 @page { size: A4 landscape; margin: 10mm; }
 
@@ -274,7 +319,10 @@ html.print-mode .queue-table { min-width: 0; }
   html, body { width: 100%; min-width: 0; margin: 0; background: #fff; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   .top { position: static; min-height: 0; padding: 0 0 8px; }
   .mode-switch, .tabs, #collapse-briefing, #conversation-count,
-  button:disabled, select:disabled, textarea, .reply, .disabled-control, .entry-actions, .crumb { display: none !important; }
+  .conversations-panel, .comment-mode-bar, .conversation-marker, .action-popover,
+  button:disabled, .attention-card button, .proposal-thread button, .parked-actions, .defer-reason,
+  select:disabled, textarea, .reply, .disabled-control, .decision-control, .entry-actions, .crumb { display: none !important; }
+  .empty-proposal-body { display: none !important; }
   html.print-mode .wrap { width: 100%; max-width: none; margin: 0; padding: 0; }
   .panel { border-radius: 0; box-shadow: none; }
   #briefing, #map-view, #queue-view, #proposed-view { display: block !important; break-inside: auto; page-break-inside: auto; }

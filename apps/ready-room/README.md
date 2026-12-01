@@ -1,14 +1,15 @@
 # Ready Room
 
-Ready Room reads a GitHub roadmap and saves a local snapshot for the command line and a later roadmap page.
+Ready Room reads a GitHub roadmap and saves a local snapshot for the command line and interactive roadmap page.
 Its snapshot keeps a maintainer-owned Queue order and prioritization strategy beside the GitHub facts.
-Reader and check commands do not write to GitHub, while `add`, `split`, `propose`, and `baseline` are explicit GitHub write commands.
+Reader and check commands do not write to GitHub, while `add`, `split`, `propose`, `baseline`, and confirmed page decisions are explicit GitHub write actions.
 
 ## Roles
 
-Operators own the prioritization strategy and approve changes to it.
-Maintainers refresh the snapshot, review changes and watch signals, keep notes, and prepare briefings.
-Orchestrators register work through the GitHub conventions and inspect the resulting contract.
+Operators own the prioritization strategy, browse the roadmap, discuss anchored details, acknowledge additions, and decide what happens to proposals.
+They review the GitHub change preview and select Confirm before any page decision writes to GitHub.
+Maintainers refresh the snapshot, review changes and watch signals, keep notes, prepare briefings, and answer operator conversations through the inbox and reply commands.
+Orchestrators register approved work through the GitHub conventions and inspect the resulting contract.
 
 ## Requirements and installation
 
@@ -42,7 +43,7 @@ The prioritization strategy and Queue order are local state and are never copied
 ## Read and check a roadmap
 
 Create a local project configuration with `ready-room init --project trailhead --repo example-org/trailhead`.
-Review `config.json` and add the project's lane, review, notification, and time-zone settings.
+Review `config.json` and add the project's lane, review, notification, and optional time-zone settings.
 Run `ready-room doctor --project trailhead` to inspect local setup without changing it.
 Run `ready-room snapshot --project trailhead` to read GitHub and save the current snapshot.
 Run `ready-room check --project trailhead` to perform a fresh read and report contract gaps without saving state.
@@ -109,23 +110,35 @@ Pass `--dry-run` to print planned calls without sending them.
 The `propose` command returns an opening message for its caller to store and does not create a conversation.
 Set the optional config field `"readOnly": true` to refuse GitHub write commands.
 Omitting `readOnly` keeps the default writable behavior.
-
-## Read-only page
+## Interactive roadmap page
 
 Run `ready-room serve --project trailhead` to start the page for an initialized project.
 The command prints a one-time local URL with a random credential, and the server stops when you press Ctrl-C.
 The server reads the saved snapshot and local state until you request an explicit refresh.
 It reads briefing, notes, queue, acknowledgement, and conversation files using their stored shapes, with empty defaults when they are absent.
-The page shows the briefing, attention items, watch list, lanes, milestone map, queue, proposed items, and parked items.
+The page shows the briefing, attention items, watch list, lanes, milestone map, Queue, proposed items, and parked items.
 Select a milestone card to see its charter, items, progress, blockers, and next steps.
-Actions that would change roadmap data are disabled and explain that they are available in a later version.
-The Answer in Discord link remains enabled and opens the ask URL.
+Choose Comment on anything to start a conversation on a milestone, Queue row, drill-in item or entry, blocker or next step, lane, watch item, briefing section, or proposal.
+Open a conversation badge to read and reply, or use the header's Conversations list to open or close conversations.
+Operator messages show Sent, Seen, Answered, or Not delivered with its reason, and an undelivered notification can be sent again.
+The Ask about this button works outside comment mode on an attention card.
+Use Acknowledge on a blocker fix or entry, or Acknowledge all on the new-items card, to clear its new marker.
+Approve, Park until, Not for this roadmap, Bring back now, Drop it, and Defer show a plain GitHub change preview first.
+Only Confirm sends the confirmed decision request to GitHub, and read-only projects disable those decision controls with an explanation.
+The server checks the local credential, JSON request type, 64 KB body limit, and request origin before handling page actions.
 Run `npm run verify:browser` when Playwright and its browser are installed to check the page in a browser.
-A `print=1` page load inlines the authenticated state and draws the briefing, Map, Queue, and Proposed views for printing.
+A `print=1` page load inlines authenticated state and draws the briefing, Map, Queue, and Proposed views for printing.
+
+The operator uses page comments and decisions to give direction.
+The maintainer reviews inbox messages, marks them seen by reading the inbox, replies with `ready-room reply THREAD -`, and refreshes the saved roadmap after changes.
+The orchestrator continues to use the GitHub contract and command line to register work; the page does not grant an agent authority to make roadmap decisions.
+
+See the [page actions reference](docs/page-actions.md) for routes, request and response shapes, and GitHub write behavior.
 
 ## PDF export
 
 Run `ready-room pdf --project trailhead` to export the saved briefing, Map, Queue, and Proposed views to one PDF.
 The command uses the saved snapshot and local state without contacting GitHub or refreshing the roadmap.
 The browser waits for the print page to finish drawing and the command checks the PDF title before keeping the export.
+The Map expands to the printable content width, proposals without an opening message omit an empty body, and the default file name uses the configured time zone or local time when none is set.
 The PDF contains private roadmap information and should be handled accordingly.

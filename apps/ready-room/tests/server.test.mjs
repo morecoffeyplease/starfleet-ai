@@ -153,6 +153,69 @@ test("print response inlines escaped authenticated state and normal response sta
   for (const escaped of ["\\u003c", "\\u003e", "\\u0026", "\\u2028", "\\u2029"])
     assert.equal(block[1].includes(escaped), true, `${escaped} should be escaped in the JSON script block`);
   const inlined = JSON.parse(block[1]);
-  assert.deepEqual(Object.keys(inlined).sort(), ["acks", "briefing", "config", "notes", "queue", "snapshot", "threads"]);
+  assert.deepEqual(Object.keys(inlined).sort(), ["acks", "briefing", "config", "notes", "queue", "snapshot", "threads", "unacknowledged"]);
+  assert.deepEqual(Object.keys(inlined.unacknowledged).sort(), ["blockerFix", "other"]);
   assert.equal(inlined.snapshot.items[0].title, title);
+});
+
+test("page action requests enforce credential, JSON type, size, and origin before handling", async (t) => {
+  const routes = createRouteHandler({ stateDirectory: stateDirectory(t), credential: "action-key" });
+  const url = "/api/acks";
+  const body = { id: "item:1001" };
+  const denied = await routes.dispatch({ method: "POST", url, body, headers: { "content-type": "application/json" } });
+  assert.equal(denied.status, 401);
+
+  const credential = { authorization: "Bearer action-key", "content-type": "application/json" };
+  const wrongType = await routes.dispatch({ method: "POST", url, body, headers: { ...credential, "content-type": "text/plain" } });
+  assert.equal(wrongType.status, 415);
+  const tooLarge = await routes.dispatch({ method: "POST", url, body, bodyBytes: 64 * 1024 + 1, headers: credential });
+  assert.equal(tooLarge.status, 413);
+  const wrongOrigin = await routes.dispatch({ method: "POST", url, body, headers: { ...credential, origin: "https://example.invalid" } });
+  assert.equal(wrongOrigin.status, 403);
+  const allowedOrigin = await routes.dispatch({ method: "POST", url, body, headers: { ...credential, origin: "http://127.0.0.1" } });
+  assert.equal(allowedOrigin.status, 200);
+});
+
+test("page actions reach the handler, announce changes, and state includes revisions and additions", async (t) => {
+  const directory = stateDirectory(t);
+  const routes = createRouteHandler({ stateDirectory: directory, credential: "action-key" });
+  const events = [];
+  routes.subscribe((event) => events.push(event));
+  const headers = { authorization: "Bearer action-key", "content-type": "application/json" };
+  const action = await routes.dispatch({ method: "POST", url: "/api/acks", headers, body: { id: "item:1001" } });
+  assert.equal(action.status, 200);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, "acks.json"), "utf8")).acknowledged.includes("item:1001"), true);
+  assert.equal(events.length, 1);
+  assert.match(events[0], /event: state/);
+
+  const state = await routes.dispatch({ method: "GET", url: "/api/state", headers });
+  assert.equal(state.status, 200);
+  const value = JSON.parse(state.body);
+  assert.deepEqual(Object.keys(value.threads).sort(), ["revision", "threads"]);
+  assert.equal(Number.isInteger(value.threads.revision), true);
+  assert.deepEqual(Object.keys(value.unacknowledged).sort(), ["blockerFix", "other"]);
+  assert.equal(Array.isArray(value.unacknowledged.blockerFix), true);
+  assert.equal(Array.isArray(value.unacknowledged.other), true);
+});
+
+test("HTTP page actions enforce the body limit and content type before handler execution", async (t) => {
+  const directory = stateDirectory(t);
+  let app;
+  try {
+    app = await startServer({ stateDirectory: directory, credential: "action-key", port: 0 });
+  } catch (error) {
+    if (["EACCES", "EPERM", "EADDRNOTAVAIL"].includes(error.code)) {
+      t.skip(`Loopback socket binding is unavailable: ${error.code}`);
+      return;
+    }
+    throw error;
+  }
+  t.after(() => app?.close());
+  const headers = { authorization: "Bearer action-key" };
+  const wrongType = await fetch(`${app.origin}/api/acks`, { method: "POST", headers: { ...headers, "content-type": "text/plain" }, body: "{}" });
+  assert.equal(wrongType.status, 415);
+  const oversized = await fetch(`${app.origin}/api/acks`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ id: "x".repeat(70_000) }) });
+  assert.equal(oversized.status, 413);
+  const foreignOrigin = await fetch(`${app.origin}/api/acks`, { method: "POST", headers: { ...headers, "content-type": "application/json", origin: "https://example.invalid" }, body: JSON.stringify({ id: "item:1001" }) });
+  assert.equal(foreignOrigin.status, 403);
 });

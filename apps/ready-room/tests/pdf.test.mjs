@@ -114,6 +114,27 @@ test("PDF export passes the exact browser arguments in order", async (t) => {
   });
 });
 
+test("default PDF names use the configured time zone or local time when none is set", async (t) => {
+  const date = new Date("2026-12-01T19:20:00.000Z");
+  const configured = fixtureState(t);
+  const configuredFile = path.join(configured.project, "config.json");
+  const configuredConfig = JSON.parse(fs.readFileSync(configuredFile, "utf8"));
+  configuredConfig.timeZone = "America/Los_Angeles";
+  fs.writeFileSync(configuredFile, JSON.stringify(configuredConfig, null, 2) + "\n");
+  const zoned = await pdfCommand({ project: "trailhead", state: configured.state }, dependencies({ now: () => date }));
+  assert.match(zoned.path, /ready-room-trailhead-20261201-1120\.pdf$/);
+
+  const local = fixtureState(t);
+  const localFile = path.join(local.project, "config.json");
+  const localConfig = JSON.parse(fs.readFileSync(localFile, "utf8"));
+  delete localConfig.timeZone;
+  fs.writeFileSync(localFile, JSON.stringify(localConfig, null, 2) + "\n");
+  const pad = (value) => String(value).padStart(2, "0");
+  const localName = `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+  const localResult = await pdfCommand({ project: "trailhead", state: local.state }, dependencies({ now: () => date }));
+  assert.match(localResult.path, new RegExp(`ready-room-trailhead-${localName}\\.pdf$`));
+});
+
 test("PDF export accepts literal and UTF-16 hex titles and rejects wrong or missing titles", async (t) => {
   const { state } = fixtureState(t);
   const validTitles = ["/Title (Ready Room roadmap)", "/Title <FEFF0052006500610064007900200052006F006F006D00200072006F00610064006D00610070>"];

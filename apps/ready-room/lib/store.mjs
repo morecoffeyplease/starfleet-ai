@@ -72,7 +72,7 @@ export function readJson(file) {
 }
 
 export function validateConfig(config) {
-  const required = ["name", "repo", "defaultBranch", "integrationBranches", "reviewRule", "laneOrder", "lanes", "operator", "watch", "timeZone"];
+  const required = ["name", "repo", "defaultBranch", "integrationBranches", "reviewRule", "laneOrder", "lanes", "operator", "watch"];
   const missing = required.filter((key) => !Object.hasOwn(config || {}, key));
   if (missing.length) return { valid: false, message: `Missing configuration fields: ${missing.join(", ")}.` };
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(config.repo))
@@ -81,6 +81,8 @@ export function validateConfig(config) {
     return { valid: false, message: "Configuration fields have invalid types." };
   if (config.readOnly !== undefined && typeof config.readOnly !== "boolean")
     return { valid: false, message: "readOnly must be true or false when configured." };
+  if (config.timeZone !== undefined && config.timeZone !== null && (typeof config.timeZone !== "string" || !config.timeZone.trim()))
+    return { valid: false, message: "timeZone must be a non-empty time zone string when configured." };
   if (!config.lanes.source || !["none", "project_field"].includes(config.lanes.source))
     return { valid: false, message: "lanes.source must be none or project_field." };
   if (!config.reviewRule || !["comment_prefix", "github_review"].includes(config.reviewRule.type))

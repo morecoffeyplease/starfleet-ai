@@ -15,7 +15,15 @@ Print the installed guide with `ready-room guide --print`.
 Read the saved Trailhead roadmap with `ready-room show --project trailhead`, adding `queue`, `strategy`, `milestone N`, or `item N` when useful.
 Read conversations through `ready-room threads --project trailhead [--status STATE]`.
 Conversation and acknowledgement state is revision checked and stored outside Git repositories.
-Use `ready-room serve --project trailhead` for the read-only local page, and `ready-room pdf --project trailhead` for a landscape PDF of the saved briefing, Map, Queue, and Proposed views.
+Use `ready-room serve --project trailhead` for the local roadmap page, and `ready-room pdf --project trailhead` for a landscape PDF of the saved briefing, Map, Queue, and Proposed views.
+In Browse mode, use Ask about this on an attention card to start a conversation.
+Choose Comment on anything to comment on a milestone, Queue row, drill-in item or entry, blocker or next step, lane, watch item, briefing section, or proposal.
+Open a conversation badge to read its messages, reply, or close it, and use the header's Conversations list to open a thread on its item or close all open threads.
+Use Acknowledge on a blocker fix or entry, or Acknowledge all on the new-items card, to clear new markers.
+For Approve, Park until, Not for this roadmap, Bring back now, Drop it, or Defer, review the server's plain GitHub change preview.
+Only Confirm sends the confirmed decision request to GitHub, while Cancel sends no confirmed request.
+Choose a milestone when approving an item without one, and choose a milestone or the next planning when parking an item.
+When `readOnly` is true, decision controls are disabled and their title shows the server's explanation.
 
 ## Maintainer
 
@@ -32,6 +40,9 @@ Use `ready-room propose ISSUE --suggest MILESTONE --message TEXT` to label a can
 Use `ready-room baseline MILESTONE` to record the current milestone entry count.
 The inbox marks threads seen even when `--json` is used and leaves a thread sent if its newest message was not printed.
 Notification delivery requires a configured `maintainer.notify` command and is recorded on the thread when it fails or times out.
+Review new operator comments with the inbox command and reply with `ready-room reply THREAD -`.
+The page reports Sent, Seen, Answered, or Not delivered with the notification reason, and provides Send again for an undelivered notification without adding a duplicate message.
+The server refreshes the saved snapshot after confirmed GitHub changes when refresh is configured.
 
 ## Orchestrator
 
@@ -42,11 +53,12 @@ Use `ready-room split PARENT --into CHILD --entries N,N` to register a split and
 Pass `--dry-run` to inspect a GitHub call plan before a write.
 Use `ready-room show --project trailhead` and `ready-room check --project trailhead` to review the resulting roadmap.
 Report gap codes without copying private issue text into a handoff.
+Continue to register work with the documented GitHub contract and command line; the page does not grant an agent authority to decide roadmap proposals.
 
 
 ## Page and PDF
 
-Start the local page with `ready-room serve --project trailhead` and open its one-time local URL on the same computer.
+Start the interactive local page with `ready-room serve --project trailhead` and open its one-time local URL on the same computer.
 The page reads the saved snapshot and local briefing, notes, queue, acknowledgement, and conversation state.
 The `print=1` mode draws inlined state synchronously and shows the briefing, Map, Queue, and Proposed views for print.
 Export those views with `ready-room pdf --project trailhead`.
