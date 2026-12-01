@@ -28,6 +28,42 @@ function runCli(args, options = {}) {
   return spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", timeout: 30000, ...options });
 }
 
+function shellWords(value) {
+  return [...value.matchAll(/"([^\"]*)"|'([^']*)'|(\S+)/g)].map((match) => match[1] ?? match[2] ?? match[3]);
+}
+
+function normalizeDynamicDates(value) {
+  if (typeof value === "string") return value.replace(/on: \d{4}-\d{2}-\d{2}/g, "on: <date>");
+  if (Array.isArray(value)) return value.map(normalizeDynamicDates);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, normalizeDynamicDates(entry)]));
+  return value;
+}
+
+const EXAMPLE_THREAD_ID = "a".repeat(32);
+const EXAMPLE_MESSAGE_ID = "b".repeat(32);
+
+function seedConversation(directory, state = "sent") {
+  const project = path.join(directory, "trailhead");
+  fs.mkdirSync(project, { recursive: true });
+  fs.writeFileSync(path.join(project, "config.json"), JSON.stringify(configFixture(), null, 2) + "\n");
+  fs.writeFileSync(path.join(project, "threads.json"), JSON.stringify({
+    revision: 0,
+    threads: [{
+      id: EXAMPLE_THREAD_ID,
+      anchor: { kind: "blocker", issue: 18, entry: 2, label: "Map blocker" },
+      messages: [{
+        id: EXAMPLE_MESSAGE_ID,
+        author: "operator",
+        text: "Please explain the map blocker.",
+        createdAt: "2026-12-01T12:00:00.000Z",
+      }],
+      state,
+      createdAt: "2026-12-01T12:00:00.000Z",
+      updatedAt: "2026-12-01T12:00:00.000Z",
+    }],
+  }, null, 2) + "\n");
+}
+
 function fakeGhDirectory(directory) {
   fs.mkdirSync(directory, { recursive: true });
   const executable = path.join(directory, "gh");
@@ -87,16 +123,93 @@ test("every documented JSON example is produced by its command against the Trail
   t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
   const directory = path.join(temporary, "trailhead");
   fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, "config.json"), JSON.stringify(configFixture(), null, 2) + "\n");
   fs.writeFileSync(path.join(directory, "snapshot.json"), JSON.stringify(snapshotFixture(), null, 2) + "\n");
   const markdown = fs.readFileSync(path.join(TEST_ROOT, "docs/cli.md"), "utf8");
   const examples = [...markdown.matchAll(/<!-- example: (ready-room [^\n]+) -->\n```json\n([\s\S]*?)\n```/g)];
-  assert.equal(examples.length, 1, "Expected one fixture-backed --json example.");
+  assert.equal(examples.length, 8, "Expected the snapshot, conversation, and write command JSON examples.");
   for (const [, commandLine, expectedText] of examples) {
-    const args = commandLine.trim().split(/\s+/).slice(1);
-    const result = runCli([...args, "--state", temporary], { cwd: temporary, env: { ...process.env, READY_ROOM_HOME: temporary } });
+    const args = shellWords(commandLine.trim()).slice(1);
+    let input;
+    if (/\b(inbox|threads|reply)\b/.test(commandLine)) {
+      seedConversation(temporary, commandLine.includes("threads") ? "seen" : "sent");
+      if (commandLine.includes("reply")) input = "The map follows the marked river route.\n";
+    }
+    const result = runCli(args, {
+      cwd: temporary,
+      env: { ...process.env, READY_ROOM_HOME: temporary },
+      ...(input === undefined ? {} : { input }),
+    });
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), JSON.parse(expectedText));
+    assert.deepEqual(normalizeDynamicDates(JSON.parse(result.stdout)), normalizeDynamicDates(JSON.parse(expectedText)));
   }
+});
+
+test("threads uses --status for filtering while --state selects the state directory", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-thread-status-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  seedConversation(temporary, "sent");
+  const result = runCli(["threads", "--project", "trailhead", "--state", temporary, "--status", "sent", "--json"], { cwd: temporary });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).threads.length, 1);
+  assert.equal(JSON.parse(result.stdout).threads[0].state, "sent");
+});
+
+test("human item output strips terminal control characters while JSON preserves source text", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-terminal-output-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const directory = path.join(temporary, "trailhead");
+  fs.mkdirSync(directory, { recursive: true });
+  const snapshot = snapshotFixture();
+  snapshot.items[0].title = "Trailhead \u001b[31mroute\u001b[0m";
+  fs.writeFileSync(path.join(directory, "snapshot.json"), JSON.stringify(snapshot, null, 2) + "\n");
+  const human = runCli(["show", "--project", "trailhead", "item", String(snapshot.items[0].number), "--state", temporary]);
+  assert.equal(human.status, 0, human.stderr);
+  assert.equal(human.stdout.includes("\u001b"), false);
+  assert.match(human.stdout, /Trailhead \[31mroute\[0m/);
+  const json = runCli(["show", "--project", "trailhead", "item", String(snapshot.items[0].number), "--state", temporary, "--json"]);
+  assert.equal(json.status, 0, json.stderr);
+  assert.equal(JSON.parse(json.stdout).title, "Trailhead \u001b[31mroute\u001b[0m");
+});
+
+test("write commands dry-run from fixture state and enforce configured repository and readOnly guards", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-write-cli-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const directory = path.join(temporary, "trailhead");
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, "config.json"), JSON.stringify(configFixture(), null, 2) + "\n");
+  fs.writeFileSync(path.join(directory, "snapshot.json"), JSON.stringify(snapshotFixture(), null, 2) + "\n");
+  const env = { ...process.env, PATH: path.join(temporary, "empty-path") };
+  const dryRun = runCli(["propose", "998", "--suggest", "1", "--message", "Review Trailhead", "--project", "trailhead", "--dry-run", "--json", "--state", temporary], { cwd: temporary, env });
+  assert.equal(dryRun.status, 0, dryRun.stderr);
+  assert.equal(JSON.parse(dryRun.stdout).dryRun, true);
+  assert.equal(JSON.parse(dryRun.stdout).calls.length, 2);
+  assert.match(runCli(["add", "elsewhere/project#998", "--milestone", "1", "--scope", "fix", "--ref", "Ready Room", "--project", "trailhead", "--dry-run", "--state", temporary], { cwd: temporary, env }).stderr, /not the configured repository/);
+  assert.match(runCli(["add", "18", "--milestone", "1", "--scope", "fix", "--ref", "Ready Room", "--project", "trailhead", "--dry-run", "--state", temporary], { cwd: temporary, env }).stderr, /already approved under milestone #1/);
+  assert.match(runCli(["split", "18", "--into", "998", "--entries", "999", "--project", "trailhead", "--dry-run", "--state", temporary], { cwd: temporary, env }).stderr, /missing from parent #18: 999/);
+  const readonlyConfig = configFixture();
+  readonlyConfig.readOnly = true;
+  fs.writeFileSync(path.join(directory, "config.json"), JSON.stringify(readonlyConfig, null, 2) + "\n");
+  assert.match(runCli(["propose", "998", "--suggest", "1", "--message", "Review Trailhead", "--project", "trailhead", "--dry-run", "--state", temporary], { cwd: temporary, env }).stderr, /read-only/);
+});
+
+test("inbox JSON marks threads seen and reply reads its message from stdin", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-inbox-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  seedConversation(temporary);
+  const inboxResult = runCli(["inbox", "--project", "trailhead", "--json", "--state", temporary], { cwd: temporary });
+  assert.equal(inboxResult.status, 0, inboxResult.stderr);
+  assert.equal(JSON.parse(inboxResult.stdout).messages[0].text, "Please explain the map blocker.");
+  const project = path.join(temporary, "trailhead");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(project, "threads.json"), "utf8")).threads[0].state, "seen");
+  const replyResult = runCli(["reply", EXAMPLE_THREAD_ID, "-", "--json", "--state", temporary], {
+    cwd: temporary,
+    input: "The map follows the marked river route.\n",
+  });
+  assert.equal(replyResult.status, 0, replyResult.stderr);
+  assert.deepEqual(JSON.parse(replyResult.stdout), { threadId: EXAMPLE_THREAD_ID, state: "answered", revision: 2 });
+  const saved = JSON.parse(fs.readFileSync(path.join(project, "threads.json"), "utf8"));
+  assert.equal(saved.threads[0].messages.at(-1).text, "The map follows the marked river route.\n");
 });
 
 test("check prints the fixture gap codes, exits 3, and writes no state", (t) => {
@@ -364,4 +477,27 @@ test("doctor reports prioritization strategy and snapshot and briefing ages with
   assert.equal(typeof checks.get("snapshot").ageHours, "number");
   assert.equal(typeof checks.get("briefing").ageHours, "number");
   assert.deepEqual(treeSnapshot(temporary), before);
+});
+
+test("doctor and show strategy handle a snapshot with no prioritization strategy", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-no-strategy-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const state = path.join(temporary, "state");
+  const project = path.join(state, "trailhead");
+  fs.mkdirSync(project, { recursive: true });
+  fs.writeFileSync(path.join(project, "config.json"), JSON.stringify(configFixture(), null, 2) + "\n");
+  const snapshot = snapshotFixture();
+  snapshot.strategy = null;
+  fs.writeFileSync(path.join(project, "snapshot.json"), JSON.stringify(snapshot, null, 2) + "\n");
+  const doctor = runCli(["doctor", "--project", "trailhead", "--state", state, "--json"], {
+    cwd: temporary,
+    env: { ...process.env, PATH: path.join(temporary, "empty-path") },
+  });
+  assert.equal(doctor.status, 4);
+  const strategyCheck = JSON.parse(doctor.stdout).checks.find((check) => check.name === "prioritization_strategy");
+  assert.equal(strategyCheck.status, "unknown");
+  assert.match(strategyCheck.detail, /No prioritization strategy is present/);
+  const shown = runCli(["show", "--project", "trailhead", "strategy", "--state", state]);
+  assert.notEqual(shown.status, 0);
+  assert.match(shown.stderr, /no prioritization strategy/);
 });

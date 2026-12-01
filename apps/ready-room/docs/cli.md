@@ -24,11 +24,19 @@ Errors are written to standard error with a nonzero exit code.
 | `ready-room strategy show` | `--project NAME [--json]` | Reads the local prioritization strategy. |
 | `ready-room strategy path` | `--project NAME [--json]` | Prints the absolute local prioritization strategy path. |
 | `ready-room strategy set` | `--project NAME --file FILE --approved-by NAME [--json]` | Saves the approved prioritization strategy and keeps exactly one previous version. |
+| `ready-room inbox` | `--project NAME [--json]` | Prints sent operator messages and marks printed threads seen. |
+| `ready-room reply` | `THREAD - [--json]` | Adds a maintainer reply from standard input. |
+| `ready-room threads` | `--project NAME [--status STATE] [--json]` | Lists conversations, optionally filtered by status. |
+| `ready-room add` | `ISSUE --milestone N --scope fix\|investigate --ref TEXT [--parent N] [--dry-run] [--json]` | Registers approved work under a milestone or parent issue. |
+| `ready-room add` | `ISSUE --blocker-fix --blocks N [--dry-run] [--json]` | Registers a blocker-fix item under the item it blocks. |
+| `ready-room split` | `PARENT --into CHILD --entries N,N [--dry-run] [--json]` | Registers a split issue and prints the parent body edit. |
+| `ready-room propose` | `ISSUE --suggest MILESTONE [--message TEXT \| -] [--dry-run] [--json]` | Labels a candidate as proposed and returns an opening message for the caller to store. |
+| `ready-room baseline` | `MILESTONE [--dry-run] [--json]` | Writes a marker with the milestone's current derived entry total. |
 | `ready-room --help` | `--help` | Prints command usage. |
 
 `guide` does not accept `--json` because its output is Markdown.
 `doctor` exits `0` when its local checks are known, and `4` when a required diagnostic is unknown.
-`init`, `snapshot`, `show`, `note`, `briefing`, `queue`, `next`, and `strategy` exit `0` when successful.
+`init`, `snapshot`, `show`, `note`, `briefing`, `queue`, `next`, `strategy`, `inbox`, `reply`, `threads`, and successful write commands exit `0`.
 `check` exits `0` when no gaps exist and `3` when one or more gaps exist.
 Invalid arguments, invalid config, missing files, and read failures exit nonzero.
 
@@ -114,7 +122,7 @@ ready-room strategy set --project trailhead --file "$HOME/.config/ready-room/tra
 ## Snapshot fields
 
 The snapshot includes `version`, `takenAt`, `project`, `milestones`, `items`, `prs`, `asks`, `lanes`, `strategy`, `watch`, `queue`, `proposed`, `parked`, `changes`, and `gaps`.
-`strategy` contains `path`, `ranking`, `direction`, `updatedAt`, and `approvedBy`.
+`strategy` is `null` when no strategy file exists, and otherwise contains `path`, `ranking`, `direction`, `updatedAt`, and `approvedBy`.
 `watch` contains `stuck`, `bottleneck`, `quiet`, `idleLane`, and `offStrategy` lists.
 `queue.todo` contains records with `number`, `reason`, `proposed`, and `moved`.
 `queue.inProgress` and `queue.done` contain issue number lists.
@@ -128,8 +136,312 @@ State defaults to `$XDG_DATA_HOME/starfleet-ai/ready-room` or `~/.local/share/st
 State must remain outside a Git repository.
 `guide`, `doctor`, `check`, `show`, `briefing render`, and strategy reads do not create locks or state files.
 Snapshot, note, briefing set, Queue changes, and strategy set write local state atomically.
-No command in this slice writes to GitHub.
+The reader commands do not write to GitHub. The `add`, `split`, `propose`, and `baseline` commands are documented below.
 
 ## Checker gap codes
 
-The checker can report `PR_UNATTRIBUTED`, `ENTRY_UNNUMBERED`, `ENTRY_DUPLICATE_ID`, `MILESTONE_NO_KIND`, `MILESTONE_CHARTER_EMPTY`, `NO_MILESTONES`, `MILESTONE_NO_LANE`, `MILESTONE_NO_ITEMS`, `ITEM_UNCONFIRMED`, `ASK_NO_ISSUE`, `ROUND_COMMENT_MALFORMED`, `SPLIT_TOOK_NO_ENTRIES`, `DEPENDENCY_CYCLE`, `QUEUE_ORDER_STALE`, `STRATEGY_MISSING`, `STRATEGY_GOAL_UNRANKED`, `STRATEGY_GOAL_FINISHED`, and `STRATEGY_NAMES_CLOSED_MILESTONE`.
+The checker can report `PR_UNATTRIBUTED`, `PR_UNTRUSTED_AUTHOR`, `MARKER_UNTRUSTED_AUTHOR`, `ENTRY_UNNUMBERED`, `ENTRY_DUPLICATE_ID`, `MILESTONE_NO_KIND`, `MILESTONE_CHARTER_EMPTY`, `NO_MILESTONES`, `MILESTONE_NO_LANE`, `MILESTONE_NO_ITEMS`, `ITEM_UNCONFIRMED`, `ASK_NO_ISSUE`, `ROUND_COMMENT_MALFORMED`, `SPLIT_TOOK_NO_ENTRIES`, `DEPENDENCY_CYCLE`, `QUEUE_ORDER_STALE`, `STRATEGY_MISSING`, `STRATEGY_GOAL_UNRANKED`, `STRATEGY_GOAL_FINISHED`, and `STRATEGY_NAMES_CLOSED_MILESTONE`.
+`MARKER_UNTRUSTED_AUTHOR` means a Ready Room marker or fix-round comment was ignored because its author association was not trusted.
+`PR_UNTRUSTED_AUTHOR` means an open pull request by an author outside the trusted associations was not attributed.
+
+## Conversations
+
+### `ready-room inbox --project NAME [--json]`
+
+Prints operator messages on `sent` threads and marks seen only threads whose newest message was printed.
+It retries once if another conversation write changes the revision while inbox output is being prepared.
+Invalid project configuration, state errors, and write errors exit nonzero.
+Using `--json` still marks the matching threads seen.
+
+Human output:
+
+```text
+Ready Room inbox: 1 new message.
+[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa] Map blocker
+Please explain the map blocker.
+```
+
+The JSON output contains `project` and `messages`.
+Each message contains `threadId`, `anchorLabel`, `messageId`, and `text`.
+
+<!-- example: ready-room inbox --project trailhead --json -->
+```json
+{
+  "project": "Trailhead",
+  "messages": [
+    {
+      "threadId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "anchorLabel": "Map blocker",
+      "messageId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "text": "Please explain the map blocker."
+    }
+  ]
+}
+```
+
+### `ready-room reply THREAD - [--json]`
+
+Reads the maintainer's message verbatim from standard input and appends it to the matching thread.
+An open thread becomes `answered`.
+A closed thread cannot be answered until an operator reopens it.
+The command writes local conversation state and exits `0` when successful.
+Unknown threads, invalid messages, and state errors exit nonzero.
+
+Human output:
+
+```text
+Reply recorded on thread aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.
+```
+
+The JSON output contains `threadId`, `state`, and `revision`.
+
+<!-- example: ready-room reply aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa - --json -->
+```json
+{
+  "threadId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "state": "answered",
+  "revision": 1
+}
+```
+
+### `ready-room threads --project NAME [--status STATE] [--json]`
+
+Lists project conversations, optionally filtered by `--status` set to `sent`, `seen`, `answered`, or `closed`.
+The command reads local state and exits `0` when successful.
+Invalid project configuration, status values, and read errors exit nonzero.
+Pass `--state DIR` separately to select the local state root.
+
+Human output:
+
+```text
+Ready Room threads: 1 conversation.
+[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa] seen - Map blocker
+  operator: Please explain the map blocker.
+```
+
+The JSON output contains `project` and `threads`.
+Each thread contains `id`, `anchor`, `messages`, `state`, `createdAt`, and `updatedAt`, plus optional `delivery` and `deliveryReason`.
+Each anchor contains `kind`, `issue`, `entry`, and `label`.
+Each message contains `id`, `author`, `text`, and `createdAt`.
+
+<!-- example: ready-room threads --project trailhead --status seen --json -->
+```json
+{
+  "project": "Trailhead",
+  "threads": [
+    {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "anchor": {
+        "kind": "blocker",
+        "issue": 18,
+        "entry": 2,
+        "label": "Map blocker"
+      },
+      "messages": [
+        {
+          "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "author": "operator",
+          "text": "Please explain the map blocker.",
+          "createdAt": "2026-12-01T12:00:00.000Z"
+        }
+      ],
+      "state": "seen",
+      "createdAt": "2026-12-01T12:00:00.000Z",
+      "updatedAt": "2026-12-01T12:00:00.000Z"
+    }
+  ]
+}
+```
+
+
+## GitHub write commands
+
+The earlier state-and-safety paragraph describes the original reader commands, and this section documents the write commands added in slice 4a.
+The `add`, `split`, `propose`, and `baseline` commands write to the configured repository.
+Each accepts `--dry-run` to print its call list without sending calls to GitHub.
+Without `--dry-run`, each completed call is printed, and a failure reports completed and unrun calls.
+Pass `--json` to return one document with `dryRun`, `calls`, and any applicable `failed`, `remaining`, `markerComment`, `openingMessage`, or `bodyEdit` fields.
+In a real run, `calls` lists the calls that succeeded, while `failed` and `remaining` identify a partial result.
+The configured repository is the only accepted target for issue numbers, `OWNER/REPOSITORY#N` references, and GitHub issue URLs.
+Project config with `"readOnly": true` refuses every write command.
+
+| Command | Arguments | Effect |
+| --- | --- | --- |
+| `ready-room add` | `ISSUE --milestone N --scope fix\|investigate --ref TEXT [--parent N] [--dry-run] [--json]` | Approves work, attaches it under the selected issue, and writes an approval marker. |
+| `ready-room add` | `ISSUE --blocker-fix --blocks N [--dry-run] [--json]` | Adds the blocker-fix label and attaches the issue under the item it blocks. |
+| `ready-room split` | `PARENT --into CHILD --entries N,N [--dry-run] [--json]` | Attaches the child, labels it approved, writes a split marker, and prints the body edit for the parent. |
+| `ready-room propose` | `ISSUE --suggest MILESTONE [--message TEXT \| -] [--dry-run] [--json]` | Labels an issue proposed and returns the opening message for its caller to store. |
+| `ready-room baseline` | `MILESTONE [--dry-run] [--json]` | Writes a marker with the current derived entry total and date. |
+
+Write commands exit `0` when all calls succeed and nonzero when validation or a GitHub call fails.
+The `--dry-run` JSON object contains the planned call descriptions in order, with a database-id reference for a sub-issue attachment that needs the child's numeric GitHub ID.
+
+An add preview looks like this in human output:
+
+```text
+Dry run: no GitHub writes made.
+POST /repos/example-org/trailhead/labels
+{
+  "name": "ready-room:approved",
+  "color": "ededed"
+}
+```
+
+The proposed-item preview is produced by the write command against the Trailhead project config:
+
+<!-- example: ready-room propose 997 --suggest 1 --message "Review this Trailhead item." --project trailhead --dry-run --json -->
+```json
+{
+  "dryRun": true,
+  "calls": [
+    {
+      "method": "POST",
+      "path": "/repos/example-org/trailhead/labels",
+      "body": {
+        "name": "ready-room:proposed",
+        "color": "ededed"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/repos/example-org/trailhead/issues/997/labels",
+      "body": {
+        "labels": [
+          "ready-room:proposed"
+        ]
+      }
+    }
+  ],
+  "openingMessage": "Review this Trailhead item."
+}
+```
+
+The approved-item preview uses the saved Trailhead snapshot for its entry and duplicate-approval guards:
+
+<!-- example: ready-room add 999 --milestone 1 --scope fix --ref "Roadmap intake" --project trailhead --dry-run --json -->
+```json
+{
+  "dryRun": true,
+  "calls": [
+    {
+      "method": "POST",
+      "path": "/repos/example-org/trailhead/labels",
+      "body": {
+        "name": "ready-room:approved",
+        "color": "ededed"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/repos/example-org/trailhead/issues/999/labels",
+      "body": {
+        "labels": [
+          "ready-room:approved"
+        ]
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/repos/example-org/trailhead/issues/999/labels/ready-room%3Aproposed"
+    },
+    {
+      "method": "GET",
+      "path": "/repos/example-org/trailhead/issues/999"
+    },
+    {
+      "method": "POST",
+      "path": "/repos/example-org/trailhead/issues/1/sub_issues",
+      "body": {
+        "sub_issue_id": {
+          "issueNumber": 999
+        },
+        "replace_parent": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/repos/example-org/trailhead/issues/999/comments",
+      "body": {
+        "body": "ready-room: approved\nby: Roadmap operator\non: 2026-12-01\nscope: fix\nref: Roadmap intake"
+      }
+    }
+  ],
+  "markerComment": "ready-room: approved\nby: Roadmap operator\non: 2026-12-01\nscope: fix\nref: Roadmap intake"
+}
+```
+
+The split preview includes the parent body lines for the caller to strike:
+
+<!-- example: ready-room split 18 --into 998 --entries 13,14 --project trailhead --dry-run --json -->
+```json
+{
+  "dryRun": true,
+  "calls": [
+    {
+      "method": "POST",
+      "path": "/repos/example-org/trailhead/labels",
+      "body": {
+        "name": "ready-room:approved",
+        "color": "ededed"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/repos/example-org/trailhead/issues/998"
+    },
+    {
+      "method": "POST",
+      "path": "/repos/example-org/trailhead/issues/18/sub_issues",
+      "body": {
+        "sub_issue_id": {
+          "issueNumber": 998
+        },
+        "replace_parent": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/repos/example-org/trailhead/issues/998/labels",
+      "body": {
+        "labels": [
+          "ready-room:approved"
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/repos/example-org/trailhead/issues/998/comments",
+      "body": {
+        "body": "ready-room: split from #18, entries 13, 14"
+      }
+    }
+  ],
+  "markerComment": "ready-room: split from #18, entries 13, 14",
+  "bodyEdit": {
+    "parent": 18,
+    "lines": [
+      "- [ ] 13. ~~Land the queued route update~~",
+      "- [ ] 14. ~~Publish the route preview~~"
+    ]
+  }
+}
+```
+
+The baseline preview uses the saved Trailhead milestone total:
+
+<!-- example: ready-room baseline 1 --project trailhead --dry-run --json -->
+```json
+{
+  "dryRun": true,
+  "calls": [
+    {
+      "method": "POST",
+      "path": "/repos/example-org/trailhead/issues/1/comments",
+      "body": {
+        "body": "ready-room: baseline 16 entries on 2026-12-01"
+      }
+    }
+  ],
+  "markerComment": "ready-room: baseline 16 entries on 2026-12-01"
+}
+```

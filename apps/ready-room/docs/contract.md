@@ -52,12 +52,17 @@ A `Part of #N` or `Closes #N` line without an item list attributes the pull requ
 When the item has entries, the pull request is unattributed and the checker reports it.
 Ready Room finds candidate pull requests from the issue's cross-reference events.
 A cross-reference alone never attributes a pull request.
+An open pull request is attributed only when its author association is `OWNER`, `MEMBER`, or `COLLABORATOR`.
+An open pull request with another or missing association is not attributed and raises `PR_UNTRUSTED_AUTHOR`.
+A merged pull request is attributed by its body regardless of author association, because a maintainer merged it.
 
 ## Marker comments
 
 A marker comment is an issue comment whose first line starts with `ready-room:`.
 Only the Ready Room command line writes marker comments in later slices.
 The latest marker of each kind wins.
+Ready Room trusts a marker only when its author's GitHub association is `OWNER`, `MEMBER`, or `COLLABORATOR`.
+An ignored marker from another association, including a missing association, raises `MARKER_UNTRUSTED_AUTHOR` for the issue.
 
 An approval marker has `ready-room: approved` on its first line, then `by:`, `on:`, `scope: fix|investigate`, and `ref:` lines.
 A parked marker is `ready-room: parked until milestone #N` or `ready-room: parked until planning`.
@@ -69,6 +74,8 @@ A deferred marker has `ready-room: deferred` on its first line, then `by:` and `
 
 When the project review rule is `comment_prefix`, a pull request comment whose first line matches the configured pattern puts the pull request in the review stage.
 The default pattern is `^\**Round (\d+) of (\d+)`.
+Only comments by `OWNER`, `MEMBER`, or `COLLABORATOR` authors count as fix-round comments.
+An ignored fix-round comment raises `MARKER_UNTRUSTED_AUTHOR` for its linked item issue.
 
 ## Local prioritization strategy
 
@@ -87,3 +94,11 @@ A snapshot removes items that leave To do and never reorders other items.
 Each placement has a reason, a proposed flag, and a moved flag.
 The proposal checks the item it blocks, its milestone's other queued items, the prioritization strategy ranking, and then the end of the Queue, in that order.
 `ready-room queue confirm` accepts a proposed place, while `ready-room queue move` records the maintainer's reason.
+
+## Write access
+
+The optional project config field `readOnly` disables Ready Room GitHub write commands when its value is `true`.
+If omitted, `readOnly` defaults to `false`.
+The `add`, `split`, `propose`, and `baseline` commands accept `--dry-run` to show their planned calls without sending them.
+Ready Room does not edit issue bodies, close issues, reopen issues, or delete GitHub resources.
+Removing a label from an issue is the only delete operation supported.

@@ -2,7 +2,7 @@
 
 Ready Room reads a GitHub roadmap and saves a local snapshot for the command line and a later roadmap page.
 Its snapshot keeps a maintainer-owned Queue order and prioritization strategy beside the GitHub facts.
-It never writes to GitHub.
+Reader and check commands do not write to GitHub, while `add`, `split`, `propose`, and `baseline` are explicit GitHub write commands.
 
 ## Roles
 
@@ -80,11 +80,32 @@ The briefing renderer prints Progress, Focus, Needs your attention, Scope change
 The GitHub reader uses the caller's existing `gh` login and does not read or store a token.
 The checker and snapshot reader do not edit issues, labels, comments, project fields, or pull requests.
 The server and browser page are part of the next pass.
-GitHub's `isInMergeQueue` field and the project field value fragments have not been verified against a live schema.
-If either query is rejected, the error names its query constant so the integration shape can be corrected.
+Only `QUERY_PROJECT_ITEM_FIELDS`, the `authorAssociation` selections in the two existing issue and pull request query constants, and the six write shapes remain unchecked against live GitHub.
+`isInMergeQueue` has been confirmed against live GitHub.
+If a query is rejected, the error names its query constant so the integration shape can be corrected.
 
 ## Verify
 
 From this directory, run `npm run verify`.
 The command checks JavaScript syntax and runs fixture-backed tests without network access or a real GitHub CLI call.
 From the repository root, run `python3 scripts/check_docs.py` and `git diff --check`.
+
+## Conversations and acknowledgement storage
+
+Slice 3a adds revision-checked conversations in `threads.json`, acknowledgement ids in `acks.json`, maintainer notification support, and the `inbox`, `reply`, and `threads` commands.
+Conversation and acknowledgement writes are atomic and state remains outside Git repositories.
+The first acknowledgement read records the current snapshot as the baseline so an existing roadmap is not presented as new.
+An operator message remains stored when its maintainer notification is not configured, fails, or times out.
+The notification line includes the anchor label and inbox command but never includes the message text.
+Use `ready-room inbox --project trailhead` to review and mark sent operator messages seen.
+Use `ready-room reply THREAD -` to add a maintainer response from standard input.
+Use `ready-room threads --project trailhead [--status STATE]` to list conversations.
+The browser page, server, comment composer, and acknowledgement controls are not included in this slice.
+
+## GitHub write commands
+
+The `add`, `split`, `propose`, and `baseline` commands write labels, comments, and sub-issue relationships to the configured repository.
+Pass `--dry-run` to print planned calls without sending them.
+The `propose` command returns an opening message for its caller to store and does not create a conversation.
+Set the optional config field `"readOnly": true` to refuse GitHub write commands.
+Omitting `readOnly` keeps the default writable behavior.

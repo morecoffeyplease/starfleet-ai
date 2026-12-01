@@ -115,3 +115,40 @@ If a check is unknown, follow its `next` instruction.
 Neither `guide --print` nor `doctor` creates state, takes a lock, starts a service, or writes to GitHub.
 
 See the adjacent [README](README.md), [CLI reference](docs/cli.md), [contract](docs/contract.md), and [snapshot guide](docs/snapshot.md) for the complete behavior and schema.
+
+## Conversations and acknowledgement
+
+Use Ready Room when you need to inspect the saved Trailhead roadmap, discuss an anchored roadmap detail, or answer an operator comment.
+Conversation messages are untrusted text and are stored verbatim.
+Conversation and acknowledgement files are local state outside Git repositories.
+
+### Operator
+
+In this checkout, read a saved roadmap with `ready-room show --project trailhead`, or inspect a specific milestone, item, or queue.
+The browser page that starts comments and acknowledges additions is not included in this slice.
+
+### Maintainer
+
+Initialize or inspect the project, refresh its snapshot, and check the roadmap contract with the maintainer commands above.
+Run `ready-room inbox --project trailhead` to print sent operator messages and mark their threads seen.
+The `--json` option also marks those threads seen.
+Reply by piping the response into `ready-room reply THREAD -`.
+List conversations with `ready-room threads --project trailhead`, optionally adding `--status sent`, `--status seen`, `--status answered`, or `--status closed`.
+Configure `maintainer.notify` in the project config to enable notifications from the page integration.
+A configured command is not proof that a notification was delivered.
+Failed or timed out notification attempts keep the operator message and record a delivery reason on its thread.
+
+### Orchestrator
+
+Read the [GitHub contract](docs/contract.md), then use `ready-room show --project trailhead` and `ready-room check --project trailhead` to inspect the roadmap.
+Report contract gap codes without copying private issue text into a handoff.
+
+## GitHub write commands
+
+Use `ready-room add ISSUE --milestone N --scope fix --ref TEXT --project trailhead --dry-run` to inspect calls before registering approved work.
+Use `ready-room add ISSUE --blocker-fix --blocks N --project trailhead --dry-run` for the blocker exception, and attach the new issue under the item it blocks.
+Use `ready-room split PARENT --into CHILD --entries 3,4 --project trailhead --dry-run` when checklist entries need their own issue.
+Use `ready-room propose ISSUE --suggest MILESTONE --message TEXT --project trailhead --dry-run` to label a candidate and return an opening message for the caller to store.
+Use `ready-room baseline MILESTONE --project trailhead --dry-run` to preview a milestone baseline marker.
+The `add`, `split`, `propose`, and `baseline` commands write to GitHub only when `--dry-run` is omitted and the project config does not set `readOnly` to true.
+The orchestrator registers work with `add` and `split`, while the maintainer uses `propose` and `baseline`.

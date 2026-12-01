@@ -116,6 +116,16 @@ test("4.6 watch list: five signals, queue attempts, transitive bottleneck, quiet
   assert.equal(snapshot.watch.idleLane[0].name, "Quiet lane");
 });
 
+test("watch signals do not treat an unassigned goal lane as a worker lane", () => {
+  const raw = rawFixture();
+  delete raw.lanesByIssue[40];
+  addItem(raw, 50, 8);
+  const snapshot = deriveProject(raw, configFixture(), { strategy: strategy() });
+  assert.equal(snapshot.items.find((item) => item.number === 50).assigned, false);
+  assert.equal(snapshot.items.find((item) => item.number === 50).lane, "Stretch");
+  assert.equal(snapshot.watch.idleLane.some((row) => row.name === "Stretch"), false);
+});
+
 test("4.7 queue: new to-do item gets a stored placement proposal", () => {
   const snapshot = deriveProject(rawFixture(), configFixture());
   assert.deepEqual(snapshot.queue, {
@@ -193,7 +203,63 @@ test("NO_MILESTONES reports an empty roadmap", () => {
 });
 
 test("STRATEGY_MISSING reports an absent prioritization strategy", () => {
-  assert(deriveProject(rawFixture(), configFixture()).gaps.some((gap) => gap.code === "STRATEGY_MISSING"));
+  const snapshot = deriveProject(rawFixture(), configFixture());
+  assert.equal(snapshot.strategy, null);
+  assert(snapshot.gaps.some((gap) => gap.code === "STRATEGY_MISSING"));
+});
+
+test("untrusted approval markers leave items unconfirmed and raise a marker author gap", () => {
+  const raw = rawFixture();
+  addItem(raw, 50, 1, { labels: [] });
+  raw.issues.find((issue) => issue.number === 50).comments = [{
+    body: "ready-room: approved\nscope: fix",
+    createdAt: "2026-12-01T21:00:00.000Z",
+  }];
+  const snapshot = deriveProject(raw, configFixture(), { strategy: strategy() });
+  assert.equal(snapshot.items.find((item) => item.number === 50).approval, "unconfirmed");
+  assert(snapshot.gaps.some((gap) => gap.code === "MARKER_UNTRUSTED_AUTHOR" && gap.ref === "issue #50"));
+});
+
+test("untrusted open pull requests are not attributed to entries", () => {
+  const raw = rawFixture();
+  addItem(raw, 50, 1, { body: "- [ ] 1. Review the route sample", crossReferences: [150] });
+  raw.pullRequests.push({
+    number: 150, title: "Review the route sample", url: "https://github.com/example-org/trailhead/pull/150",
+    state: "OPEN", authorAssociation: "NONE", isDraft: true, isInMergeQueue: false,
+    baseRefName: "main", mergedAt: null, updatedAt: "2026-12-01T21:00:00.000Z",
+    body: "Part of #50: items 1", reviews: { totalCount: 0 }, comments: [], timelineItems: [],
+    reviewRequests: { totalCount: 0, nodes: [] },
+  });
+  const snapshot = deriveProject(raw, configFixture(), { strategy: strategy() });
+  assert.deepEqual(snapshot.items.find((item) => item.number === 50).entries[0].prs, []);
+  assert(snapshot.gaps.some((gap) => gap.code === "PR_UNTRUSTED_AUTHOR" && gap.ref === "PR #150"));
+});
+
+test("untrusted merged pull requests remain attributed because a maintainer merged them", () => {
+  const raw = rawFixture();
+  addItem(raw, 50, 1, { body: "- [ ] 1. Review the route sample", crossReferences: [151] });
+  raw.pullRequests.push({
+    number: 151, title: "Review the route sample", url: "https://github.com/example-org/trailhead/pull/151",
+    state: "MERGED", authorAssociation: "NONE", isDraft: false, isInMergeQueue: false,
+    baseRefName: "main", mergedAt: "2026-12-01T21:00:00.000Z", updatedAt: "2026-12-01T21:00:00.000Z",
+    body: "Part of #50: items 1", reviews: { totalCount: 0 }, comments: [], timelineItems: [],
+    reviewRequests: { totalCount: 0, nodes: [] },
+  });
+  const snapshot = deriveProject(raw, configFixture(), { strategy: strategy() });
+  assert.deepEqual(snapshot.items.find((item) => item.number === 50).entries[0].prs, [151]);
+  assert.equal(snapshot.items.find((item) => item.number === 50).entries[0].stage, "on_main");
+  assert.equal(snapshot.gaps.some((gap) => gap.code === "PR_UNTRUSTED_AUTHOR" && gap.ref === "PR #151"), false);
+});
+
+test("untrusted fix-round comments do not move a pull request into review", () => {
+  const pr = {
+    number: 150, state: "OPEN", isDraft: true, baseRefName: "main", mergedAt: null,
+    body: "Part of #50: items 1", referencedIssueNumbers: [50],
+    comments: [{ authorAssociation: "NONE", body: "Round 2 of 3" }],
+  };
+  const gaps = [];
+  assert.equal(pullRequestStage(pr, configFixture(), gaps).stage, "building");
+  assert(gaps.some((gap) => gap.code === "MARKER_UNTRUSTED_AUTHOR" && gap.ref === "issue #50"));
 });
 
 test("STRATEGY_GOAL_UNRANKED reports an open lane missing from the ranking", () => {
@@ -239,7 +305,7 @@ test("offStrategy appears only when higher-priority ready work exceeds strategyS
     raw.lanesByIssue[49] = "Core";
     raw.pullRequests.push({
       number: 149, title: "Build the core sample", url: "https://github.com/example-org/trailhead/pull/149",
-      state: "OPEN", isDraft: true, isInMergeQueue: false, baseRefName: "main", mergedAt: null,
+      state: "OPEN", authorAssociation: "MEMBER", isDraft: true, isInMergeQueue: false, baseRefName: "main", mergedAt: null,
       updatedAt: "2026-12-01T21:00:00.000Z", body: "Part of #49: items 1", reviews: { totalCount: 0 }, comments: [], timelineItems: [],
       reviewRequests: { totalCount: 0, nodes: [] },
     });

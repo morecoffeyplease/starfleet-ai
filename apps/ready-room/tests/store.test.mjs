@@ -9,6 +9,9 @@ import { atomicWrite, outsideGit, projectHome, saveSnapshot, starterConfig, vali
 test("project config validation and state helpers use portable project names", () => {
   const config = starterConfig("Trailhead", "example-org/trailhead");
   assert.equal(validateConfig(config).valid, true);
+  assert.equal(config.readOnly, false);
+  assert.equal(validateConfig({ ...config, readOnly: true }).valid, true);
+  assert.equal(validateConfig({ ...config, readOnly: "true" }).valid, false);
   assert.equal(projectHome("/tmp/ready-room", "Trailhead"), "/tmp/ready-room/trailhead");
   assert.throws(() => projectHome("/tmp/ready-room", "../trailhead"), /Project name/);
   assert.equal(validateConfig({}).valid, false);

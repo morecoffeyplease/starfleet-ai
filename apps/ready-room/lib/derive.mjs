@@ -5,9 +5,18 @@ const COUNT_TEMPLATE = () => Object.fromEntries(STAGES.map((stage) => [stage, 0]
 const labelSet = (issue) => new Set((issue.labels || []).map((label) => typeof label === "string" ? label : label.name));
 const labelsFor = (issue) => labelSet(issue);
 const issueRef = (number) => `#${number}`;
+const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+
+function trustedAuthor(association) {
+  return TRUSTED_ASSOCIATIONS.has(String(association || "").toUpperCase());
+}
 
 function addGap(gaps, code, ref, message) {
   gaps.push({ code, ref, message });
+}
+
+function addGapOnce(gaps, code, ref, message) {
+  if (!gaps.some((gap) => gap.code === code && gap.ref === ref)) addGap(gaps, code, ref, message);
 }
 
 function section(body, title) {
@@ -50,11 +59,15 @@ function parseEntries(issue, gaps) {
   return parsed;
 }
 
-function latestMarkers(issue) {
+function latestMarkers(issue, gaps = []) {
   const found = {};
   for (const comment of [...(issue.comments || [])].sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))) {
     const line = String(comment.body || "").split(/\r?\n/, 1)[0].trim();
     if (!line.startsWith("ready-room:")) continue;
+    if (!trustedAuthor(comment.authorAssociation)) {
+      addGapOnce(gaps, "MARKER_UNTRUSTED_AUTHOR", `issue #${issue.number}`, "A Ready Room marker was ignored because its author association is not trusted.");
+      continue;
+    }
     if (line.startsWith("ready-room: approved")) found.approval = comment.body;
     else if (line.startsWith("ready-room: parked")) found.parked = line;
     else if (line.startsWith("ready-room: baseline")) found.baseline = line;
@@ -71,7 +84,7 @@ function markerScope(body) {
   return null;
 }
 
-function approval(issue) {
+function approval(issue, gaps) {
   const labels = labelsFor(issue);
   if (labels.has("ready-room:approved")) return "approved";
   if (labels.has("ready-room:investigate-only")) return "investigate_only";
@@ -79,7 +92,7 @@ function approval(issue) {
   if (labels.has("ready-room:proposed")) return "proposed";
   if (labels.has("ready-room:parked")) return "parked";
   if (labels.has("ready-room:declined")) return "declined";
-  return markerScope(latestMarkers(issue).approval) || "unconfirmed";
+  return markerScope(latestMarkers(issue, gaps).approval) || "unconfirmed";
 }
 
 function glob(pattern) {
@@ -105,6 +118,14 @@ function reviewMarker(pr, config, gaps) {
   try { expression = new RegExp(pattern); }
   catch { expression = /^\*\*Round (\d+) of (\d+)/; }
   for (const comment of pr.comments || []) {
+    if (!trustedAuthor(comment.authorAssociation)) {
+      const issueNumbers = new Set(pr.referencedIssueNumbers || []);
+      const relation = parseAttribution(pr);
+      if (relation) issueNumbers.add(relation.issue);
+      for (const number of issueNumbers)
+        addGapOnce(gaps, "MARKER_UNTRUSTED_AUTHOR", `issue #${number}`, "A fix-round comment was ignored because its author association is not trusted.");
+      continue;
+    }
     const firstLine = String(comment.body || "").split(/\r?\n/, 1)[0];
     const match = firstLine.match(expression);
     if (match) return { matched: true, round: Number(match[1]) || null, of: Number(match[2]) || null };
@@ -498,7 +519,7 @@ function deriveWatch(items, milestones, issues, prs, config, asks, now, strategy
     const latest = Math.max(0, ...dates);
     if (latest && nowMs - latest >= stuckMs) quiet.push({ number: item.number, title: item.title, label: "No visible activity", nextStep: issue?.next || "" });
   }
-  const lanes = [...new Set(items.map((item) => item.lane).filter(Boolean))];
+  const lanes = [...new Set(items.filter((item) => item.assigned).map((item) => item.lane).filter(Boolean))];
   const idleLane = [];
   for (const lane of lanes) {
     const laneItems = items.filter((item) => item.lane === lane);
@@ -564,9 +585,20 @@ export function deriveProject(raw, config, options = {}) {
   if (milestonesRaw.length === 0)
     addGap(gaps, "NO_MILESTONES", "roadmap", "The roadmap is empty; add an issue with the ready-room:milestone label.");
   const milestoneByNumber = new Map(milestonesRaw.map((issue) => [issue.number, issue]));
+  const referencedIssueNumbers = new Map();
+  for (const issue of raw.issues || []) {
+    const referencedPullRequests = new Set(issue.crossReferences || []);
+    for (const match of String(issue.body || "").matchAll(/\(blocked by PR #(\d+) on [^)]+\)/g))
+      referencedPullRequests.add(Number(match[1]));
+    for (const number of referencedPullRequests) {
+      const references = referencedIssueNumbers.get(number) || [];
+      references.push(issue.number);
+      referencedIssueNumbers.set(number, references);
+    }
+  }
   const prByNumber = new Map();
   const prs = (raw.pullRequests || []).map((pr) => {
-    const result = pullRequestStage(pr, config, gaps);
+    const result = pullRequestStage({ ...pr, referencedIssueNumbers: referencedIssueNumbers.get(pr.number) || [] }, config, gaps);
     const converted = {
       number: pr.number, title: pr.title || "", url: pr.url || "", stage: result.stage,
       base: pr.baseRefName || "", updatedAt: pr.updatedAt || "", round: result.round || null,
@@ -579,8 +611,14 @@ export function deriveProject(raw, config, options = {}) {
   });
   const attributed = new Map();
   for (const pr of raw.pullRequests || []) {
-    const relation = parseAttribution(pr);
     const referenceIssues = new Set((raw.issues || []).filter((issue) => (issue.crossReferences || []).includes(pr.number)).map((issue) => issue.number));
+    const merged = Boolean(pr.mergedAt) || String(pr.state).toUpperCase() === "MERGED";
+    const untrustedOpen = String(pr.state).toUpperCase() === "OPEN" && !merged && !trustedAuthor(pr.authorAssociation);
+    if (untrustedOpen) {
+      addGapOnce(gaps, "PR_UNTRUSTED_AUTHOR", `PR #${pr.number}`, "An open pull request with an untrusted author association was not attributed.");
+      continue;
+    }
+    const relation = parseAttribution(pr);
     if (!relation) {
       if (referenceIssues.size) addGap(gaps, "PR_UNATTRIBUTED", `PR #${pr.number}`, "A linked pull request has no item attribution line.");
       continue;
@@ -616,7 +654,7 @@ export function deriveProject(raw, config, options = {}) {
     const milestone = nearestMilestone(issue.number, parentNumbers, milestoneByNumber, issueByNumber);
     const parsed = parseEntries(issue, gaps);
     const sourceEntries = parsed.length ? parsed : [{ id: 0, text: issue.title || "", checked: false, blocker: null }];
-    const itemApproval = approval(issue);
+    const itemApproval = approval(issue, gaps);
     if (itemApproval === "unconfirmed") addGap(gaps, "ITEM_UNCONFIRMED", `issue #${issue.number}`, "The item has no roadmap approval label or marker.");
     const entryMap = attributed.get(issue.number) || new Map();
     const entries = sourceEntries.map((source) => {
@@ -644,7 +682,7 @@ export function deriveProject(raw, config, options = {}) {
     };
     item.done = String(issue.state).toUpperCase() === "CLOSED" || entries.every((entry) => entry.stage === "on_main");
     item.pill = itemPill(item, asks.filter((ask) => ask.issue === item.number));
-    const split = latestMarkers(issue).split;
+    const split = latestMarkers(issue, gaps).split;
     if (split && !/entries\s+\d+(?:\s*,\s*\d+)*/i.test(split)) addGap(gaps, "SPLIT_TOOK_NO_ENTRIES", `issue #${issue.number}`, "The split marker does not name any entry IDs.");
     items.push(item);
   }
@@ -672,7 +710,7 @@ export function deriveProject(raw, config, options = {}) {
     const total = childItems.reduce((sum, item) => sum + item.total, 0);
     const blockers = (issue.blockedBy || []).filter((blocker) => String(blocker.state).toUpperCase() === "OPEN").map((blocker) => blocker.number);
     const waitsOn = blockers.filter((number) => milestoneByNumber.has(number));
-    const marker = latestMarkers(issue).baseline?.match(/^ready-room: baseline (\d+) entries on (\d{4}-\d{2}-\d{2})/);
+    const marker = latestMarkers(issue, gaps).baseline?.match(/^ready-room: baseline (\d+) entries on (\d{4}-\d{2}-\d{2})/);
     const baseline = marker ? Number(marker[1]) : 0;
     return {
       number: issue.number, title: issue.title || "", url: issue.url || "", kind: kind || "gate",
@@ -716,7 +754,7 @@ export function deriveProject(raw, config, options = {}) {
   const itemByNumber = new Map(items.map((item) => [item.number, item]));
   const proposed = items.filter((item) => item.approval === "proposed").map((item) => item.number);
   const parked = items.filter((item) => item.approval === "parked").map((item) => {
-    const parkedMarker = latestMarkers(issueByNumber.get(item.number)).parked || "";
+    const parkedMarker = latestMarkers(issueByNumber.get(item.number), gaps).parked || "";
     const until = parkedMarker.match(/until\s+(.+)$/)?.[1] || "planning";
     return { number: item.number, until };
   });
@@ -751,13 +789,13 @@ export function deriveProject(raw, config, options = {}) {
     lanes,
     watch,
     queue,
-    strategy: {
-      path: strategy?.path || "",
-      ranking: strategy?.ranking || [],
-      direction: strategy?.direction || "",
-      updatedAt: strategy?.updatedAt || "",
-      approvedBy: strategy?.approvedBy || "",
-    },
+    strategy: strategy ? {
+      path: strategy.path || "",
+      ranking: strategy.ranking || [],
+      direction: strategy.direction || "",
+      updatedAt: strategy.updatedAt || "",
+      approvedBy: strategy.approvedBy || "",
+    } : null,
     proposed,
     parked,
     changes: { since, entriesDone: raw.changes?.entriesDone || [], stageMoves: raw.changes?.stageMoves || [], added: raw.changes?.added || [], removed: raw.changes?.removed || [], splits: raw.changes?.splits || [] },

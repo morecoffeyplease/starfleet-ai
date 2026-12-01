@@ -79,6 +79,8 @@ export function validateConfig(config) {
     return { valid: false, message: "repo must be OWNER/REPOSITORY." };
   if (!Array.isArray(config.integrationBranches) || !Array.isArray(config.laneOrder) || !config.lanes || !config.operator || !config.watch)
     return { valid: false, message: "Configuration fields have invalid types." };
+  if (config.readOnly !== undefined && typeof config.readOnly !== "boolean")
+    return { valid: false, message: "readOnly must be true or false when configured." };
   if (!config.lanes.source || !["none", "project_field"].includes(config.lanes.source))
     return { valid: false, message: "lanes.source must be none or project_field." };
   if (!config.reviewRule || !["comment_prefix", "github_review"].includes(config.reviewRule.type))
@@ -100,6 +102,7 @@ export function starterConfig(name, repo) {
     operator: { name: "Roadmap operator" },
     watch: { stuckHours: 6, askHours: 2, mergeQueueAttempts: 3, strategySlack: 2 },
     timeZone: "UTC",
+    readOnly: false,
   };
 }
 

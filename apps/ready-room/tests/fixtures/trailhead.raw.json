@@ -23,7 +23,8 @@
       "comments": [
         {
           "body": "ready-room: baseline 12 entries on 2026-11-20",
-          "createdAt": "2026-11-20T12:00:00.000Z"
+          "createdAt": "2026-11-20T12:00:00.000Z",
+          "authorAssociation": "MEMBER"
         }
       ],
       "crossReferences": []
@@ -311,7 +312,8 @@
       "comments": [
         {
           "body": "ready-room: split from #18, entries 13, 14",
-          "createdAt": "2026-12-01T19:00:00.000Z"
+          "createdAt": "2026-12-01T19:00:00.000Z",
+          "authorAssociation": "MEMBER"
         }
       ],
       "crossReferences": [
@@ -337,7 +339,8 @@
       "comments": [
         {
           "body": "ready-room: split from #18, entries",
-          "createdAt": "2026-12-01T19:00:00.000Z"
+          "createdAt": "2026-12-01T19:00:00.000Z",
+          "authorAssociation": "MEMBER"
         }
       ],
       "crossReferences": []
@@ -422,7 +425,8 @@
       "comments": [
         {
           "body": "ready-room: parked until planning",
-          "createdAt": "2026-12-01T20:00:00.000Z"
+          "createdAt": "2026-12-01T20:00:00.000Z",
+          "authorAssociation": "MEMBER"
         }
       ],
       "crossReferences": []
@@ -535,7 +539,8 @@
       "comments": [
         {
           "body": "ready-room: parked until milestone #92",
-          "createdAt": "2026-12-01T20:30:00.000Z"
+          "createdAt": "2026-12-01T20:30:00.000Z",
+          "authorAssociation": "MEMBER"
         }
       ],
       "crossReferences": []
@@ -810,7 +815,8 @@
             "id": "review-request-trailhead-103"
           }
         ]
-      }
+      },
+      "authorAssociation": "MEMBER"
     },
     {
       "number": 104,
@@ -829,14 +835,16 @@
       "comments": [
         {
           "body": "**Round 2 of 3**\nPlease review this sample.",
-          "createdAt": "2026-12-01T20:00:00.000Z"
+          "createdAt": "2026-12-01T20:00:00.000Z",
+          "authorAssociation": "MEMBER"
         }
       ],
       "timelineItems": [],
       "reviewRequests": {
         "totalCount": 0,
         "nodes": []
-      }
+      },
+      "authorAssociation": "MEMBER"
     },
     {
       "number": 105,
@@ -857,7 +865,8 @@
       "reviewRequests": {
         "totalCount": 0,
         "nodes": []
-      }
+      },
+      "authorAssociation": "MEMBER"
     },
     {
       "number": 106,
@@ -878,7 +887,8 @@
       "reviewRequests": {
         "totalCount": 0,
         "nodes": []
-      }
+      },
+      "authorAssociation": "MEMBER"
     },
     {
       "number": 107,
@@ -899,7 +909,8 @@
       "reviewRequests": {
         "totalCount": 0,
         "nodes": []
-      }
+      },
+      "authorAssociation": "MEMBER"
     },
     {
       "number": 108,
@@ -920,7 +931,8 @@
       "reviewRequests": {
         "totalCount": 0,
         "nodes": []
-      }
+      },
+      "authorAssociation": "MEMBER"
     },
     {
       "number": 901,
@@ -941,7 +953,8 @@
       "reviewRequests": {
         "totalCount": 0,
         "nodes": []
-      }
+      },
+      "authorAssociation": "MEMBER"
     },
     {
       "number": 902,
@@ -962,7 +975,8 @@
       "reviewRequests": {
         "totalCount": 0,
         "nodes": []
-      }
+      },
+      "authorAssociation": "MEMBER"
     },
     {
       "number": 112,
@@ -983,7 +997,8 @@
       "reviewRequests": {
         "totalCount": 0,
         "nodes": []
-      }
+      },
+      "authorAssociation": "MEMBER"
     },
     {
       "number": 113,
@@ -1004,7 +1019,8 @@
       "reviewRequests": {
         "totalCount": 0,
         "nodes": []
-      }
+      },
+      "authorAssociation": "MEMBER"
     },
     {
       "number": 114,
@@ -1041,7 +1057,8 @@
       "reviewRequests": {
         "totalCount": 0,
         "nodes": []
-      }
+      },
+      "authorAssociation": "MEMBER"
     },
     {
       "number": 115,
@@ -1062,7 +1079,8 @@
       "reviewRequests": {
         "totalCount": 0,
         "nodes": []
-      }
+      },
+      "authorAssociation": "MEMBER"
     },
     {
       "number": 116,
@@ -1081,14 +1099,16 @@
       "comments": [
         {
           "body": "Round two of three",
-          "createdAt": "2026-12-01T20:30:00.000Z"
+          "createdAt": "2026-12-01T20:30:00.000Z",
+          "authorAssociation": "MEMBER"
         }
       ],
       "timelineItems": [],
       "reviewRequests": {
         "totalCount": 0,
         "nodes": []
-      }
+      },
+      "authorAssociation": "MEMBER"
     },
     {
       "number": 120,
@@ -1109,7 +1129,8 @@
       "reviewRequests": {
         "totalCount": 0,
         "nodes": []
-      }
+      },
+      "authorAssociation": "MEMBER"
     },
     {
       "number": 121,
@@ -1130,7 +1151,8 @@
       "reviewRequests": {
         "totalCount": 0,
         "nodes": []
-      }
+      },
+      "authorAssociation": "MEMBER"
     },
     {
       "number": 130,
@@ -1151,7 +1173,8 @@
       "reviewRequests": {
         "totalCount": 0,
         "nodes": []
-      }
+      },
+      "authorAssociation": "MEMBER"
     },
     {
       "number": 132,
@@ -1172,7 +1195,8 @@
       "reviewRequests": {
         "totalCount": 0,
         "nodes": []
-      }
+      },
+      "authorAssociation": "MEMBER"
     },
     {
       "number": 133,
@@ -1193,7 +1217,8 @@
       "reviewRequests": {
         "totalCount": 0,
         "nodes": []
-      }
+      },
+      "authorAssociation": "MEMBER"
     }
   ],
   "lanesByIssue": {

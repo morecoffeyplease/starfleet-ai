@@ -8,6 +8,9 @@ import { readProject } from "../lib/github.mjs";
 import { deriveProject, checkGaps } from "../lib/derive.mjs";
 import { parseStrategyText, readStrategy, strategyFileContents } from "../lib/strategy.mjs";
 import { atomicWrite, outsideGit, projectHome, readJson, saveSnapshot, starterConfig, stateRoot, validateConfig } from "../lib/store.mjs";
+import { executeConversationCommand } from "../lib/conversation-commands.mjs";
+import { runWriteCommand } from "../lib/write-commands.mjs";
+import { writeHuman } from "../lib/terminal.mjs";
 
 export const COMMAND_TABLE = Object.freeze([
   { name: "guide", usage: "guide --print", description: "Print the setup guide without reading state." },
@@ -21,6 +24,13 @@ export const COMMAND_TABLE = Object.freeze([
   { name: "queue", usage: "queue move|confirm --project NAME", description: "Move queue items or confirm their proposed places." },
   { name: "next", usage: "next --project NAME [--lane NAME]", description: "Find the next unblocked queue item for a lane." },
   { name: "strategy", usage: "strategy show|path|set --project NAME [--file FILE --approved-by NAME]", description: "Read or update the prioritization strategy." },
+  { name: "inbox", usage: "inbox --project NAME [--json]", description: "Print sent operator messages and mark their threads seen." },
+  { name: "reply", usage: "reply THREAD - [--json]", description: "Add a maintainer reply from standard input." },
+  { name: "threads", usage: "threads --project NAME [--status STATE] [--json]", description: "List project conversations." },
+  { name: "add", usage: "add ISSUE [--milestone N --scope fix|investigate --ref TEXT [--parent N] | --blocker-fix --blocks N] [--dry-run] [--json]", description: "Register approved work or a blocker fix in GitHub." },
+  { name: "split", usage: "split PARENT --into CHILD --entries N,N [--dry-run] [--json]", description: "Register a split issue and print the parent body edit." },
+  { name: "propose", usage: "propose ISSUE --suggest MILESTONE [--message TEXT | -] [--dry-run] [--json]", description: "Label an issue proposed and return an opening message for the caller." },
+  { name: "baseline", usage: "baseline MILESTONE [--dry-run] [--json]", description: "Write the milestone's current entry baseline marker." },
 ]);
 
 const HELP = `Ready Room - a local GitHub roadmap reader\n\n${COMMAND_TABLE.map((command) => `${command.usage.padEnd(64)} ${command.description}`).join("\n")}\n\nOptions include --state DIR, --project NAME, --repo OWNER/REPOSITORY, --next TEXT, --blocked TEXT, --progress TEXT, --focus TEXT, --scope TEXT, --before ISSUE, --after ISSUE, --first, --last, --reason TEXT, --lane NAME, --file FILE, --approved-by NAME, --json, and --help.\nState is local and must remain outside Git repositories.\n`;
@@ -36,6 +46,9 @@ function parse(argv) {
       next: { type: "string" }, blocked: { type: "string" }, progress: { type: "string" }, focus: { type: "string" }, scope: { type: "string" },
       before: { type: "string" }, after: { type: "string" }, first: { type: "boolean" }, last: { type: "boolean" }, reason: { type: "string" },
       lane: { type: "string" }, file: { type: "string" }, "approved-by": { type: "string" },
+      status: { type: "string" }, "dry-run": { type: "boolean" }, milestone: { type: "string" }, ref: { type: "string" },
+      parent: { type: "string" }, "blocker-fix": { type: "boolean" }, blocks: { type: "string" }, into: { type: "string" },
+      entries: { type: "string" }, suggest: { type: "string" }, message: { type: "string" },
     },
   });
   return { values, positionals };
@@ -180,9 +193,7 @@ async function freshSnapshot(location, config) {
   raw.asks = askData(config);
   raw.notes = { ...(raw.notes || {}), ...(readJson(path.join(location.directory, "notes.json")) || {}) };
   const strategyFile = path.join(location.directory, "prioritization-strategy.md");
-  const strategy = readStrategy(strategyFile) || {
-    path: strategyFile, ranking: [], direction: "", updatedAt: "", approvedBy: "", exists: false,
-  };
+  const strategy = readStrategy(strategyFile);
   return deriveProject(raw, config, {
     queueState: readJson(path.join(location.directory, "queue.json")),
     strategy,
@@ -266,53 +277,57 @@ function doctor(flags) {
   return { schema_version: 1, status, checks };
 }
 
+function humanLog(text) {
+  writeHuman(`${text}\n`);
+}
+
 function humanDoctor(report) {
-  console.log(`Ready Room doctor: ${report.status}`);
+  humanLog(`Ready Room doctor: ${report.status}`);
   for (const check of report.checks) {
-    console.log(`${check.name.replaceAll("_", " ")}: ${check.status} - ${check.detail}`);
-    if (check.next !== "none") console.log(`  Next: ${check.next}`);
+    humanLog(`${check.name.replaceAll("_", " ")}: ${check.status} - ${check.detail}`);
+    if (check.next !== "none") humanLog(`  Next: ${check.next}`);
   }
-  console.log("Configured commands do not prove that GitHub, asks, or notifications were observed to work.");
+  humanLog("Configured commands do not prove that GitHub, asks, or notifications were observed to work.");
 }
 
 function humanCheck(snapshot) {
   const gaps = checkGaps(snapshot);
   if (gaps.some((gap) => gap.code === "NO_MILESTONES")) {
-    console.log("The roadmap is empty; add an issue with the ready-room:milestone label.");
+    humanLog("The roadmap is empty; add an issue with the ready-room:milestone label.");
     return;
   }
   if (!gaps.length) {
-    console.log("Ready Room check: no contract gaps.");
+    humanLog("Ready Room check: no contract gaps.");
   } else {
-    console.log(`Ready Room check: ${gaps.length} contract gap${gaps.length === 1 ? "" : "s"}.`);
-    for (const gap of gaps) console.log(`${gap.code} - ${gap.ref}: ${gap.message}`);
+    humanLog(`Ready Room check: ${gaps.length} contract gap${gaps.length === 1 ? "" : "s"}.`);
+    for (const gap of gaps) humanLog(`${gap.code} - ${gap.ref}: ${gap.message}`);
   }
   if (snapshot.queueProposals?.length) {
-    console.log("Queue proposals:");
-    for (const proposal of snapshot.queueProposals) console.log(`#${proposal.number} - ${proposal.reason}`);
+    humanLog("Queue proposals:");
+    for (const proposal of snapshot.queueProposals) humanLog(`#${proposal.number} - ${proposal.reason}`);
   }
 }
 
 function humanShow(value) {
-  console.log(`${value.project} roadmap snapshot from ${value.takenAt}`);
-  console.log(`${value.milestones.length} milestones, ${value.items.length} items, ${value.gaps.length} contract gaps.`);
+  humanLog(`${value.project} roadmap snapshot from ${value.takenAt}`);
+  humanLog(`${value.milestones.length} milestones, ${value.items.length} items, ${value.gaps.length} contract gaps.`);
 }
 
 export async function main(argv = process.argv.slice(2)) {
   let parsed;
   try { parsed = parse(argv); }
-  catch (error) { console.error(`ready-room: ${error.message}`); return 2; }
+  catch (error) { writeHuman(`ready-room: ${error.message}\n`, process.stderr); return 2; }
   const { values: flags, positionals } = parsed;
   const command = positionals[0];
   if (!command || flags.help) {
-    process.stdout.write(HELP);
+    writeHuman(HELP);
     return 0;
   }
   try {
     if (!COMMAND_TABLE.some((entry) => entry.name === command)) throw new Error(`Unknown command: ${command}`);
     if (command === "guide") {
       if (!flags.print) throw new Error("Use ready-room guide --print.");
-      process.stdout.write(fs.readFileSync(new URL("../guide.md", import.meta.url), "utf8"));
+      writeHuman(fs.readFileSync(new URL("../guide.md", import.meta.url), "utf8"));
       return 0;
     }
     if (command === "doctor") {
@@ -320,6 +335,8 @@ export async function main(argv = process.argv.slice(2)) {
       if (flags.json) printJson(report); else humanDoctor(report);
       return report.status === "unknown" ? 4 : 0;
     }
+    if (["add", "split", "propose", "baseline"].includes(command))
+      return await runWriteCommand(command, flags, positionals.slice(1), { run: ghRun });
     if (command === "init") {
       const { directory, configFile } = locateProject(flags);
       if (!flags.repo || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(flags.repo)) throw new Error("Use --repo OWNER/REPOSITORY.");
@@ -329,7 +346,18 @@ export async function main(argv = process.argv.slice(2)) {
       const config = starterConfig(flags.project, flags.repo);
       atomicWrite(configFile, JSON.stringify(config, null, 2) + "\n");
       const result = { project: config.name, repo: config.repo };
-      if (flags.json) printJson(result); else console.log(`Initialized project ${config.name} for ${config.repo}.`);
+      if (flags.json) printJson(result); else humanLog(`Initialized project ${config.name} for ${config.repo}.`);
+      return 0;
+    }
+    if (["inbox", "reply", "threads"].includes(command)) {
+      const output = executeConversationCommand(command, {
+        flags,
+        positionals,
+        readStdin: () => fs.readFileSync(0, "utf8"),
+      });
+      if (flags.json) printJson(output.data);
+      else writeHuman(output.human + "\n");
+      output.afterOutput?.();
       return 0;
     }
     const location = locateProject(flags, ["note", "briefing", "queue", "next", "strategy"].includes(command));
@@ -338,7 +366,7 @@ export async function main(argv = process.argv.slice(2)) {
       const snapshot = await freshSnapshot(location, config);
       writeJsonState(location.directory, "queue.json", snapshot.queueState);
       saveSnapshot(location.directory, snapshot);
-      if (flags.json) printJson(snapshot); else console.log(`Saved snapshot for ${snapshot.project}: ${snapshot.items.length} items and ${snapshot.gaps.length} contract gaps.`);
+      if (flags.json) printJson(snapshot); else humanLog(`Saved snapshot for ${snapshot.project}: ${snapshot.items.length} items and ${snapshot.gaps.length} contract gaps.`);
       return 0;
     }
     if (command === "check") {
@@ -362,7 +390,7 @@ export async function main(argv = process.argv.slice(2)) {
       const note = { next: flags.next.trim(), ...(flags.blocked?.trim() ? { blocked: flags.blocked.trim() } : {}), updatedAt: new Date().toISOString() };
       notes[issue] = note;
       writeJsonState(location.directory, "notes.json", notes);
-      if (flags.json) printJson({ number: issue, ...note }); else console.log(`Saved maintainer note for #${issue}.`);
+      if (flags.json) printJson({ number: issue, ...note }); else humanLog(`Saved maintainer note for #${issue}.`);
       return 0;
     }
     if (command === "briefing") {
@@ -382,7 +410,7 @@ export async function main(argv = process.argv.slice(2)) {
         outsideGit(location.directory);
         atomicWrite(stateFile(location, "snapshot.briefing.json"), snapshotBytes);
         writeJsonState(location.directory, "briefing.json", briefing);
-        if (flags.json) printJson(briefing); else console.log(`Saved briefing for ${location.project}.`);
+        if (flags.json) printJson(briefing); else humanLog(`Saved briefing for ${location.project}.`);
         return 0;
       }
       if (action === "render") {
@@ -390,7 +418,7 @@ export async function main(argv = process.argv.slice(2)) {
         const briefing = readJson(stateFile(location, "briefing.json"));
         if (!snapshot || !briefing) throw new Error(`No saved briefing for project ${location.project}. Run ready-room briefing set --project ${location.project} after a snapshot.`);
         const markdown = renderBriefing(snapshot, briefing);
-        if (flags.json) printJson({ markdown }); else process.stdout.write(`${markdown}\n`);
+        if (flags.json) printJson({ markdown }); else writeHuman(`${markdown}\n`);
         return 0;
       }
       throw new Error("Use briefing set or briefing render.");
@@ -411,7 +439,7 @@ export async function main(argv = process.argv.slice(2)) {
         }
         writeJsonState(location.directory, "queue.json", queue);
         const result = { confirmed: numbers, order: queue.order };
-        if (flags.json) printJson(result); else console.log(`Confirmed queue place for ${numbers.map((number) => `#${number}`).join(", ")}.`);
+        if (flags.json) printJson(result); else humanLog(`Confirmed queue place for ${numbers.map((number) => `#${number}`).join(", ")}.`);
         return 0;
       }
       if (action === "move") {
@@ -433,7 +461,7 @@ export async function main(argv = process.argv.slice(2)) {
         queue.placements[number] = { reason, proposed: false, moved: true };
         writeJsonState(location.directory, "queue.json", queue);
         const result = { number, order: queue.order, placement: queue.placements[number] };
-        if (flags.json) printJson(result); else console.log(`Moved #${number} in the queue: ${reason}`);
+        if (flags.json) printJson(result); else humanLog(`Moved #${number} in the queue: ${reason}`);
         return 0;
       }
       throw new Error("Use queue move or queue confirm.");
@@ -450,10 +478,10 @@ export async function main(argv = process.argv.slice(2)) {
       });
       const result = item ? snapshot.items.find((candidate) => candidate.number === item.number) : null;
       if (flags.json) printJson({ item: result });
-      else if (!result) console.log("No ready item is available.");
+      else if (!result) humanLog("No ready item is available.");
       else {
         const milestone = snapshot.milestones.find((candidate) => candidate.number === result.milestone);
-        console.log(`#${result.number} ${result.title} (${milestone?.title || `milestone #${result.milestone}`})`);
+        humanLog(`#${result.number} ${result.title} (${milestone?.title || `milestone #${result.milestone}`})`);
       }
       return 0;
     }
@@ -461,13 +489,13 @@ export async function main(argv = process.argv.slice(2)) {
       const action = positionals[1];
       const file = stateFile(location, "prioritization-strategy.md");
       if (action === "path") {
-        if (flags.json) printJson({ path: file }); else console.log(file);
+        if (flags.json) printJson({ path: file }); else humanLog(file);
         return 0;
       }
       if (action === "show") {
         const strategy = readStrategy(file);
       if (!strategy) throw new Error(`No prioritization strategy for project ${location.project}. Run ready-room strategy set --project ${location.project} --file FILE --approved-by NAME.`);
-        if (flags.json) printJson(strategy); else console.log(renderStrategy(strategy));
+        if (flags.json) printJson(strategy); else humanLog(renderStrategy(strategy));
         return 0;
       }
       if (action === "set") {
@@ -480,7 +508,7 @@ export async function main(argv = process.argv.slice(2)) {
         if (fs.existsSync(file)) atomicWrite(stateFile(location, "prioritization-strategy.prev.md"), fs.readFileSync(file));
         atomicWrite(file, strategyFileContents(source, flags["approved-by"].trim(), updatedAt));
         const strategy = readStrategy(file);
-        if (flags.json) printJson(strategy); else console.log(`Saved prioritization strategy approved by ${strategy.approvedBy}.`);
+        if (flags.json) printJson(strategy); else humanLog(`Saved prioritization strategy approved by ${strategy.approvedBy}.`);
         return 0;
       }
       throw new Error("Use strategy show, strategy path, or strategy set.");
@@ -496,26 +524,26 @@ export async function main(argv = process.argv.slice(2)) {
     else if (kind !== "summary") throw new Error("Use show [milestone N | item N | queue | strategy].");
     if (!selected) throw new Error(`${kind} not found in snapshot.`);
     if (flags.json) printJson(selected);
-    else if (kind === "queue") console.log(renderQueue(snapshot));
-    else if (kind === "strategy") console.log(renderStrategy(selected));
+    else if (kind === "queue") humanLog(renderQueue(snapshot));
+    else if (kind === "strategy") humanLog(renderStrategy(selected));
     else if (kind === "milestone") {
-      console.log(`${selected.title} (#${selected.number})`);
-      console.log(`Status: ${selected.pill}`);
-      console.log(`Lane: ${selected.lane || "Not assigned"}`);
-      console.log(`Done means: ${selected.charter.doneMeans || "Not written"}`);
+      humanLog(`${selected.title} (#${selected.number})`);
+      humanLog(`Status: ${selected.pill}`);
+      humanLog(`Lane: ${selected.lane || "Not assigned"}`);
+      humanLog(`Done means: ${selected.charter.doneMeans || "Not written"}`);
       for (const number of selected.items) {
         const item = snapshot.items.find((candidate) => candidate.number === number);
-        if (item) console.log(`  #${item.number} ${item.title} - ${item.pill}`);
+        if (item) humanLog(`  #${item.number} ${item.title} - ${item.pill}`);
       }
     } else if (kind === "item") {
-      console.log(`${selected.title} (#${selected.number})`);
-      console.log(`Milestone: #${selected.milestone}`);
-      console.log(`Approval: ${selected.approval}; status: ${selected.pill}`);
-      for (const entry of selected.entries) console.log(`  [${entry.stage}] ${entry.id}. ${entry.text}`);
+      humanLog(`${selected.title} (#${selected.number})`);
+      humanLog(`Milestone: #${selected.milestone}`);
+      humanLog(`Approval: ${selected.approval}; status: ${selected.pill}`);
+      for (const entry of selected.entries) humanLog(`  [${entry.stage}] ${entry.id}. ${entry.text}`);
     } else humanShow(snapshot);
     return 0;
   } catch (error) {
-    console.error(`ready-room: ${error.message}`);
+    writeHuman(`ready-room: ${error.message}\n`, process.stderr);
     return error.message?.startsWith("QUERY_") ? 1 : 1;
   }
 }

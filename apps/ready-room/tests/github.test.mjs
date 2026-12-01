@@ -70,6 +70,11 @@ test("readProject uses only the injected GitHub runner and normalizes the Trailh
   assert.deepEqual([...result.issues].sort((a, b) => a.number - b.number), [...raw.issues].sort((a, b) => a.number - b.number));
   assert.deepEqual([...result.pullRequests].sort((a, b) => a.number - b.number), [...raw.pullRequests].sort((a, b) => a.number - b.number));
   assert.deepEqual(result.lanesByIssue, raw.lanesByIssue);
+  const issueQuery = calls.find((call) => operation(call) === "ReadyRoomIssue").args.find((argument) => argument.startsWith("query="));
+  const pullRequestQuery = calls.find((call) => operation(call) === "ReadyRoomPullRequest").args.find((argument) => argument.startsWith("query="));
+  assert.match(issueQuery, /comments\(first: 100, after: \$commentsAfter\) \{ nodes \{ authorAssociation body createdAt \}/);
+  assert.match(pullRequestQuery, /isDraft isInMergeQueue authorAssociation baseRefName/);
+  assert.match(pullRequestQuery, /comments\(first: 100, after: \$commentsAfter\) \{ nodes \{ authorAssociation body createdAt \}/);
   assert(calls.every((call) => call.command === "gh"));
 });
 

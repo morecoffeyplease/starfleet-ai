@@ -39,7 +39,7 @@ query ReadyRoomIssue($owner: String!, $name: String!, $number: Int!, $labelsAfte
       subIssues(first: 100, after: $subIssuesAfter) { nodes { number } pageInfo { hasNextPage endCursor } }
       blockedBy(first: 100, after: $blockedByAfter) { nodes { number state title url } pageInfo { hasNextPage endCursor } }
       blocking(first: 100, after: $blockingAfter) { nodes { number state } pageInfo { hasNextPage endCursor } }
-      comments(first: 100, after: $commentsAfter) { nodes { body createdAt } pageInfo { hasNextPage endCursor } }
+      comments(first: 100, after: $commentsAfter) { nodes { authorAssociation body createdAt } pageInfo { hasNextPage endCursor } }
       timelineItems(first: 100, after: $timelineAfter, itemTypes: [CROSS_REFERENCED_EVENT]) {
         nodes { ... on CrossReferencedEvent { source { ... on PullRequest { number } } } }
         pageInfo { hasNextPage endCursor }
@@ -52,9 +52,9 @@ export const QUERY_PULL_REQUEST = `
 query ReadyRoomPullRequest($owner: String!, $name: String!, $number: Int!, $commentsAfter: String, $timelineAfter: String, $reviewRequestsAfter: String, $reviewsAfter: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      number title url state isDraft isInMergeQueue baseRefName mergedAt updatedAt body
+      number title url state isDraft isInMergeQueue authorAssociation baseRefName mergedAt updatedAt body
       reviews(first: 100, after: $reviewsAfter) { totalCount nodes { id } pageInfo { hasNextPage endCursor } }
-      comments(first: 100, after: $commentsAfter) { nodes { body createdAt } pageInfo { hasNextPage endCursor } }
+      comments(first: 100, after: $commentsAfter) { nodes { authorAssociation body createdAt } pageInfo { hasNextPage endCursor } }
       reviewRequests(first: 100, after: $reviewRequestsAfter) { totalCount nodes { id } pageInfo { hasNextPage endCursor } }
       timelineItems(first: 100, after: $timelineAfter, itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, ADDED_TO_MERGE_QUEUE_EVENT]) {
         nodes { __typename }
@@ -238,6 +238,7 @@ async function readPullRequest(run, pullRequest, repo) {
       state: value.state,
       isDraft: value.isDraft,
       isInMergeQueue: value.isInMergeQueue,
+      authorAssociation: value.authorAssociation,
       baseRefName: value.baseRefName,
       mergedAt: value.mergedAt,
       updatedAt: value.updatedAt,

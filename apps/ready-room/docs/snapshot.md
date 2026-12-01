@@ -21,7 +21,7 @@ Blocker issues outside those trees are not queried for their own details.
 | `prs` | Candidate pull requests and their derived stages. |
 | `asks` | Configured asks with question, options, matching issue, and awaiting state. |
 | `lanes` | Lane names in configured order with current activity. |
-| `strategy` | Prioritization strategy path, ranking, direction, update time, and approver. |
+| `strategy` | `null` when no local strategy file exists, otherwise its path, ranking, direction, update time, and approver. |
 | `watch` | The five lists `stuck`, `bottleneck`, `quiet`, `idleLane`, and `offStrategy`. |
 | `queue` | To do placements with reasons and flags, plus in-progress and recently done issue numbers. |
 | `proposed` | Item numbers awaiting an operator decision. |
@@ -90,8 +90,9 @@ The watch list contains exactly five signal lists.
 `stuck` includes qualifying approved items with repeated merge queue entries or a final fix round.
 `bottleneck` contains up to three open items on which at least two other open items transitively depend.
 `quiet` identifies approved work with no visible activity for the configured interval.
-`idleLane` identifies a lane with no open-stage item and at least one approved, unblocked, unassigned To do item.
-`offStrategy` asks about an open item from a lower-ranked goal when another lane has more than `strategySlack` available items from a higher-ranked goal.
+`idleLane` considers worker lanes from assigned items and identifies a lane with no open-stage item and at least one approved, unblocked, unassigned To do item.
+`offStrategy` considers worker lanes from assigned items and asks about an open item from a lower-ranked goal when another lane has more than `strategySlack` available items from a higher-ranked goal.
+Goal comparisons use each item's milestone lane, while `item.lane` remains the configured project lane when set and otherwise falls back to the milestone lane.
 Every watch row includes the related maintainer note as its next step.
 
 `queue.todo` is a list of `{ number, reason, proposed, moved }` records in pickup order.

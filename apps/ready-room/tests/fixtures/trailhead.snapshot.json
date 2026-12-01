@@ -1672,13 +1672,7 @@
       38
     ]
   },
-  "strategy": {
-    "path": "",
-    "ranking": [],
-    "direction": "",
-    "updatedAt": "",
-    "approvedBy": ""
-  },
+  "strategy": null,
   "proposed": [
     25
   ],
