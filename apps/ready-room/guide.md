@@ -22,13 +22,26 @@ No CMUX registration, session enrollment, or shared worker applies to this local
 
 ## Operator
 
+Own the prioritization strategy wording and approve changes to it.
+The strategy lives in local state, outside Git, and has an ordered goal list and a Direction paragraph.
+Read the current prioritization strategy and its local path with:
+
+```sh
+ready-room strategy show --project trailhead
+ready-room strategy path --project trailhead
+```
+
+Review a proposed strategy file before approving the maintainer to set it with `ready-room strategy set --project trailhead --file "$XDG_CONFIG_HOME/trailhead-priorities.md" --approved-by "Trailhead operator"`.
+The previous strategy file is retained as `prioritization-strategy.prev.md`.
+
 Read a saved roadmap without contacting GitHub:
 
 ```sh
 ready-room show --project trailhead
 ready-room show --project trailhead queue
-ready-room show --project trailhead milestone N
-ready-room show --project trailhead item N
+ready-room show --project trailhead strategy
+ready-room show --project trailhead milestone 1
+ready-room show --project trailhead item 37
 ```
 
 The local snapshot records what the reader observed at its timestamp.
@@ -44,25 +57,47 @@ ready-room doctor --project trailhead
 ```
 
 Configure the default branch, integration branches, lane source, lane order, review rule, watch thresholds, and optional asks or notification commands in `config.json`.
-Use the read-only doctor to inspect installation, GitHub login, config validity, saved snapshot, and configured commands.
+The watch settings include `strategySlack`, which defaults to two available higher-priority To do items.
+Use the read-only doctor to inspect installation, GitHub login, config validity, snapshot age, prioritization strategy, briefing age, and configured commands.
 The doctor does not send a notification or run the asks command.
 
-Refresh and check the roadmap:
+### Hourly routine
+
+Refresh the roadmap and propose stored Queue positions:
+
+```sh
+ready-room snapshot --project trailhead
+```
+
+Read `changes`, `watch`, and `gaps` in the saved `snapshot.json` before choosing the next action.
+Check the current Queue and prioritization strategy with:
+
+```sh
+ready-room show --project trailhead queue
+ready-room show --project trailhead strategy
+ready-room strategy show --project trailhead
+```
+
+Record an issue's next step and optional blocker wording with `ready-room note 37 --project trailhead --next "Review the route map" --blocked "Waiting for the sample route"`.
+Confirm a proposed place with `ready-room queue confirm 37 --project trailhead` or move an item with `ready-room queue move 37 --project trailhead --last --reason "Keep the route map first"`.
+Find the next item for a lane with `ready-room next --project trailhead --lane "Release path"`.
+Set the three briefing sections and save the current snapshot as the comparison point with `ready-room briefing set --project trailhead --progress "Mapped the route" --focus "Review issue 37" --scope "No scope changes."`.
+Render the complete briefing with `ready-room briefing render --project trailhead`.
+
+Refresh and check the roadmap when a GitHub change needs a fresh read:
 
 ```sh
 ready-room snapshot --project trailhead
 ready-room check --project trailhead
 ready-room check --project trailhead --json
-ready-room show --project trailhead item N
+ready-room show --project trailhead item 37
 ```
 
 Snapshot reads GitHub and saves `snapshot.json`, preserving the previous snapshot as `snapshot.prev.json`.
-It reads open and closed issues carrying any configured Ready Room label, then follows sub-issue trees under milestone-labeled issues to any depth.
-It reads pull requests referenced by those issues' cross-reference events or by an entry's blocked-by pull request suffix.
-Unlabelled issues outside those trees and pull requests without one of those references are never read.
-Blocker issues outside those trees are not queried for their own details.
-Check performs a fresh read and writes nothing.
+It also writes reconciled Queue order to `queue.json`.
+Check performs a fresh read, reports gaps and proposed Queue positions, and writes nothing.
 Exit code `0` means no contract gaps were found, and exit code `3` means one or more gaps were found.
+When no milestone issue exists, check prints one sentence asking the maintainer to add the `ready-room:milestone` label.
 An error reading GitHub exits nonzero and names the failed query when applicable.
 
 ## Orchestrator
@@ -75,6 +110,7 @@ Run `ready-room check --project trailhead` after a roadmap change and report gap
 
 Use `ready-room doctor --project trailhead --json` for a structured local setup report.
 The report distinguishes a configured command from observed GitHub or notification delivery.
+It includes the age of the current snapshot and briefing, and whether a prioritization strategy exists.
 If a check is unknown, follow its `next` instruction.
 Neither `guide --print` nor `doctor` creates state, takes a lock, starts a service, or writes to GitHub.
 

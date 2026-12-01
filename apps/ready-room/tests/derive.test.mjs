@@ -3,6 +3,38 @@ import assert from "node:assert/strict";
 import { deriveProject, pullRequestStage, STAGES } from "../lib/derive.mjs";
 import { configFixture, rawFixture, snapshotFixture } from "./helpers.mjs";
 
+const strategy = (ranking = ["Release path", "Core", "Quiet lane", "Stretch"], direction = "Keep the Trailhead map ready.") => ({
+  path: "/state/trailhead/prioritization-strategy.md",
+  ranking,
+  direction,
+  updatedAt: "2026-12-01T20:00:00.000Z",
+  approvedBy: "Trailhead operator",
+});
+
+function addItem(raw, number, milestone, fields = {}) {
+  raw.issues.push({
+    number,
+    title: `Trailhead sample item ${number}`,
+    url: `https://github.com/example-org/trailhead/issues/${number}`,
+    state: "OPEN",
+    closedAt: null,
+    updatedAt: "2026-12-01T21:00:00.000Z",
+    body: "",
+    labels: ["ready-room:approved"],
+    parent: { number: milestone },
+    subIssues: [],
+    blockedBy: [],
+    blocking: [],
+    comments: [],
+    crossReferences: [],
+    ...fields,
+  });
+}
+
+function placement(reason = "Confirmed by the maintainer") {
+  return { reason, proposed: false, moved: false };
+}
+
 test("4.1 PR stage: merged targets, merge queue, draft review, building, and ignored close", () => {
   const raw = rawFixture();
   const byNumber = new Map(raw.pullRequests.map((pr) => [pr.number, pr]));
@@ -73,9 +105,9 @@ test("4.5 asks: match, awaiting state, question, options, and unmatched warning"
   assert(snapshot.gaps.some((gap) => gap.code === "ASK_NO_ISSUE"));
 });
 
-test("4.6 watch list: four signals, queue attempts, transitive bottleneck, quiet, and idle lane", () => {
+test("4.6 watch list: five signals, queue attempts, transitive bottleneck, quiet, and idle lane", () => {
   const snapshot = deriveProject(rawFixture(), configFixture());
-  assert.deepEqual(Object.keys(snapshot.watch), ["stuck", "bottleneck", "quiet", "idleLane"]);
+  assert.deepEqual(Object.keys(snapshot.watch), ["stuck", "bottleneck", "quiet", "idleLane", "offStrategy"]);
   assert.equal(snapshot.watch.stuck[0].pr, 114);
   assert.equal(snapshot.watch.stuck[0].label, "5 merge queue attempts");
   assert.equal(snapshot.watch.bottleneck[0].number, 41);
@@ -84,9 +116,165 @@ test("4.6 watch list: four signals, queue attempts, transitive bottleneck, quiet
   assert.equal(snapshot.watch.idleLane[0].name, "Quiet lane");
 });
 
-test("4.7 queue: ordered to-do, in-progress, and recently closed sections", () => {
+test("4.7 queue: new to-do item gets a stored placement proposal", () => {
   const snapshot = deriveProject(rawFixture(), configFixture());
-  assert.deepEqual(snapshot.queue, { todo: [37], inProgress: [18], done: [38] });
+  assert.deepEqual(snapshot.queue, {
+    todo: [{ number: 37, reason: "New, not yet placed", proposed: true, moved: false }],
+    inProgress: [18],
+    done: [38],
+  });
+});
+
+test("queue proposal goes ahead of the first item it blocks", () => {
+  const raw = rawFixture();
+  addItem(raw, 50, 1, { blocking: [{ number: 37, state: "OPEN" }] });
+  const snapshot = deriveProject(raw, configFixture(), { strategy: strategy(), queueState: { order: [37], placements: { 37: placement() } } });
+  assert.deepEqual(snapshot.queue.todo.map((row) => row.number), [50, 37]);
+  assert.equal(snapshot.queue.todo[0].reason, "Ahead of #37, which it blocks");
+});
+
+test("queue proposal goes after items from the same milestone", () => {
+  const raw = rawFixture();
+  addItem(raw, 50, 7);
+  const snapshot = deriveProject(raw, configFixture(), { strategy: strategy(), queueState: { order: [37], placements: { 37: placement() } } });
+  assert.deepEqual(snapshot.queue.todo.map((row) => row.number), [37, 50]);
+  assert.equal(snapshot.queue.todo[1].reason, "With the rest of Trailhead quiet workstream");
+});
+
+test("queue proposal follows the ranked goal position", () => {
+  const raw = rawFixture();
+  raw.issues.find((issue) => issue.number === 32).labels = ["ready-room:approved"];
+  addItem(raw, 50, 3);
+  const snapshot = deriveProject(raw, configFixture(), { strategy: strategy(), queueState: {
+    order: [32, 37], placements: { 32: placement(), 37: placement() },
+  } });
+  assert.deepEqual(snapshot.queue.todo.map((row) => row.number), [32, 50, 37]);
+  assert.equal(snapshot.queue.todo[1].reason, "By goal priority: Core is ranked 2");
+});
+
+test("queue proposal for an unranked goal goes last", () => {
+  const raw = rawFixture();
+  addItem(raw, 50, 8);
+  const snapshot = deriveProject(raw, configFixture(), { strategy: strategy(["Release path", "Core", "Quiet lane"]), queueState: {
+    order: [37], placements: { 37: placement() },
+  } });
+  assert.deepEqual(snapshot.queue.todo.map((row) => row.number), [37, 50]);
+  assert.equal(snapshot.queue.todo[1].reason, "New, not yet placed");
+});
+
+test("snapshot never reorders confirmed items", () => {
+  const raw = rawFixture();
+  raw.issues.find((issue) => issue.number === 32).labels = ["ready-room:approved"];
+  const snapshot = deriveProject(raw, configFixture(), { strategy: strategy(["Stretch", "Quiet lane", "Core", "Release path"]), queueState: {
+    order: [37, 32], placements: { 37: placement("Quiet lane first"), 32: placement("Release path next") },
+  } });
+  assert.deepEqual(snapshot.queue.todo.map((row) => row.number), [37, 32]);
+  assert.deepEqual(snapshot.queue.todo.map((row) => row.reason), ["Quiet lane first", "Release path next"]);
+});
+
+test("item leaving and re-entering To do receives a fresh proposal", () => {
+  const raw = rawFixture();
+  const state = { order: [37], placements: { 37: placement("Confirmed Trailhead position") } };
+  raw.issues.find((issue) => issue.number === 37).labels = ["ready-room:declined"];
+  const left = deriveProject(raw, configFixture(), { queueState: state, strategy: strategy() });
+  assert.deepEqual(left.queue.todo, []);
+  assert.deepEqual(left.queueState, { order: [], placements: {} });
+  raw.issues.find((issue) => issue.number === 37).labels = ["ready-room:approved"];
+  const returned = deriveProject(raw, configFixture(), { queueState: left.queueState, strategy: strategy() });
+  assert.equal(returned.queue.todo[0].number, 37);
+  assert.equal(returned.queue.todo[0].proposed, true);
+  assert.equal(returned.queue.todo[0].moved, false);
+});
+
+test("NO_MILESTONES reports an empty roadmap", () => {
+  const rawWithoutMilestones = rawFixture();
+  rawWithoutMilestones.issues = rawWithoutMilestones.issues.filter((issue) => !issue.labels.includes("ready-room:milestone"));
+  assert(deriveProject(rawWithoutMilestones, configFixture()).gaps.some((gap) => gap.code === "NO_MILESTONES"));
+});
+
+test("STRATEGY_MISSING reports an absent prioritization strategy", () => {
+  assert(deriveProject(rawFixture(), configFixture()).gaps.some((gap) => gap.code === "STRATEGY_MISSING"));
+});
+
+test("STRATEGY_GOAL_UNRANKED reports an open lane missing from the ranking", () => {
+  const unranked = deriveProject(rawFixture(), configFixture(), { strategy: strategy(["Release path"]) });
+  assert(unranked.gaps.some((gap) => gap.code === "STRATEGY_GOAL_UNRANKED"));
+});
+
+test("STRATEGY_GOAL_FINISHED reports a ranked lane with no open milestone", () => {
+  const rawWithClosedLane = rawFixture();
+  addItem(rawWithClosedLane, 50, 1);
+  rawWithClosedLane.issues.push({
+    number: 99, title: "Trailhead archived milestone", url: "https://github.com/example-org/trailhead/issues/99",
+    state: "CLOSED", closedAt: "2026-11-30T00:00:00.000Z", updatedAt: "2026-11-30T00:00:00.000Z",
+    body: "## Done means\nComplete.\n\n## Belongs here\nRoadmap work.\n\n## Does not belong\nOther work.\n\n## Lane\nArchived",
+    labels: ["ready-room:milestone", "ready-room:gate"], parent: null, subIssues: [], blockedBy: [], blocking: [], comments: [], crossReferences: [],
+  });
+  const fullRanking = ["Release path", "Core", "Quiet lane", "Stretch", "Archived"];
+  const finished = deriveProject(rawWithClosedLane, configFixture(), { strategy: strategy(fullRanking) });
+  assert(finished.gaps.some((gap) => gap.code === "STRATEGY_GOAL_FINISHED" && gap.ref === "lane Archived"));
+});
+
+test("STRATEGY_NAMES_CLOSED_MILESTONE reports a closed milestone named in Direction", () => {
+  const closedReference = deriveProject(rawFixture(), configFixture(), { strategy: strategy(undefined, "The route follows milestone #92.") });
+  assert(closedReference.gaps.some((gap) => gap.code === "STRATEGY_NAMES_CLOSED_MILESTONE" && gap.ref === "milestone #92"));
+});
+
+test("QUEUE_ORDER_STALE reports a blocked item ahead of three unblocked items", () => {
+  const raw = rawFixture();
+  addItem(raw, 50, 1, { body: "- [ ] 1. Wait for the dependency (blocked by #51)" });
+  addItem(raw, 51, 1, { labels: ["ready-room:declined"] });
+  addItem(raw, 52, 1);
+  addItem(raw, 53, 1);
+  addItem(raw, 54, 1);
+  const queueState = { order: [50, 52, 53, 54], placements: Object.fromEntries([50, 52, 53, 54].map((number) => [number, placement()])) };
+  const snapshot = deriveProject(raw, configFixture(), { queueState, strategy: strategy() });
+  assert(snapshot.gaps.some((gap) => gap.code === "QUEUE_ORDER_STALE" && gap.ref === "issue #50"));
+});
+
+test("offStrategy appears only when higher-priority ready work exceeds strategySlack", () => {
+  function offStrategySnapshot(readyCount) {
+    const raw = rawFixture();
+    addItem(raw, 49, 3, { body: "- [ ] 1. Build the core sample", crossReferences: [149] });
+    raw.lanesByIssue[49] = "Core";
+    raw.pullRequests.push({
+      number: 149, title: "Build the core sample", url: "https://github.com/example-org/trailhead/pull/149",
+      state: "OPEN", isDraft: true, isInMergeQueue: false, baseRefName: "main", mergedAt: null,
+      updatedAt: "2026-12-01T21:00:00.000Z", body: "Part of #49: items 1", reviews: { totalCount: 0 }, comments: [], timelineItems: [],
+      reviewRequests: { totalCount: 0, nodes: [] },
+    });
+    for (let index = 0; index < readyCount; index++) addItem(raw, 50 + index, 1);
+    const config = configFixture();
+    config.watch.strategySlack = 2;
+    return deriveProject(raw, config, { strategy: strategy() });
+  }
+  assert.equal(offStrategySnapshot(1).watch.offStrategy.length, 0);
+  assert.equal(offStrategySnapshot(2).watch.offStrategy.length, 0);
+  const above = offStrategySnapshot(3);
+  assert.equal(above.watch.offStrategy.length, 1);
+  assert.equal(above.watch.offStrategy[0].lane, "Core");
+  assert.equal(above.watch.offStrategy[0].higherPriorityItems, 3);
+  assert.equal(above.watch.offStrategy[0].nextStep, "");
+});
+
+test("snapshot changes are measured from the snapshot saved with the last briefing", () => {
+  const baseline = structuredClone(snapshotFixture());
+  baseline.takenAt = "2026-12-01T18:00:00.000Z";
+  const route = baseline.items.find((item) => item.number === 18);
+  route.entries.find((entry) => entry.id === 1).stage = "review";
+  route.entries.find((entry) => entry.id === 2).stage = "building";
+  baseline.items = baseline.items.filter((item) => item.number !== 37);
+  baseline.items.push({ number: 999, entries: [] });
+  const raw = rawFixture();
+  raw.changes = { since: "wrong baseline", entriesDone: ["ignored"], stageMoves: [], added: [], removed: [], splits: [] };
+  const snapshot = deriveProject(raw, configFixture(), { briefingSnapshot: baseline });
+  assert.equal(snapshot.changes.since, baseline.takenAt);
+  assert(snapshot.changes.entriesDone.some((entry) => entry.number === 18 && entry.entry === 2));
+  assert(snapshot.changes.stageMoves.some((move) => move.number === 18 && move.entry === 1 && move.from === "review" && move.to === "not_started"));
+  assert(snapshot.changes.stageMoves.some((move) => move.number === 18 && move.entry === 2 && move.from === "building" && move.to === "on_main"));
+  assert.deepEqual(snapshot.changes.added, [37]);
+  assert.deepEqual(snapshot.changes.removed, [999]);
+  assert.deepEqual(snapshot.changes.entriesDone.some((entry) => entry === "ignored"), false);
 });
 
 test("4.8 map layout: lane order, gate depth, workstream spans, and stretch start", () => {

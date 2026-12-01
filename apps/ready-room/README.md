@@ -1,14 +1,14 @@
 # Ready Room
 
-Ready Room reads a GitHub roadmap and creates a local snapshot for a roadmap page planned in a later slice.
-Slice 1 includes the GitHub reader, derivation rules, local snapshot store, checker, and command line.
+Ready Room reads a GitHub roadmap and saves a local snapshot for the command line and a later roadmap page.
+Its snapshot keeps a maintainer-owned Queue order and prioritization strategy beside the GitHub facts.
 It never writes to GitHub.
 
 ## Roles
 
-Operators read the snapshot and use its status, queue, watch list, and roadmap lanes.
-Maintainers initialize a project, refresh its snapshot, check contract gaps, and read item charters.
-Orchestrators register work through the roadmap's GitHub conventions and use the checker to inspect the resulting contract.
+Operators own the prioritization strategy and approve changes to it.
+Maintainers refresh the snapshot, review changes and watch signals, keep notes, and prepare briefings.
+Orchestrators register work through the GitHub conventions and inspect the resulting contract.
 
 ## Requirements and installation
 
@@ -27,7 +27,6 @@ The installer creates an owned `ready-room` launcher and a versioned local runti
 Add the installer's `bin` directory to `PATH`.
 Installation does not log in to GitHub or enable any service.
 No CMUX registration, session enrollment, or shared worker applies to this local reader.
-
 Print the installed setup guide with `ready-room guide --print`.
 Guide printing works outside Git and does not inspect or create state.
 
@@ -35,18 +34,19 @@ Guide printing works outside Git and does not inspect or create state.
 
 State defaults to `$XDG_DATA_HOME/starfleet-ai/ready-room`, or `~/.local/share/starfleet-ai/ready-room` when XDG_DATA_HOME is unset.
 Set `READY_ROOM_HOME` or pass `--state DIR` to select another state root.
-Each project has a directory containing `config.json`, `snapshot.json`, and, after a refresh, `snapshot.prev.json`.
+Each project stores `config.json`, `prioritization-strategy.md`, `prioritization-strategy.prev.md`, `snapshot.json`, `snapshot.prev.json`, `snapshot.briefing.json`, `briefing.json`, `notes.json`, and `queue.json` as needed.
 State directories must be outside Git repositories.
 The doctor reads state without creating directories, locks, or files.
+The prioritization strategy and Queue order are local state and are never copied into the repository.
 
 ## Read and check a roadmap
 
 Create a local project configuration with `ready-room init --project trailhead --repo example-org/trailhead`.
 Review `config.json` and add the project's lane, review, notification, and time-zone settings.
-Run `ready-room doctor --project trailhead` to inspect the local setup without changing it.
+Run `ready-room doctor --project trailhead` to inspect local setup without changing it.
 Run `ready-room snapshot --project trailhead` to read GitHub and save the current snapshot.
-Run `ready-room check --project trailhead` to perform a fresh read and report contract gaps without writing state.
-Run `ready-room show --project trailhead` for a summary, or add `queue`, `milestone N`, or `item N` for a focused view.
+Run `ready-room check --project trailhead` to perform a fresh read and report contract gaps without saving state.
+Run `ready-room show --project trailhead` for a summary, or add `queue`, `strategy`, `milestone N`, or `item N` for a focused view.
 Pass `--json` to commands that print data when a structured result is needed.
 
 A snapshot reads open and closed issues carrying any configured Ready Room label, then follows sub-issue trees under milestone-labeled issues to any depth.
@@ -54,11 +54,32 @@ It reads pull requests referenced by those issues' cross-reference events or by 
 Unlabelled issues outside those trees and pull requests without one of those references are never read.
 Blocker issues outside those trees are not queried for their own details.
 
-## Limits in this slice
+## Queue and prioritization strategy
+
+The Queue stores issue numbers in pickup order and records a reason, proposal status, and moved status for each item.
+A snapshot proposes a position only for a newly eligible To do item and keeps every existing position.
+Run `ready-room queue confirm ISSUE...` to accept a proposed place or `ready-room queue move ISSUE --last --reason TEXT` to set a maintainer-owned place.
+Run `ready-room next --project trailhead --lane "Release path"` to find the next unblocked item available to that lane.
+
+The prioritization strategy is a local Markdown file with a numbered goal ranking and a Direction paragraph.
+Run `ready-room strategy show --project trailhead` to read it and `ready-room strategy path --project trailhead` to find its path.
+After the operator approves a change, run `ready-room strategy set --project trailhead --file "$XDG_CONFIG_HOME/trailhead-priorities.md" --approved-by "Trailhead operator"`.
+The previous strategy file is kept as `prioritization-strategy.prev.md`.
+
+## Maintainer briefing routine
+
+Run `ready-room snapshot --project trailhead` to refresh the roadmap facts and propose new Queue positions.
+Read `snapshot.json`'s `changes`, `watch`, and `gaps` fields, then inspect the Queue and prioritization strategy with the `show` commands.
+Record the next step for an issue with `ready-room note 37 --project trailhead --next "Review the route map"`.
+Set the briefing prose with `ready-room briefing set --project trailhead --progress "Mapped the sample route" --focus "Review issue 37" --scope "No scope changes."`.
+Render the briefing with `ready-room briefing render --project trailhead`.
+The briefing renderer prints Progress, Focus, Needs your attention, Scope changes, and one line for each lane.
+
+## Limits
 
 The GitHub reader uses the caller's existing `gh` login and does not read or store a token.
 The checker and snapshot reader do not edit issues, labels, comments, project fields, or pull requests.
-The browser page, server, conversations, operator decisions, GitHub write commands, and briefing workflow are later slices.
+The server and browser page are part of the next pass.
 GitHub's `isInMergeQueue` field and the project field value fragments have not been verified against a live schema.
 If either query is rejected, the error names its query constant so the integration shape can be corrected.
 

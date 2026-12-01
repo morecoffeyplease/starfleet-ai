@@ -1,7 +1,7 @@
 # Ready Room snapshot
 
 The snapshot is a derived, versioned read of one configured GitHub project.
-The browser and local views read this file and local state rather than querying GitHub directly.
+The command line and later browser views read this file and local state rather than querying GitHub directly.
 
 Each read includes open and closed issues carrying any configured Ready Room label.
 It follows sub-issue trees under milestone-labeled issues to any depth, including unlabelled descendants.
@@ -18,15 +18,16 @@ Blocker issues outside those trees are not queried for their own details.
 | `project` | The configured project name. |
 | `milestones` | Milestone charter, dependency, lane, count, status, and layout records. |
 | `items` | Items assigned to their nearest milestone, including entries and blockers. |
-| `prs` | Candidate pull requests and their derived stage. |
+| `prs` | Candidate pull requests and their derived stages. |
 | `asks` | Configured asks with question, options, matching issue, and awaiting state. |
 | `lanes` | Lane names in configured order with current activity. |
-| `watch` | The four lists `stuck`, `bottleneck`, `quiet`, and `idleLane`. |
-| `queue` | Ordered issue lists `todo`, `inProgress`, and `done`. |
+| `strategy` | Prioritization strategy path, ranking, direction, update time, and approver. |
+| `watch` | The five lists `stuck`, `bottleneck`, `quiet`, `idleLane`, and `offStrategy`. |
+| `queue` | To do placements with reasons and flags, plus in-progress and recently done issue numbers. |
 | `proposed` | Item numbers awaiting an operator decision. |
 | `parked` | Parked item numbers and their recorded destination. |
-| `changes` | Changes compared with the snapshot captured at the last briefing. |
-| `gaps` | Contract problems from a fresh read. |
+| `changes` | Changes compared with the snapshot captured when the last briefing was set. |
+| `gaps` | Contract problems from a fresh read with `code`, `ref`, and `message`. |
 
 ## Milestone fields
 
@@ -43,7 +44,8 @@ Each milestone has `number`, `title`, `url`, `kind`, `lane`, and `closed`.
 
 ## Item and entry fields
 
-Each item has `number`, `title`, `url`, `milestone`, `parent`, `lane`, `approval`, `pill`, `counts`, `total`, `blockers`, `closedAt`, and `entries`.
+Each item has `number`, `title`, `url`, `milestone`, `parent`, `lane`, `assigned`, `approval`, `pill`, `counts`, `total`, `blockers`, `closedAt`, and `entries`.
+`assigned` is true when the configured project lane field contains a lane for the issue.
 `entries` contains `id`, `text`, `stage`, optional `round` and `of`, `unverified`, `blocker`, `prs`, and unresolved `blockers`.
 An item without checkboxes has one entry with ID `0`.
 Its `counts` contains `not_started`, `building`, `review`, `landing`, `merged_other`, `on_integration`, and `on_main`.
@@ -76,7 +78,7 @@ An open milestone with no entry beyond `not_started` is `Not started`.
 An awaiting ask matching a milestone or one of its items makes it `Waiting on you` when no entry is in an open stage.
 The maintainer's blocker note supplies the `Blocked` milestone status.
 
-## Asks, watch list, and queue
+## Asks, watch list, and Queue
 
 An ask awaits the operator when its urgency is not `fyi` and its latest message is not from the operator.
 The first issue reference in the title is used only when the configured repository match string is present.
@@ -84,20 +86,35 @@ The ask question is the last non-empty line of the first message.
 Answer choices are first-message lines beginning with `A`, `B`, `C`, or `D` followed by `.`, `)`, or `**`.
 An unmatched awaiting ask has a null issue.
 
-The watch list contains exactly four signal lists.
+The watch list contains exactly five signal lists.
 `stuck` includes qualifying approved items with repeated merge queue entries or a final fix round.
 `bottleneck` contains up to three open items on which at least two other open items transitively depend.
 `quiet` identifies approved work with no visible activity for the configured interval.
-`idleLane` identifies a lane with no open-stage item and at least one approved, unblocked, unassigned item.
-Each watch row includes the related maintainer note as its next step.
+`idleLane` identifies a lane with no open-stage item and at least one approved, unblocked, unassigned To do item.
+`offStrategy` asks about an open item from a lower-ranked goal when another lane has more than `strategySlack` available items from a higher-ranked goal.
+Every watch row includes the related maintainer note as its next step.
 
-The to-do queue contains approved items without an open-stage entry.
-Its automatic rank favors no open blocker, milestones on the terminal path, items that free more work, and older issue numbers.
-The displayed to-do list reverses that rank so the next assignment is last.
-A maintainer queue move can override the automatic position and carries a reason in later slices.
-The in-progress queue contains items with an open-stage entry and places the closest-to-done items last.
-The done queue contains issues closed in the last 24 hours, newest first.
+`queue.todo` is a list of `{ number, reason, proposed, moved }` records in pickup order.
+`queue.inProgress` contains item numbers with an open-stage entry and places the closest-to-done items last.
+The in-progress order uses the fraction of entries on main, then the most advanced open stage.
+`queue.done` contains issues closed in the last 24 hours, newest first.
 Merged entries on an open item remain progress and are not listed as closed work.
+The stored `queue.json` order never changes existing positions during a snapshot.
+A new To do item goes before the first item it blocks, after other queued items in its milestone, after queued items from the same or a higher-ranked goal, or last, in that order.
+An item that leaves To do is removed from the stored order and is proposed again if it returns.
+`ready-room next` skips open blockers, parked items, proposed approvals, and unconfirmed Queue placements.
+
+## Changes and gaps
+
+`changes` has `since`, `entriesDone`, `stageMoves`, `added`, `removed`, and `splits`.
+When `snapshot.briefing.json` exists, `since` and the comparisons use that snapshot.
+`NO_MILESTONES` means no issue carries the `ready-room:milestone` label.
+`QUEUE_ORDER_STALE` means a blocked item is ahead of at least three unblocked items in the stored order.
+`STRATEGY_MISSING` means the project has no local prioritization strategy.
+`STRATEGY_GOAL_UNRANKED` means an open goal lane is missing from the ranking.
+`STRATEGY_GOAL_FINISHED` means a ranked lane has no open milestone.
+`STRATEGY_NAMES_CLOSED_MILESTONE` means the Direction paragraph refers to a closed milestone.
+The other gap codes are `PR_UNATTRIBUTED`, `ENTRY_UNNUMBERED`, `ENTRY_DUPLICATE_ID`, `MILESTONE_NO_KIND`, `MILESTONE_CHARTER_EMPTY`, `MILESTONE_NO_LANE`, `MILESTONE_NO_ITEMS`, `ITEM_UNCONFIRMED`, `ASK_NO_ISSUE`, `ROUND_COMMENT_MALFORMED`, `SPLIT_TOOK_NO_ENTRIES`, and `DEPENDENCY_CYCLE`.
 
 ## Map layout
 
@@ -111,5 +128,7 @@ An arrow leaving a `holdsChain` milestone is amber and says `holding the chain`.
 ## Write and retention behavior
 
 `ready-room snapshot` writes one `snapshot.json` and atomically copies the previous current file to `snapshot.prev.json`.
-The snapshot contains derived GitHub data and is local state, not a change to GitHub.
+It also saves the reconciled Queue order in `queue.json`.
 `ready-room check` derives the same data in memory and writes nothing.
+`ready-room briefing set` saves the three prose sections and copies the current snapshot to `snapshot.briefing.json`.
+The prioritization strategy, Queue, notes, and briefing are local state and are never written to GitHub.

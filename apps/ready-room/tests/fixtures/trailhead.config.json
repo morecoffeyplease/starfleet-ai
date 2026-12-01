@@ -33,7 +33,8 @@
   "watch": {
     "stuckHours": 6,
     "askHours": 2,
-    "mergeQueueAttempts": 3
+    "mergeQueueAttempts": 3,
+    "strategySlack": 2
   },
   "timeZone": "UTC"
 }

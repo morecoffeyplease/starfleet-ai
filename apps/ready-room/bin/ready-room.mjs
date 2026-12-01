@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { readProject } from "../lib/github.mjs";
 import { deriveProject, checkGaps } from "../lib/derive.mjs";
+import { parseStrategyText, readStrategy, strategyFileContents } from "../lib/strategy.mjs";
 import { atomicWrite, outsideGit, projectHome, readJson, saveSnapshot, starterConfig, stateRoot, validateConfig } from "../lib/store.mjs";
 
 export const COMMAND_TABLE = Object.freeze([
@@ -14,10 +15,15 @@ export const COMMAND_TABLE = Object.freeze([
   { name: "init", usage: "init --project NAME --repo OWNER/REPOSITORY", description: "Create a starter local project configuration." },
   { name: "snapshot", usage: "snapshot --project NAME", description: "Read GitHub and save a derived snapshot." },
   { name: "check", usage: "check --project NAME [--json]", description: "Read GitHub and print contract gaps without writing state." },
-  { name: "show", usage: "show --project NAME [milestone N | item N | queue] [--json]", description: "Read the saved snapshot in plain text or JSON." },
+  { name: "show", usage: "show --project NAME [milestone N | item N | queue | strategy] [--json]", description: "Read the saved snapshot in plain text or JSON." },
+  { name: "note", usage: "note ISSUE --project NAME --next TEXT [--blocked TEXT]", description: "Save a maintainer note for an issue." },
+  { name: "briefing", usage: "briefing set|render --project NAME", description: "Save briefing sections or render the current briefing." },
+  { name: "queue", usage: "queue move|confirm --project NAME", description: "Move queue items or confirm their proposed places." },
+  { name: "next", usage: "next --project NAME [--lane NAME]", description: "Find the next unblocked queue item for a lane." },
+  { name: "strategy", usage: "strategy show|path|set --project NAME [--file FILE --approved-by NAME]", description: "Read or update the prioritization strategy." },
 ]);
 
-const HELP = `Ready Room - a local GitHub roadmap reader\n\n${COMMAND_TABLE.map((command) => `${command.usage.padEnd(64)} ${command.description}`).join("\n")}\n\nOptions: --state DIR, --project NAME, --repo OWNER/REPOSITORY, --json, --help.\nState is local and must remain outside Git repositories.\n`;
+const HELP = `Ready Room - a local GitHub roadmap reader\n\n${COMMAND_TABLE.map((command) => `${command.usage.padEnd(64)} ${command.description}`).join("\n")}\n\nOptions include --state DIR, --project NAME, --repo OWNER/REPOSITORY, --next TEXT, --blocked TEXT, --progress TEXT, --focus TEXT, --scope TEXT, --before ISSUE, --after ISSUE, --first, --last, --reason TEXT, --lane NAME, --file FILE, --approved-by NAME, --json, and --help.\nState is local and must remain outside Git repositories.\n`;
 
 function parse(argv) {
   const { values, positionals } = parseArgs({
@@ -27,6 +33,9 @@ function parse(argv) {
     options: {
       state: { type: "string" }, project: { type: "string" }, repo: { type: "string" },
       json: { type: "boolean" }, print: { type: "boolean" }, help: { type: "boolean" },
+      next: { type: "string" }, blocked: { type: "string" }, progress: { type: "string" }, focus: { type: "string" }, scope: { type: "string" },
+      before: { type: "string" }, after: { type: "string" }, first: { type: "boolean" }, last: { type: "boolean" }, reason: { type: "string" },
+      lane: { type: "string" }, file: { type: "string" }, "approved-by": { type: "string" },
     },
   });
   return { values, positionals };
@@ -36,11 +45,108 @@ function printJson(value) {
   process.stdout.write(JSON.stringify(value, null, 2) + "\n");
 }
 
-function locateProject(flags) {
-  if (!flags.project) throw new Error("Use --project NAME.");
+function locateProject(flags, allowSingle = false) {
   const root = stateRoot(flags);
-  const directory = projectHome(root, flags.project);
-  return { root, directory, configFile: path.join(directory, "config.json") };
+  let project = flags.project;
+  if (!project && allowSingle) {
+    let projects = [];
+    try { projects = fs.readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+    if (projects.length === 1) project = projects[0];
+    else if (projects.length > 1) throw new Error("Several projects have local state; pass --project NAME.");
+  }
+  if (!project) throw new Error("Use --project NAME.");
+  const directory = projectHome(root, project);
+  return { root, directory, project, configFile: path.join(directory, "config.json") };
+}
+
+function stateFile(location, name) {
+  return path.join(location.directory, name);
+}
+
+function writeJsonState(directory, name, value) {
+  outsideGit(directory);
+  atomicWrite(path.join(directory, name), JSON.stringify(value, null, 2) + "\n");
+}
+
+function requireIssueNumber(value, label = "issue") {
+  const number = Number(value);
+  if (!Number.isInteger(number) || number <= 0) throw new Error(`Use a positive ${label} number.`);
+  return number;
+}
+
+function ageHours(timestamp) {
+  const parsed = Date.parse(timestamp || "");
+  return Number.isFinite(parsed) ? Math.max(0, Math.round((Date.now() - parsed) / 3600000 * 10) / 10) : null;
+}
+
+function snapshotStrategy(snapshot) {
+  if (!snapshot.strategy) throw new Error("The saved snapshot has no prioritization strategy.");
+  return snapshot.strategy;
+}
+
+function renderStrategy(strategy) {
+  const lines = ["Prioritization strategy", "Goals in priority order:"];
+  strategy.ranking.forEach((lane, index) => lines.push(`${index + 1}. ${lane}`));
+  lines.push("Direction:", strategy.direction || "Not written");
+  if (strategy.updatedAt) lines.push(`Updated: ${strategy.updatedAt}${strategy.approvedBy ? `; approved by ${strategy.approvedBy}` : ""}`);
+  return lines.join("\n");
+}
+
+function renderQueue(snapshot) {
+  const sections = [
+    ["todo", "To do"],
+    ["inProgress", "In progress"],
+    ["done", "Done in the last 24 hours"],
+  ];
+  const lines = [];
+  for (const [key, title] of sections) {
+    lines.push(`${title}:`);
+    for (const row of snapshot.queue[key] || []) {
+      const number = typeof row === "number" ? row : row.number;
+      const item = snapshot.items.find((candidate) => candidate.number === number);
+      const milestone = snapshot.milestones.find((candidate) => candidate.number === item?.milestone);
+      const description = item ? `#${number} ${item.title} (${milestone?.title || `milestone #${item.milestone}`})` : `#${number}`;
+      if (key === "todo" && typeof row === "object") {
+        const state = [row.proposed ? "Proposed" : "", row.moved ? "Moved" : ""].filter(Boolean).join(", ");
+        lines.push(`  ${description} - Why here: ${row.reason}${state ? ` [${state}]` : ""}`);
+      } else lines.push(`  ${description}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+function renderBriefing(snapshot, briefing) {
+  const attention = [];
+  for (const ask of snapshot.asks.filter((item) => item.awaiting))
+    attention.push(`- Ask: ${ask.title}${ask.question ? ` - ${ask.question}` : ""}`);
+  for (const [signal, rows] of Object.entries(snapshot.watch || {})) for (const row of rows) {
+    const reference = row.number ? `#${row.number} ${row.title}` : row.name || "";
+    attention.push(`- ${signal}: ${reference}${row.nextStep ? ` - ${row.nextStep}` : ""}`);
+  }
+  for (const gap of snapshot.gaps || []) attention.push(`- ${gap.code}: ${gap.ref} - ${gap.message}`);
+  const lines = [
+    `# ${snapshot.project} briefing`,
+    "",
+    "## Progress",
+    briefing.progress,
+    "",
+    "## Focus",
+    briefing.focus,
+    "",
+    "## Needs your attention",
+    attention.length ? attention.join("\n") : "Nothing needs your attention.",
+    "",
+    "## Scope changes",
+    briefing.scope,
+    "",
+    "## Lanes",
+  ];
+  for (const lane of snapshot.lanes || []) {
+    const item = snapshot.items.find((candidate) => candidate.number === lane.item);
+    lines.push(`- ${lane.name}: ${lane.pill}${item ? ` (#${item.number} ${item.title})` : ""}`);
+  }
+  return lines.join("\n");
 }
 
 function loadConfig(flags) {
@@ -69,10 +175,19 @@ function askData(config) {
   }
 }
 
-async function freshSnapshot(config) {
+async function freshSnapshot(location, config) {
   const raw = await readProject(config, ghRun);
   raw.asks = askData(config);
-  return deriveProject(raw, config);
+  raw.notes = { ...(raw.notes || {}), ...(readJson(path.join(location.directory, "notes.json")) || {}) };
+  const strategyFile = path.join(location.directory, "prioritization-strategy.md");
+  const strategy = readStrategy(strategyFile) || {
+    path: strategyFile, ranking: [], direction: "", updatedAt: "", approvedBy: "", exists: false,
+  };
+  return deriveProject(raw, config, {
+    queueState: readJson(path.join(location.directory, "queue.json")),
+    strategy,
+    briefingSnapshot: readJson(path.join(location.directory, "snapshot.briefing.json")),
+  });
 }
 
 function commandExists(command) {
@@ -116,9 +231,21 @@ function doctor(flags) {
     let snapshot = null, snapshotError = null;
     try { snapshot = readJson(path.join(location.directory, "snapshot.json")); }
     catch (error) { snapshotError = error.message; }
-    const taken = snapshot?.takenAt ? Date.parse(snapshot.takenAt) : NaN;
-    const ageHours = Number.isFinite(taken) ? Math.max(0, Math.round((Date.now() - taken) / 3600000 * 10) / 10) : null;
-    checks.push({ name: "snapshot", status: snapshot && Number.isFinite(taken) ? "ready" : "unknown", detail: snapshotError || (snapshot ? ageHours === null ? "Snapshot timestamp is invalid." : `Last read ${snapshot.takenAt} (${ageHours} hours ago).` : "No saved snapshot is present."), ageHours, next: snapshot && Number.isFinite(taken) ? "Run ready-room snapshot when a refresh is needed." : `Run ready-room snapshot --project ${flags.project} after setup.` });
+    const snapshotAge = ageHours(snapshot?.takenAt);
+    checks.push({ name: "snapshot", status: snapshot && snapshotAge !== null ? "ready" : "unknown", detail: snapshotError || (snapshot ? snapshotAge === null ? "Snapshot timestamp is invalid." : `Last read ${snapshot.takenAt} (${snapshotAge} hours ago).` : "No saved snapshot is present."), ageHours: snapshotAge, next: snapshot && snapshotAge !== null ? "Run ready-room snapshot when a refresh is needed." : `Run ready-room snapshot --project ${flags.project} after setup.` });
+    const strategyPath = stateFile(location, "prioritization-strategy.md");
+    let strategy = null, strategyError = null;
+    try { strategy = readStrategy(strategyPath); }
+    catch (error) { strategyError = error.message; }
+    checks.push({ name: "prioritization_strategy", status: strategy ? "ready" : "unknown", detail: strategyError || (strategy ? `Prioritization strategy exists at ${strategyPath}.` : "No prioritization strategy is present."), next: strategy ? "none" : `Run ready-room strategy set --project ${flags.project} --file FILE --approved-by NAME.` });
+    let briefing = null, briefingError = null, briefingSnapshot = null;
+    try { briefing = readJson(stateFile(location, "briefing.json")); }
+    catch (error) { briefingError = error.message; }
+    try { briefingSnapshot = readJson(stateFile(location, "snapshot.briefing.json")); }
+    catch (error) { briefingError ||= error.message; }
+    const briefingTimestamp = briefing?.updatedAt || briefingSnapshot?.takenAt || "";
+    const briefingAge = ageHours(briefingTimestamp);
+    checks.push({ name: "briefing", status: briefing && briefingAge !== null ? "ready" : "unknown", detail: briefingError || (briefing && briefingAge !== null ? `Last set ${briefingTimestamp} (${briefingAge} hours ago).` : "No saved briefing is present."), ageHours: briefingAge, next: briefing && briefingAge !== null ? "Run ready-room briefing set after the next snapshot when the briefing changes." : `Run ready-room briefing set --project ${flags.project} after the first snapshot.` });
     const commandCheck = (name, value) => {
       if (!value) return { name, status: "not_configured", detail: `No ${name === "asks_command" ? "asks" : "maintainer notification"} command is configured.`, next: "none" };
       const command = Array.isArray(value) ? value[0] : null;
@@ -130,6 +257,8 @@ function doctor(flags) {
   } else {
     checks.push({ name: "configuration", status: "unknown", detail: "No project was selected for inspection.", next: "Pass --project NAME or run ready-room init." });
     checks.push({ name: "snapshot", status: "unknown", detail: "No project was selected for inspection.", next: "Pass --project NAME." });
+    checks.push({ name: "prioritization_strategy", status: "unknown", detail: "No project was selected for inspection.", next: "Pass --project NAME." });
+    checks.push({ name: "briefing", status: "unknown", detail: "No project was selected for inspection.", next: "Pass --project NAME." });
     checks.push({ name: "asks_command", status: "not_configured", detail: "No project was selected for inspection.", next: "none" });
     checks.push({ name: "maintainer_notify", status: "not_configured", detail: "No project was selected for inspection.", next: "none" });
   }
@@ -146,13 +275,22 @@ function humanDoctor(report) {
   console.log("Configured commands do not prove that GitHub, asks, or notifications were observed to work.");
 }
 
-function humanCheck(gaps) {
-  if (!gaps.length) {
-    console.log("Ready Room check: no contract gaps.");
+function humanCheck(snapshot) {
+  const gaps = checkGaps(snapshot);
+  if (gaps.some((gap) => gap.code === "NO_MILESTONES")) {
+    console.log("The roadmap is empty; add an issue with the ready-room:milestone label.");
     return;
   }
-  console.log(`Ready Room check: ${gaps.length} contract gap${gaps.length === 1 ? "" : "s"}.`);
-  for (const gap of gaps) console.log(`${gap.code} - ${gap.ref}: ${gap.message}`);
+  if (!gaps.length) {
+    console.log("Ready Room check: no contract gaps.");
+  } else {
+    console.log(`Ready Room check: ${gaps.length} contract gap${gaps.length === 1 ? "" : "s"}.`);
+    for (const gap of gaps) console.log(`${gap.code} - ${gap.ref}: ${gap.message}`);
+  }
+  if (snapshot.queueProposals?.length) {
+    console.log("Queue proposals:");
+    for (const proposal of snapshot.queueProposals) console.log(`#${proposal.number} - ${proposal.reason}`);
+  }
 }
 
 function humanShow(value) {
@@ -194,21 +332,158 @@ export async function main(argv = process.argv.slice(2)) {
       if (flags.json) printJson(result); else console.log(`Initialized project ${config.name} for ${config.repo}.`);
       return 0;
     }
-    const location = locateProject(flags);
+    const location = locateProject(flags, ["note", "briefing", "queue", "next", "strategy"].includes(command));
     if (command === "snapshot") {
       const { config } = loadConfig(flags);
-      const snapshot = await freshSnapshot(config);
+      const snapshot = await freshSnapshot(location, config);
+      writeJsonState(location.directory, "queue.json", snapshot.queueState);
       saveSnapshot(location.directory, snapshot);
       if (flags.json) printJson(snapshot); else console.log(`Saved snapshot for ${snapshot.project}: ${snapshot.items.length} items and ${snapshot.gaps.length} contract gaps.`);
       return 0;
     }
     if (command === "check") {
       const { config } = loadConfig(flags);
-      const snapshot = await freshSnapshot(config);
+      const snapshot = await freshSnapshot(location, config);
       const gaps = checkGaps(snapshot);
-      if (flags.json) printJson({ gaps, gapCounts: Object.fromEntries([...new Set(gaps.map((gap) => gap.code))].sort().map((code) => [code, gaps.filter((gap) => gap.code === code).length])) });
-      else humanCheck(gaps);
+      if (flags.json) printJson({
+        gaps,
+        gapCounts: Object.fromEntries([...new Set(gaps.map((gap) => gap.code))].sort().map((code) => [code, gaps.filter((gap) => gap.code === code).length])),
+        queueProposals: snapshot.queueProposals || [],
+      });
+      else humanCheck(snapshot);
       return gaps.length ? 3 : 0;
+    }
+    if (command === "note") {
+      const issue = requireIssueNumber(positionals[1]);
+      if (!flags.next?.trim()) throw new Error("Use --next TEXT with a non-empty next step.");
+      outsideGit(location.directory);
+      const file = stateFile(location, "notes.json");
+      const notes = readJson(file) || {};
+      const note = { next: flags.next.trim(), ...(flags.blocked?.trim() ? { blocked: flags.blocked.trim() } : {}), updatedAt: new Date().toISOString() };
+      notes[issue] = note;
+      writeJsonState(location.directory, "notes.json", notes);
+      if (flags.json) printJson({ number: issue, ...note }); else console.log(`Saved maintainer note for #${issue}.`);
+      return 0;
+    }
+    if (command === "briefing") {
+      const action = positionals[1];
+      if (action === "set") {
+        for (const [flag, value] of [["--progress", flags.progress], ["--focus", flags.focus], ["--scope", flags.scope]])
+          if (!value?.trim()) throw new Error(`Use ${flag} TEXT with a non-empty section.`);
+        const snapshotFile = stateFile(location, "snapshot.json");
+        if (!fs.existsSync(snapshotFile)) throw new Error(`No saved snapshot for project ${location.project}. Run ready-room snapshot --project ${location.project}.`);
+        const snapshotBytes = fs.readFileSync(snapshotFile);
+        const briefing = {
+          progress: flags.progress.trim(),
+          focus: flags.focus.trim(),
+          scope: flags.scope.trim(),
+          updatedAt: new Date().toISOString(),
+        };
+        outsideGit(location.directory);
+        atomicWrite(stateFile(location, "snapshot.briefing.json"), snapshotBytes);
+        writeJsonState(location.directory, "briefing.json", briefing);
+        if (flags.json) printJson(briefing); else console.log(`Saved briefing for ${location.project}.`);
+        return 0;
+      }
+      if (action === "render") {
+        const snapshot = readJson(stateFile(location, "snapshot.json"));
+        const briefing = readJson(stateFile(location, "briefing.json"));
+        if (!snapshot || !briefing) throw new Error(`No saved briefing for project ${location.project}. Run ready-room briefing set --project ${location.project} after a snapshot.`);
+        const markdown = renderBriefing(snapshot, briefing);
+        if (flags.json) printJson({ markdown }); else process.stdout.write(`${markdown}\n`);
+        return 0;
+      }
+      throw new Error("Use briefing set or briefing render.");
+    }
+    if (command === "queue") {
+      const action = positionals[1];
+      const file = stateFile(location, "queue.json");
+      const queue = readJson(file);
+      if (!queue || !Array.isArray(queue.order)) throw new Error(`No stored queue for project ${location.project}. Run ready-room snapshot --project ${location.project}.`);
+      queue.placements ||= {};
+      if (action === "confirm") {
+        const numbers = positionals.slice(2).map((value) => requireIssueNumber(value));
+        if (!numbers.length) throw new Error("Use queue confirm ISSUE...");
+        for (const number of numbers) {
+          const placement = queue.placements[number];
+          if (!queue.order.includes(number) || !placement?.proposed) throw new Error(`#${number} does not have a proposed queue place to confirm.`);
+          placement.proposed = false;
+        }
+        writeJsonState(location.directory, "queue.json", queue);
+        const result = { confirmed: numbers, order: queue.order };
+        if (flags.json) printJson(result); else console.log(`Confirmed queue place for ${numbers.map((number) => `#${number}`).join(", ")}.`);
+        return 0;
+      }
+      if (action === "move") {
+        const number = requireIssueNumber(positionals[2]);
+        const reason = flags.reason?.trim();
+        if (!reason) throw new Error("Use --reason TEXT when moving a queue item.");
+        const destinations = [flags.before !== undefined, flags.after !== undefined, Boolean(flags.first), Boolean(flags.last)].filter(Boolean).length;
+        if (destinations !== 1) throw new Error("Choose exactly one of --before ISSUE, --after ISSUE, --first, or --last.");
+        const currentIndex = queue.order.indexOf(number);
+        if (currentIndex < 0) throw new Error(`#${number} is not in the stored queue.`);
+        const target = flags.before !== undefined ? requireIssueNumber(flags.before) : flags.after !== undefined ? requireIssueNumber(flags.after) : null;
+        if (target === number) throw new Error("A queue item cannot be moved relative to itself.");
+        if (target !== null && !queue.order.includes(target)) throw new Error(`#${target} is not in the stored queue.`);
+        queue.order.splice(currentIndex, 1);
+        let index = queue.order.length;
+        if (flags.first) index = 0;
+        else if (target !== null) index = queue.order.indexOf(target) + (flags.after !== undefined ? 1 : 0);
+        queue.order.splice(index, 0, number);
+        queue.placements[number] = { reason, proposed: false, moved: true };
+        writeJsonState(location.directory, "queue.json", queue);
+        const result = { number, order: queue.order, placement: queue.placements[number] };
+        if (flags.json) printJson(result); else console.log(`Moved #${number} in the queue: ${reason}`);
+        return 0;
+      }
+      throw new Error("Use queue move or queue confirm.");
+    }
+    if (command === "next") {
+      const snapshot = readJson(stateFile(location, "snapshot.json"));
+      if (!snapshot) throw new Error(`No saved snapshot for project ${location.project}. Run ready-room snapshot --project ${location.project}.`);
+      const item = (snapshot.queue?.todo || []).find((row) => {
+        const candidate = snapshot.items.find((entry) => entry.number === row.number);
+        if (!candidate || row.proposed || candidate.approval === "proposed" || candidate.approval === "parked") return false;
+        if ((candidate.blockers || []).some((blocker) => !blocker.satisfied)) return false;
+        if (flags.lane && candidate.assigned && candidate.lane !== flags.lane) return false;
+        return true;
+      });
+      const result = item ? snapshot.items.find((candidate) => candidate.number === item.number) : null;
+      if (flags.json) printJson({ item: result });
+      else if (!result) console.log("No ready item is available.");
+      else {
+        const milestone = snapshot.milestones.find((candidate) => candidate.number === result.milestone);
+        console.log(`#${result.number} ${result.title} (${milestone?.title || `milestone #${result.milestone}`})`);
+      }
+      return 0;
+    }
+    if (command === "strategy") {
+      const action = positionals[1];
+      const file = stateFile(location, "prioritization-strategy.md");
+      if (action === "path") {
+        if (flags.json) printJson({ path: file }); else console.log(file);
+        return 0;
+      }
+      if (action === "show") {
+        const strategy = readStrategy(file);
+      if (!strategy) throw new Error(`No prioritization strategy for project ${location.project}. Run ready-room strategy set --project ${location.project} --file FILE --approved-by NAME.`);
+        if (flags.json) printJson(strategy); else console.log(renderStrategy(strategy));
+        return 0;
+      }
+      if (action === "set") {
+        if (!flags.file || !flags["approved-by"]?.trim()) throw new Error("Use --file FILE --approved-by NAME.");
+        if (/[\r\n]/.test(flags["approved-by"])) throw new Error("--approved-by must be one line.");
+        const source = fs.readFileSync(path.resolve(flags.file), "utf8");
+        parseStrategyText(source);
+        const updatedAt = new Date().toISOString();
+        outsideGit(location.directory);
+        if (fs.existsSync(file)) atomicWrite(stateFile(location, "prioritization-strategy.prev.md"), fs.readFileSync(file));
+        atomicWrite(file, strategyFileContents(source, flags["approved-by"].trim(), updatedAt));
+        const strategy = readStrategy(file);
+        if (flags.json) printJson(strategy); else console.log(`Saved prioritization strategy approved by ${strategy.approvedBy}.`);
+        return 0;
+      }
+      throw new Error("Use strategy show, strategy path, or strategy set.");
     }
     const snapshot = readJson(path.join(location.directory, "snapshot.json"));
     if (!snapshot) throw new Error(`No saved snapshot for project ${flags.project}. Run ready-room snapshot --project ${flags.project}.`);
@@ -217,19 +492,12 @@ export async function main(argv = process.argv.slice(2)) {
     if (kind === "milestone") selected = snapshot.milestones.find((item) => item.number === Number(positionals[2]));
     else if (kind === "item") selected = snapshot.items.find((item) => item.number === Number(positionals[2]));
     else if (kind === "queue") selected = { project: snapshot.project, queue: snapshot.queue };
-    else if (kind !== "summary") throw new Error("Use show [milestone N | item N | queue].");
+    else if (kind === "strategy") selected = snapshotStrategy(snapshot);
+    else if (kind !== "summary") throw new Error("Use show [milestone N | item N | queue | strategy].");
     if (!selected) throw new Error(`${kind} not found in snapshot.`);
     if (flags.json) printJson(selected);
-    else if (kind === "queue") {
-      for (const [section, numbers] of Object.entries(snapshot.queue)) {
-        const title = section === "todo" ? "To do" : section === "inProgress" ? "In progress" : "Done in the last 24 hours";
-        console.log(`${title}:`);
-        for (const number of numbers) {
-          const item = snapshot.items.find((candidate) => candidate.number === number);
-          console.log(`  ${item ? `#${number} ${item.title}` : `#${number}`}`);
-        }
-      }
-    }
+    else if (kind === "queue") console.log(renderQueue(snapshot));
+    else if (kind === "strategy") console.log(renderStrategy(selected));
     else if (kind === "milestone") {
       console.log(`${selected.title} (#${selected.number})`);
       console.log(`Status: ${selected.pill}`);

@@ -26,9 +26,10 @@ A zero item count does not close a milestone.
 
 The milestone body carries these level-two headings, read verbatim: `## Done means`, `## Belongs here`, `## Does not belong`, and `## Lane`.
 It may also include `## Unlocked by` and `## Starts around`.
-The `## Lane` section contains one line with the swim-lane name.
+The `## Lane` section contains one line with the goal name.
 The `## Starts around` section contains one issue reference such as `#N`.
 That reference positions a workstream or stretch bar and is not a dependency.
+A roadmap may have several goals at once.
 
 ## Items and entries
 
@@ -68,3 +69,21 @@ A deferred marker has `ready-room: deferred` on its first line, then `by:` and `
 
 When the project review rule is `comment_prefix`, a pull request comment whose first line matches the configured pattern puts the pull request in the review stage.
 The default pattern is `^\**Round (\d+) of (\d+)`.
+
+## Local prioritization strategy
+
+The prioritization strategy is one Markdown file in the project's Ready Room state directory.
+It is not stored in GitHub and must stay outside Git repositories.
+Its `## Goals in priority order` section lists goal lane names exactly as they appear under milestone `## Lane` headings.
+Its `## Direction` section contains the operator's paragraph.
+The operator owns the wording, and the maintainer saves a change only after the operator approves it.
+When the ranking and Direction paragraph disagree, the paragraph wins and the maintainer raises the mismatch.
+
+## Stored Queue
+
+The Queue order is local state in `queue.json`, and index zero is the next item to assign.
+The first snapshot proposes a position for each newly eligible approved To do item.
+A snapshot removes items that leave To do and never reorders other items.
+Each placement has a reason, a proposed flag, and a moved flag.
+The proposal checks the item it blocks, its milestone's other queued items, the prioritization strategy ranking, and then the end of the Queue, in that order.
+`ready-room queue confirm` accepts a proposed place, while `ready-room queue move` records the maintainer's reason.

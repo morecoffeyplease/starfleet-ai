@@ -116,8 +116,211 @@ test("check prints the fixture gap codes, exits 3, and writes no state", (t) => 
   const codes = result.stdout.split(/\r?\n/).filter((line) => /^[A-Z_]+ - /.test(line)).map((line) => line.split(" - ")[0]);
   assert.deepEqual(codes, snapshotFixture().gaps.map((gap) => gap.code));
   assert.doesNotMatch(result.stdout, /Verify the sample route/);
+  assert.match(result.stdout, /Queue proposals:\n#37 - New, not yet placed/);
+  const json = runCli(["check", "--project", "trailhead", "--json", "--state", state], { cwd: temporary, env });
+  assert.equal(json.status, 3, json.stderr);
+  assert.deepEqual(JSON.parse(json.stdout).queueProposals, [{ number: 37, reason: "New, not yet placed" }]);
   assert.deepEqual(treeSnapshot(state), before);
   assert.equal(fs.existsSync(path.join(project, "snapshot.json")), false);
+});
+
+test("snapshot saves the prioritization strategy and reconciled Queue order", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-snapshot-queue-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const state = path.join(temporary, "state");
+  const project = path.join(state, "trailhead");
+  fs.mkdirSync(project, { recursive: true });
+  const config = configFixture();
+  config.asks.command = [process.execPath, path.join(TEST_ROOT, "tests/fake-asks.mjs")];
+  fs.writeFileSync(path.join(project, "config.json"), JSON.stringify(config, null, 2) + "\n");
+  const source = path.join(temporary, "strategy.md");
+  fs.writeFileSync(source, "## Goals in priority order\n1. Release path\n2. Core\n3. Quiet lane\n4. Stretch\n\n## Direction\nKeep the Trailhead map ready.\n");
+  const fakeBin = fakeGhDirectory(path.join(temporary, "fake-bin"));
+  const env = {
+    ...process.env,
+    READY_ROOM_FAKE_GH_FIXTURE: path.join(FIXTURES, "trailhead.raw.json"),
+    PATH: `${fakeBin}${path.delimiter}${process.env.PATH || ""}`,
+  };
+  const set = runCli(["strategy", "set", "--project", "trailhead", "--file", source, "--approved-by", "Trailhead operator", "--state", state], { cwd: temporary, env });
+  assert.equal(set.status, 0, set.stderr);
+  const first = runCli(["snapshot", "--project", "trailhead", "--state", state, "--json"], { cwd: temporary, env });
+  assert.equal(first.status, 0, first.stderr);
+  const snapshot = JSON.parse(first.stdout);
+  assert.deepEqual(snapshot.strategy.ranking, ["Release path", "Core", "Quiet lane", "Stretch"]);
+  assert.equal(snapshot.strategy.approvedBy, "Trailhead operator");
+  assert.deepEqual(snapshot.queue.todo, [{ number: 37, reason: "By goal priority: Quiet lane is ranked 3", proposed: true, moved: false }]);
+  const queue = JSON.parse(fs.readFileSync(path.join(project, "queue.json"), "utf8"));
+  assert.deepEqual(queue.order, [37]);
+  assert.equal(queue.placements[37].proposed, true);
+  const confirm = runCli(["queue", "confirm", "37", "--project", "trailhead", "--state", state]);
+  assert.equal(confirm.status, 0, confirm.stderr);
+  const second = runCli(["snapshot", "--project", "trailhead", "--state", state, "--json"], { cwd: temporary, env });
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(JSON.parse(second.stdout).queue.todo[0].proposed, false);
+  assert.deepEqual(JSON.parse(second.stdout).queue.todo.map((item) => item.number), [37]);
+});
+
+test("check reports an empty roadmap with one sentence naming the milestone label", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-no-milestones-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const state = path.join(temporary, "state");
+  const project = path.join(state, "trailhead");
+  fs.mkdirSync(project, { recursive: true });
+  fs.writeFileSync(path.join(project, "config.json"), JSON.stringify(configFixture(), null, 2) + "\n");
+  const empty = path.join(temporary, "empty.json");
+  fs.writeFileSync(empty, JSON.stringify({ issues: [], pullRequests: [], lanesByIssue: {}, asks: [] }) + "\n");
+  const env = { ...process.env, READY_ROOM_FAKE_GH_FIXTURE: empty, PATH: fakeGhDirectory(path.join(temporary, "fake-bin")) };
+  const result = runCli(["check", "--project", "trailhead", "--state", state], { cwd: temporary, env });
+  assert.equal(result.status, 3, result.stderr);
+  assert.equal(result.stdout, "The roadmap is empty; add an issue with the ready-room:milestone label.\n");
+});
+
+test("note saves the next step and optional blocker wording", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-note-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const state = path.join(temporary, "state");
+  const project = path.join(state, "trailhead");
+  fs.mkdirSync(project, { recursive: true });
+  const result = runCli(["note", "37", "--project", "trailhead", "--next", "Review the route map", "--blocked", "Waiting for the sample route", "--state", state, "--json"]);
+  assert.equal(result.status, 0, result.stderr);
+  const note = JSON.parse(result.stdout);
+  assert.equal(note.number, 37);
+  assert.equal(note.next, "Review the route map");
+  assert.equal(note.blocked, "Waiting for the sample route");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(project, "notes.json"), "utf8"))[37].next, "Review the route map");
+});
+
+test("show queue prints milestone names beside each issue", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-show-queue-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const state = path.join(temporary, "state");
+  const project = path.join(state, "trailhead");
+  fs.mkdirSync(project, { recursive: true });
+  fs.writeFileSync(path.join(project, "snapshot.json"), JSON.stringify(snapshotFixture(), null, 2) + "\n");
+  const result = runCli(["show", "--project", "trailhead", "queue", "--state", state]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /#37 Prepare the Trailhead map \(Trailhead quiet workstream\)/);
+  assert.match(result.stdout, /#18 Verify the sample route \(Trailhead entry gate\)/);
+  assert.match(result.stdout, /#38 Complete the sample checklist \(Trailhead quiet workstream\)/);
+});
+
+test("queue move requires a reason and stores a moved placement", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-queue-move-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const state = path.join(temporary, "state");
+  const project = path.join(state, "trailhead");
+  fs.mkdirSync(project, { recursive: true });
+  const queue = { order: [37, 32], placements: {
+    37: { reason: "New, not yet placed", proposed: true, moved: false },
+    32: { reason: "With the rest of Trailhead finish gate", proposed: false, moved: false },
+  } };
+  fs.writeFileSync(path.join(project, "queue.json"), JSON.stringify(queue, null, 2) + "\n");
+  const missing = runCli(["queue", "move", "37", "--project", "trailhead", "--last", "--state", state]);
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /--reason TEXT/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(project, "queue.json"), "utf8")), queue);
+  const moved = runCli(["queue", "move", "37", "--project", "trailhead", "--last", "--reason", "Put this after the finish gate", "--state", state, "--json"]);
+  assert.equal(moved.status, 0, moved.stderr);
+  assert.deepEqual(JSON.parse(moved.stdout), {
+    number: 37,
+    order: [32, 37],
+    placement: { reason: "Put this after the finish gate", proposed: false, moved: true },
+  });
+});
+
+test("queue confirm accepts proposed item places", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-queue-confirm-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const state = path.join(temporary, "state");
+  const project = path.join(state, "trailhead");
+  fs.mkdirSync(project, { recursive: true });
+  fs.writeFileSync(path.join(project, "queue.json"), JSON.stringify({
+    order: [37], placements: { 37: { reason: "New, not yet placed", proposed: true, moved: false } },
+  }, null, 2) + "\n");
+  const result = runCli(["queue", "confirm", "37", "--project", "trailhead", "--state", state, "--json"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { confirmed: [37], order: [37] });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(project, "queue.json"), "utf8")).placements[37], {
+    reason: "New, not yet placed", proposed: false, moved: false,
+  });
+});
+
+test("next with and without --lane skips blockers and approval proposals", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-next-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const state = path.join(temporary, "state");
+  const project = path.join(state, "trailhead");
+  fs.mkdirSync(project, { recursive: true });
+  const snapshot = snapshotFixture();
+  const sample = (number, lane, approval = "approved", blockers = []) => ({
+    number, title: `Trailhead sample ${number}`, milestone: 7, assigned: true, lane, approval, blockers,
+  });
+  snapshot.items = snapshot.items.filter((item) => ![25, 26, 37, 18].includes(item.number));
+  snapshot.items.push(
+    sample(37, "Quiet lane"),
+    sample(25, "Core", "proposed"),
+    sample(26, "Core", "parked"),
+    sample(18, "Core", "approved", [{ kind: "issue", number: 901, satisfied: false }]),
+    sample(50, "Core"),
+  );
+  snapshot.queue.todo = [25, 26, 18, 37, 50].map((number) => ({ number, reason: "Confirmed", proposed: false, moved: false }));
+  fs.writeFileSync(path.join(project, "snapshot.json"), JSON.stringify(snapshot, null, 2) + "\n");
+  const anyLane = runCli(["next", "--state", state, "--json"]);
+  assert.equal(anyLane.status, 0, anyLane.stderr);
+  assert.equal(JSON.parse(anyLane.stdout).item.number, 37);
+  const coreLane = runCli(["next", "--project", "trailhead", "--lane", "Core", "--state", state, "--json"]);
+  assert.equal(coreLane.status, 0, coreLane.stderr);
+  assert.equal(JSON.parse(coreLane.stdout).item.number, 50);
+});
+
+test("strategy set keeps exactly one previous version and show prints its content", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-strategy-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const state = path.join(temporary, "state");
+  const project = path.join(state, "trailhead");
+  fs.mkdirSync(project, { recursive: true });
+  const source = path.join(temporary, "strategy.md");
+  const contents = (direction) => `## Goals in priority order\n1. Release path\n2. Core\n\n## Direction\n${direction}\n`;
+  fs.writeFileSync(source, contents("Ship the route safely."));
+  const first = runCli(["strategy", "set", "--project", "trailhead", "--file", source, "--approved-by", "Trailhead operator", "--state", state]);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(fs.existsSync(path.join(project, "prioritization-strategy.prev.md")), false);
+  const firstSaved = fs.readFileSync(path.join(project, "prioritization-strategy.md"), "utf8");
+  fs.writeFileSync(source, contents("Keep the route easy to review."));
+  const second = runCli(["strategy", "set", "--project", "trailhead", "--file", source, "--approved-by", "Trailhead operator", "--state", state]);
+  assert.equal(second.status, 0, second.stderr);
+  const secondSaved = fs.readFileSync(path.join(project, "prioritization-strategy.md"), "utf8");
+  fs.writeFileSync(source, contents("Keep the route ready for launch."));
+  const third = runCli(["strategy", "set", "--project", "trailhead", "--file", source, "--approved-by", "Trailhead operator", "--state", state]);
+  assert.equal(third.status, 0, third.stderr);
+  assert.equal(fs.readFileSync(path.join(project, "prioritization-strategy.prev.md"), "utf8"), secondSaved);
+  assert.notEqual(secondSaved, firstSaved);
+  assert.equal(fs.readdirSync(project).filter((name) => /^prioritization-strategy(?:\.prev)?\.md$/.test(name)).length, 2);
+  const shown = runCli(["strategy", "show", "--project", "trailhead", "--state", state]);
+  assert.equal(shown.status, 0, shown.stderr);
+  assert.match(shown.stdout, /Prioritization strategy/);
+  assert.match(shown.stdout, /1\. Release path\n2\. Core/);
+  assert.match(shown.stdout, /Keep the route ready for launch\./);
+});
+
+test("briefing set captures the snapshot and render keeps the required section order", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-briefing-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const state = path.join(temporary, "state");
+  const project = path.join(state, "trailhead");
+  fs.mkdirSync(project, { recursive: true });
+  const snapshotText = JSON.stringify(snapshotFixture(), null, 2) + "\n";
+  fs.writeFileSync(path.join(project, "snapshot.json"), snapshotText);
+  const set = runCli(["briefing", "set", "--project", "trailhead", "--progress", "Completed route checks.", "--focus", "Review the next sample.", "--scope", "No scope changes.", "--state", state, "--json"]);
+  assert.equal(set.status, 0, set.stderr);
+  assert.equal(fs.readFileSync(path.join(project, "snapshot.briefing.json"), "utf8"), snapshotText);
+  const result = runCli(["briefing", "render", "--project", "trailhead", "--state", state]);
+  assert.equal(result.status, 0, result.stderr);
+  const markdown = result.stdout;
+  const headings = ["## Progress", "## Focus", "## Needs your attention", "## Scope changes", "## Lanes"].map((heading) => markdown.indexOf(heading));
+  assert(headings.every((index) => index >= 0));
+  assert.deepEqual(headings, [...headings].sort((a, b) => a - b));
+  assert.match(markdown, /- Release path: Active/);
 });
 
 test("doctor handles a malformed config as read-only diagnostic evidence", () => {
@@ -138,4 +341,27 @@ test("doctor handles a malformed config as read-only diagnostic evidence", () =>
   } finally {
     fs.rmSync(temporary, { recursive: true, force: true });
   }
+});
+
+test("doctor reports prioritization strategy and snapshot and briefing ages without writing", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-doctor-ages-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const state = path.join(temporary, "state");
+  const project = path.join(state, "trailhead");
+  fs.mkdirSync(project, { recursive: true });
+  fs.writeFileSync(path.join(project, "config.json"), JSON.stringify(configFixture(), null, 2) + "\n");
+  fs.writeFileSync(path.join(project, "snapshot.json"), JSON.stringify({ takenAt: "2026-12-01T20:00:00.000Z" }) + "\n");
+  fs.writeFileSync(path.join(project, "prioritization-strategy.md"), "## Goals in priority order\n1. Release path\n\n## Direction\nKeep the sample route ready.\n");
+  fs.writeFileSync(path.join(project, "briefing.json"), JSON.stringify({ updatedAt: "2026-12-01T19:00:00.000Z" }) + "\n");
+  const before = treeSnapshot(temporary);
+  const result = runCli(["doctor", "--project", "trailhead", "--state", state, "--json"], {
+    cwd: temporary,
+    env: { ...process.env, PATH: path.join(temporary, "empty-path") },
+  });
+  assert.equal(result.status, 4);
+  const checks = new Map(JSON.parse(result.stdout).checks.map((check) => [check.name, check]));
+  assert.equal(checks.get("prioritization_strategy").status, "ready");
+  assert.equal(typeof checks.get("snapshot").ageHours, "number");
+  assert.equal(typeof checks.get("briefing").ageHours, "number");
+  assert.deepEqual(treeSnapshot(temporary), before);
 });

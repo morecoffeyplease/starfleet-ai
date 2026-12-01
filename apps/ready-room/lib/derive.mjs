@@ -198,6 +198,8 @@ function buildItemRelations(items, issues, parents) {
     item.parent = parents.get(item.number) || item.milestone;
     const issue = issues.get(item.number);
     item._blockedBy = (issue.blockedBy || []).filter((blocker) => String(blocker.state).toUpperCase() === "OPEN").map((blocker) => blocker.number);
+    item._blocking = (issue.blocking || []).filter((blocked) => String(typeof blocked === "number" ? "OPEN" : blocked.state).toUpperCase() === "OPEN")
+      .map((blocked) => typeof blocked === "number" ? blocked : blocked.number);
   }
   return byNumber;
 }
@@ -335,24 +337,138 @@ function transitiveDependents(number, itemsByNumber) {
   return seen;
 }
 
-function onPathToTerminal(milestoneNumber, milestones) {
-  const dependedOn = new Set(milestones.flatMap((item) => item.waitsOn));
-  const terminals = milestones.filter((item) => !dependedOn.has(item.number));
-  const path = new Set();
-  for (const terminal of terminals) {
-    const stack = [terminal.number];
-    while (stack.length) {
-      const current = stack.pop();
-      if (path.has(current)) continue;
-      path.add(current);
-      const item = milestones.find((candidate) => candidate.number === current);
-      for (const dependency of item?.waitsOn || []) stack.push(dependency);
-    }
-  }
-  return path.has(milestoneNumber);
+function goalLane(item, milestonesByNumber) {
+  return milestonesByNumber.get(item.milestone)?.lane || "";
 }
 
-function deriveWatch(items, milestones, issues, prs, config, asks, now) {
+function isTodo(item) {
+  return item.approval === "approved" && !item.done && !item.entries.some((entry) => OPEN_STAGES.has(entry.stage));
+}
+
+function normalizeQueueState(value) {
+  const order = Array.isArray(value?.order) ? value.order.filter((number) => Number.isInteger(number) && number > 0) : [];
+  const uniqueOrder = [...new Set(order)];
+  const placements = value?.placements && typeof value.placements === "object" && !Array.isArray(value.placements)
+    ? value.placements
+    : {};
+  return { order: uniqueOrder, placements: { ...placements } };
+}
+
+export function reconcileQueue(items, milestones, storedQueue = null, strategy = null) {
+  const state = normalizeQueueState(storedQueue);
+  const eligible = items.filter(isTodo);
+  const byNumber = new Map(eligible.map((item) => [item.number, item]));
+  const milestonesByNumber = new Map(milestones.map((milestone) => [milestone.number, milestone]));
+  state.order = state.order.filter((number) => byNumber.has(number));
+  state.placements = Object.fromEntries(Object.entries(state.placements).filter(([number]) => state.order.includes(Number(number))));
+  const ranking = Array.isArray(strategy?.ranking) ? strategy.ranking : [];
+  const proposals = [];
+
+  for (const item of eligible.filter((candidate) => !state.order.includes(candidate.number)).sort((a, b) => a.number - b.number)) {
+    const blocking = state.order.find((number) => item._blocking?.includes(number) ||
+      byNumber.get(number)?.blockers.some((blocker) => blocker.number === item.number && !blocker.satisfied));
+    let index = state.order.length;
+    let reason = "New, not yet placed";
+    if (blocking !== undefined) {
+      index = state.order.indexOf(blocking);
+      reason = `Ahead of #${blocking}, which it blocks`;
+    } else {
+      const sameMilestone = state.order.filter((number) => byNumber.get(number)?.milestone === item.milestone);
+      if (sameMilestone.length) {
+        const lastIndex = Math.max(...sameMilestone.map((number) => state.order.indexOf(number)));
+        index = lastIndex + 1;
+        reason = `With the rest of ${milestonesByNumber.get(item.milestone)?.title || `#${item.milestone}`}`;
+      } else {
+        const lane = goalLane(item, milestonesByNumber);
+        const rank = ranking.indexOf(lane);
+        if (rank >= 0) {
+          const sameOrHigher = state.order.filter((number) => {
+            const otherLane = goalLane(byNumber.get(number), milestonesByNumber);
+            const otherRank = ranking.indexOf(otherLane);
+            return otherRank >= 0 && otherRank <= rank;
+          });
+          index = sameOrHigher.length
+            ? Math.max(...sameOrHigher.map((number) => state.order.indexOf(number))) + 1
+            : 0;
+          reason = `By goal priority: ${lane} is ranked ${rank + 1}`;
+        }
+      }
+    }
+    state.order.splice(index, 0, item.number);
+    state.placements[item.number] = { reason, proposed: true, moved: false };
+    proposals.push({ number: item.number, reason });
+  }
+
+  for (const number of state.order) {
+    const placement = state.placements[number];
+    state.placements[number] = placement && typeof placement === "object"
+      ? { reason: String(placement.reason || "Previously placed"), proposed: Boolean(placement.proposed), moved: Boolean(placement.moved) }
+      : { reason: "Previously placed", proposed: false, moved: false };
+  }
+  const todo = state.order.map((number) => {
+    const placement = state.placements[number];
+    return { number, reason: placement.reason, proposed: placement.proposed, moved: placement.moved };
+  });
+  return { queue: { todo }, state, proposals };
+}
+
+function validateStrategy(milestones, strategy, gaps) {
+  if (!strategy || strategy.exists === false) {
+    addGap(gaps, "STRATEGY_MISSING", "prioritization strategy", "Set a prioritization strategy for this project.");
+    return;
+  }
+  const ranking = strategy.ranking || [];
+  const openLanes = new Set(milestones.filter((milestone) => !milestone.closed).map((milestone) => milestone.lane).filter(Boolean));
+  for (const lane of openLanes) if (!ranking.includes(lane))
+    addGap(gaps, "STRATEGY_GOAL_UNRANKED", `lane ${lane}`, `Lane ${lane} has open milestones but is not ranked in the prioritization strategy.`);
+  for (const lane of ranking) if (!milestones.some((milestone) => !milestone.closed && milestone.lane === lane))
+    addGap(gaps, "STRATEGY_GOAL_FINISHED", `lane ${lane}`, `Ranked lane ${lane} has no open milestone.`);
+  const closedNumbers = new Set(milestones.filter((milestone) => milestone.closed).map((milestone) => milestone.number));
+  for (const match of String(strategy.direction || "").matchAll(/#(\d+)\b/g)) {
+    const number = Number(match[1]);
+    if (closedNumbers.has(number)) addGap(gaps, "STRATEGY_NAMES_CLOSED_MILESTONE", `milestone #${number}`, `The prioritization strategy direction refers to closed milestone #${number}.`);
+  }
+}
+
+function addQueueGaps(queue, items, gaps) {
+  const byNumber = new Map(items.map((item) => [item.number, item]));
+  const order = queue.todo.map((row) => row.number);
+  for (let index = 0; index < order.length; index++) {
+    const item = byNumber.get(order[index]);
+    if (!item?.blockers.length) continue;
+    const unblockedAfter = order.slice(index + 1).filter((number) => !byNumber.get(number)?.blockers.length).length;
+    if (unblockedAfter >= 3)
+      addGap(gaps, "QUEUE_ORDER_STALE", `issue #${item.number}`, `Blocked item #${item.number} sits ahead of ${unblockedAfter} unblocked items in the queue.`);
+  }
+}
+
+function deriveChanges(snapshot, baseline, fallback = {}) {
+  if (!baseline) return {
+    since: fallback.since || "",
+    entriesDone: fallback.entriesDone || [],
+    stageMoves: fallback.stageMoves || [],
+    added: fallback.added || [],
+    removed: fallback.removed || [],
+    splits: fallback.splits || [],
+  };
+  const priorItems = new Map((baseline.items || []).map((item) => [item.number, item]));
+  const currentItems = new Map(snapshot.items.map((item) => [item.number, item]));
+  const priorEntries = new Map((baseline.items || []).flatMap((item) => item.entries.map((entry) => [`${item.number}:${entry.id}`, entry])));
+  const entriesDone = [], stageMoves = [];
+  for (const item of snapshot.items) for (const entry of item.entries) {
+    const before = priorEntries.get(`${item.number}:${entry.id}`);
+    if (!before) continue;
+    if (before.stage !== "on_main" && entry.stage === "on_main") entriesDone.push({ number: item.number, entry: entry.id, text: entry.text });
+    if (before.stage !== entry.stage) stageMoves.push({ number: item.number, entry: entry.id, from: before.stage, to: entry.stage });
+  }
+  const added = [...currentItems.keys()].filter((number) => !priorItems.has(number)).sort((a, b) => a - b);
+  const removed = [...priorItems.keys()].filter((number) => !currentItems.has(number)).sort((a, b) => a - b);
+  const priorSplits = new Set((baseline.changes?.splits || []).map((entry) => JSON.stringify(entry)));
+  const splits = (fallback.splits || []).filter((entry) => !priorSplits.has(JSON.stringify(entry)));
+  return { since: baseline.takenAt || "", entriesDone, stageMoves, added, removed, splits };
+}
+
+function deriveWatch(items, milestones, issues, prs, config, asks, now, strategy) {
   const notes = new Map(Object.entries(issues).map(([number, issue]) => [Number(number), issue]));
   const stuck = [];
   for (const item of items) {
@@ -382,7 +498,7 @@ function deriveWatch(items, milestones, issues, prs, config, asks, now) {
     const latest = Math.max(0, ...dates);
     if (latest && nowMs - latest >= stuckMs) quiet.push({ number: item.number, title: item.title, label: "No visible activity", nextStep: issue?.next || "" });
   }
-  const lanes = [...new Set(milestones.map((milestone) => milestone.lane).filter(Boolean))];
+  const lanes = [...new Set(items.map((item) => item.lane).filter(Boolean))];
   const idleLane = [];
   for (const lane of lanes) {
     const laneItems = items.filter((item) => item.lane === lane);
@@ -390,19 +506,37 @@ function deriveWatch(items, milestones, issues, prs, config, asks, now) {
     const available = laneItems.find((item) => item.approval === "approved" && !item.blockers.length && item.entries.every((entry) => !entry.prs.length));
     if (available) idleLane.push({ name: lane, number: available.number, title: available.title, nextStep: notes.get(available.number)?.next || "" });
   }
-  return { stuck, bottleneck, quiet, idleLane };
+  const ranking = strategy?.ranking || [];
+  const milestoneByNumber = new Map(milestones.map((milestone) => [milestone.number, milestone]));
+  const strategySlack = Math.max(0, Number(config.watch?.strategySlack ?? 2));
+  const offStrategy = [];
+  for (const lane of lanes) {
+    const active = items.filter((item) => item.lane === lane && item.entries.some((entry) => OPEN_STAGES.has(entry.stage)));
+    for (const item of active) {
+      const itemGoal = goalLane(item, milestoneByNumber);
+      const itemRank = ranking.indexOf(itemGoal);
+      if (itemRank < 0) continue;
+      const available = items.filter((candidate) => {
+        const candidateRank = ranking.indexOf(goalLane(candidate, milestoneByNumber));
+        return candidateRank >= 0 && candidateRank < itemRank && isTodo(candidate) && !candidate.blockers.length &&
+          (!candidate.assigned || candidate.lane === lane);
+      }).length;
+      if (available > strategySlack) offStrategy.push({
+        lane,
+        number: item.number,
+        title: item.title,
+        goal: itemGoal,
+        higherPriorityItems: available,
+        nextStep: notes.get(item.number)?.next || "",
+      });
+    }
+  }
+  return { stuck, bottleneck, quiet, idleLane, offStrategy };
 }
 
-function deriveQueue(items, milestones, now) {
+function deriveQueue(items, milestones, now, storedQueue, strategy) {
   const byNumber = new Map(items.map((item) => [item.number, item]));
-  const todo = items.filter((item) => item.approval === "approved" && !item.done && !item.entries.some((entry) => OPEN_STAGES.has(entry.stage)));
-  const rank = (item) => [item.blockers.length ? 1 : 0, onPathToTerminal(item.milestone, milestones) ? 0 : 1, -transitiveDependents(item.number, byNumber).size, item.number];
-  todo.sort((a, b) => {
-    const left = rank(a), right = rank(b);
-    for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return left[i] - right[i];
-    return 0;
-  });
-  todo.reverse();
+  const reconciled = reconcileQueue(items, milestones, storedQueue, strategy);
   const inProgress = items.filter((item) => item.entries.some((entry) => OPEN_STAGES.has(entry.stage)));
   inProgress.sort((a, b) => {
     const fraction = (item) => item.entries.filter((entry) => entry.stage === "on_main").length / Math.max(1, item.entries.length);
@@ -413,7 +547,12 @@ function deriveQueue(items, milestones, now) {
   const cutoff = Date.parse(now) - 24 * 60 * 60 * 1000;
   const done = items.filter((item) => String(item.state).toUpperCase() === "CLOSED" && Date.parse(item.closedAt || "") >= cutoff)
     .sort((a, b) => Date.parse(b.closedAt) - Date.parse(a.closedAt));
-  return { todo: todo.map((item) => item.number), inProgress: inProgress.map((item) => item.number), done: done.map((item) => item.number) };
+  return {
+    queue: { ...reconciled.queue, inProgress: inProgress.map((item) => item.number), done: done.map((item) => item.number) },
+    state: reconciled.state,
+    proposals: reconciled.proposals,
+    byNumber,
+  };
 }
 
 export function deriveProject(raw, config, options = {}) {
@@ -422,6 +561,8 @@ export function deriveProject(raw, config, options = {}) {
   const issueByNumber = new Map((raw.issues || []).map((issue) => [issue.number, issue]));
   const parentNumbers = getIssueParents(raw.issues || []);
   const milestonesRaw = (raw.issues || []).filter((issue) => labelsFor(issue).has("ready-room:milestone"));
+  if (milestonesRaw.length === 0)
+    addGap(gaps, "NO_MILESTONES", "roadmap", "The roadmap is empty; add an issue with the ready-room:milestone label.");
   const milestoneByNumber = new Map(milestonesRaw.map((issue) => [issue.number, issue]));
   const prByNumber = new Map();
   const prs = (raw.pullRequests || []).map((pr) => {
@@ -496,6 +637,7 @@ export function deriveProject(raw, config, options = {}) {
     const item = {
       number: issue.number, title: issue.title || "", url: issue.url || "", milestone,
       parent: issue.parent?.number || milestone, lane: raw.lanesByIssue?.[issue.number] || "",
+      assigned: Object.hasOwn(raw.lanesByIssue || {}, issue.number),
       approval: itemApproval, pill: "", counts, total: entries.length,
       blockers: [...new Map(entries.flatMap((entry) => entry.blockers).map((blocker) => [`${blocker.kind}:${blocker.number}`, blocker])).values()],
       closedAt: issue.closedAt || null, state: issue.state || "OPEN", entries,
@@ -542,6 +684,8 @@ export function deriveProject(raw, config, options = {}) {
   });
   const milestoneByNo = new Map(milestones.map((milestone) => [milestone.number, milestone]));
   for (const item of items) if (!item.lane) item.lane = milestoneByNo.get(item.milestone)?.lane || "";
+  const strategy = options.strategy || null;
+  validateStrategy(milestones, strategy, gaps);
   for (const milestone of milestones) {
     milestone.holdsChain = !milestone.closed && milestone.waitsOn.length === 0 && milestones.some((other) => !other.closed && other.waitsOn.includes(milestone.number));
     const matchingAsk = asks.some((ask) => ask.awaiting && (ask.issue === milestone.number || milestone.items.includes(ask.issue)));
@@ -589,15 +733,16 @@ export function deriveProject(raw, config, options = {}) {
   const notes = Object.fromEntries((raw.issues || []).map((issue) => [issue.number, {
     ...(raw.notes?.[issue.number] || {}), updatedAt: issue.updatedAt,
   }]));
-  const watch = deriveWatch(items, milestones, notes, prs, config, asks, takenAt);
-  const queue = deriveQueue(items, milestones, takenAt);
+  const watch = deriveWatch(items, milestones, notes, prs, config, asks, takenAt, strategy);
+  const queueResult = deriveQueue(items, milestones, takenAt, options.queueState, strategy);
+  const queue = queueResult.queue;
   const since = raw.changes?.since || "";
   const snapshot = {
     version: 1,
     takenAt,
     project: config.name,
     milestones: milestones.map(({ _body, _issue, _blockerNote, ...milestone }) => milestone),
-    items: items.map(({ _blockedBy, state, done, ...item }) => ({
+    items: items.map(({ _blockedBy, _blocking, state, done, ...item }) => ({
       ...item,
       entries: item.entries.map(({ blockers: _entryBlockers, ...entry }) => entry),
     })),
@@ -606,11 +751,22 @@ export function deriveProject(raw, config, options = {}) {
     lanes,
     watch,
     queue,
+    strategy: {
+      path: strategy?.path || "",
+      ranking: strategy?.ranking || [],
+      direction: strategy?.direction || "",
+      updatedAt: strategy?.updatedAt || "",
+      approvedBy: strategy?.approvedBy || "",
+    },
     proposed,
     parked,
     changes: { since, entriesDone: raw.changes?.entriesDone || [], stageMoves: raw.changes?.stageMoves || [], added: raw.changes?.added || [], removed: raw.changes?.removed || [], splits: raw.changes?.splits || [] },
     gaps,
   };
+  snapshot.changes = deriveChanges(snapshot, options.briefingSnapshot || null, raw.changes || {});
+  addQueueGaps(queue, items, gaps);
+  Object.defineProperty(snapshot, "queueState", { value: queueResult.state, enumerable: false });
+  Object.defineProperty(snapshot, "queueProposals", { value: queueResult.proposals, enumerable: false });
   return snapshot;
 }
 

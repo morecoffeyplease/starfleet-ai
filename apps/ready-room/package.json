@@ -11,6 +11,6 @@
   },
   "scripts": {
     "test": "node --test tests/*.test.mjs",
-    "verify": "node --check bin/ready-room.mjs && node --check lib/github.mjs && node --check lib/derive.mjs && node --check lib/store.mjs && node --test tests/*.test.mjs"
+    "verify": "node --check bin/ready-room.mjs && node --check lib/github.mjs && node --check lib/derive.mjs && node --check lib/store.mjs && node --check lib/strategy.mjs && node --test tests/*.test.mjs"
   }
 }

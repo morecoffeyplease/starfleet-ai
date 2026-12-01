@@ -403,6 +403,7 @@
       "milestone": 1,
       "parent": 1,
       "lane": "Release path",
+      "assigned": true,
       "approval": "approved",
       "pill": "Landing",
       "counts": {
@@ -597,6 +598,7 @@
       "milestone": 2,
       "parent": 2,
       "lane": "Release path",
+      "assigned": true,
       "approval": "approved",
       "pill": "Done",
       "counts": {
@@ -631,6 +633,7 @@
       "milestone": 2,
       "parent": 2,
       "lane": "Release path",
+      "assigned": true,
       "approval": "unconfirmed",
       "pill": "To do",
       "counts": {
@@ -671,6 +674,7 @@
       "milestone": 3,
       "parent": 3,
       "lane": "Core",
+      "assigned": true,
       "approval": "approved",
       "pill": "Done",
       "counts": {
@@ -715,6 +719,7 @@
       "milestone": 3,
       "parent": 3,
       "lane": "Core",
+      "assigned": true,
       "approval": "unconfirmed",
       "pill": "To do",
       "counts": {
@@ -747,6 +752,7 @@
       "milestone": 3,
       "parent": 3,
       "lane": "Core",
+      "assigned": true,
       "approval": "investigate_only",
       "pill": "To do",
       "counts": {
@@ -779,6 +785,7 @@
       "milestone": 4,
       "parent": 4,
       "lane": "Core",
+      "assigned": true,
       "approval": "blocker_fix",
       "pill": "To do",
       "counts": {
@@ -811,6 +818,7 @@
       "milestone": 4,
       "parent": 4,
       "lane": "Core",
+      "assigned": true,
       "approval": "proposed",
       "pill": "To do",
       "counts": {
@@ -843,6 +851,7 @@
       "milestone": 4,
       "parent": 4,
       "lane": "Core",
+      "assigned": true,
       "approval": "parked",
       "pill": "To do",
       "counts": {
@@ -875,6 +884,7 @@
       "milestone": 4,
       "parent": 4,
       "lane": "Core",
+      "assigned": true,
       "approval": "declined",
       "pill": "To do",
       "counts": {
@@ -907,6 +917,7 @@
       "milestone": 4,
       "parent": 4,
       "lane": "Core",
+      "assigned": true,
       "approval": "unconfirmed",
       "pill": "To do",
       "counts": {
@@ -939,6 +950,7 @@
       "milestone": 3,
       "parent": 3,
       "lane": "Core",
+      "assigned": true,
       "approval": "declined",
       "pill": "Blocked",
       "counts": {
@@ -977,6 +989,7 @@
       "milestone": 3,
       "parent": 3,
       "lane": "Core",
+      "assigned": true,
       "approval": "declined",
       "pill": "Blocked",
       "counts": {
@@ -1015,6 +1028,7 @@
       "milestone": 5,
       "parent": 5,
       "lane": "Release path",
+      "assigned": true,
       "approval": "parked",
       "pill": "To do",
       "counts": {
@@ -1047,6 +1061,7 @@
       "milestone": 7,
       "parent": 7,
       "lane": "Quiet lane",
+      "assigned": true,
       "approval": "unconfirmed",
       "pill": "To do",
       "counts": {
@@ -1079,6 +1094,7 @@
       "milestone": 7,
       "parent": 7,
       "lane": "Quiet lane",
+      "assigned": true,
       "approval": "approved",
       "pill": "To do",
       "counts": {
@@ -1111,6 +1127,7 @@
       "milestone": 7,
       "parent": 7,
       "lane": "Quiet lane",
+      "assigned": true,
       "approval": "approved",
       "pill": "Done",
       "counts": {
@@ -1143,6 +1160,7 @@
       "milestone": 6,
       "parent": 6,
       "lane": "Release path",
+      "assigned": true,
       "approval": "declined",
       "pill": "To do",
       "counts": {
@@ -1175,6 +1193,7 @@
       "milestone": 8,
       "parent": 8,
       "lane": "Stretch",
+      "assigned": true,
       "approval": "declined",
       "pill": "To do",
       "counts": {
@@ -1207,6 +1226,7 @@
       "milestone": 4,
       "parent": 4,
       "lane": "Core",
+      "assigned": false,
       "approval": "declined",
       "pill": "To do",
       "counts": {
@@ -1239,6 +1259,7 @@
       "milestone": 4,
       "parent": 4,
       "lane": "Core",
+      "assigned": false,
       "approval": "declined",
       "pill": "Blocked",
       "counts": {
@@ -1277,6 +1298,7 @@
       "milestone": 4,
       "parent": 4,
       "lane": "Core",
+      "assigned": false,
       "approval": "declined",
       "pill": "Blocked",
       "counts": {
@@ -1315,6 +1337,7 @@
       "milestone": 4,
       "parent": 4,
       "lane": "Core",
+      "assigned": true,
       "approval": "declined",
       "pill": "Blocked",
       "counts": {
@@ -1359,6 +1382,7 @@
       "milestone": 4,
       "parent": 4,
       "lane": "Core",
+      "assigned": true,
       "approval": "declined",
       "pill": "To do",
       "counts": {
@@ -1629,11 +1653,17 @@
         "title": "Prepare the Trailhead map",
         "nextStep": ""
       }
-    ]
+    ],
+    "offStrategy": []
   },
   "queue": {
     "todo": [
-      37
+      {
+        "number": 37,
+        "reason": "New, not yet placed",
+        "proposed": true,
+        "moved": false
+      }
     ],
     "inProgress": [
       18
@@ -1641,6 +1671,13 @@
     "done": [
       38
     ]
+  },
+  "strategy": {
+    "path": "",
+    "ranking": [],
+    "direction": "",
+    "updatedAt": "",
+    "approvedBy": ""
   },
   "proposed": [
     25
@@ -1748,6 +1785,11 @@
       "code": "MILESTONE_NO_ITEMS",
       "ref": "milestone #91",
       "message": "An open milestone needs at least one roadmap item."
+    },
+    {
+      "code": "STRATEGY_MISSING",
+      "ref": "prioritization strategy",
+      "message": "Set a prioritization strategy for this project."
     }
   ]
 }

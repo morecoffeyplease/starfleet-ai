@@ -83,6 +83,8 @@ export function validateConfig(config) {
     return { valid: false, message: "lanes.source must be none or project_field." };
   if (!config.reviewRule || !["comment_prefix", "github_review"].includes(config.reviewRule.type))
     return { valid: false, message: "reviewRule.type must be comment_prefix or github_review." };
+  if (config.watch.strategySlack !== undefined && (!Number.isFinite(config.watch.strategySlack) || config.watch.strategySlack < 0))
+    return { valid: false, message: "watch.strategySlack must be a non-negative number." };
   return { valid: true, message: "Configuration is valid." };
 }
 
@@ -96,7 +98,7 @@ export function starterConfig(name, repo) {
     laneOrder: [],
     lanes: { source: "none" },
     operator: { name: "Roadmap operator" },
-    watch: { stuckHours: 6, askHours: 2, mergeQueueAttempts: 3 },
+    watch: { stuckHours: 6, askHours: 2, mergeQueueAttempts: 3, strategySlack: 2 },
     timeZone: "UTC",
   };
 }
