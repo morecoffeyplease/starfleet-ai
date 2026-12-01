@@ -1,0 +1,64 @@
+# Ready Room
+
+Ready Room reads a GitHub roadmap and creates a local snapshot for a roadmap page planned in a later slice.
+Slice 1 includes the GitHub reader, derivation rules, local snapshot store, checker, and command line.
+It never writes to GitHub.
+
+## Roles
+
+Operators read the snapshot and use its status, queue, watch list, and roadmap lanes.
+Maintainers initialize a project, refresh its snapshot, check contract gaps, and read item charters.
+Orchestrators register work through the roadmap's GitHub conventions and use the checker to inspect the resulting contract.
+
+## Requirements and installation
+
+Use Node.js 22 or newer, GitHub CLI, and an authenticated GitHub CLI account for snapshot and check commands.
+The application uses Node.js built-ins and has no runtime dependencies.
+
+From this repository root, run:
+
+```sh
+cd apps/ready-room
+npm run verify
+node install.mjs
+```
+
+The installer creates an owned `ready-room` launcher and a versioned local runtime.
+Add the installer's `bin` directory to `PATH`.
+Installation does not log in to GitHub or enable any service.
+No CMUX registration, session enrollment, or shared worker applies to this local reader.
+
+Print the installed setup guide with `ready-room guide --print`.
+Guide printing works outside Git and does not inspect or create state.
+
+## Local state
+
+State defaults to `$XDG_DATA_HOME/starfleet-ai/ready-room`, or `~/.local/share/starfleet-ai/ready-room` when XDG_DATA_HOME is unset.
+Set `READY_ROOM_HOME` or pass `--state DIR` to select another state root.
+Each project has a directory containing `config.json`, `snapshot.json`, and, after a refresh, `snapshot.prev.json`.
+State directories must be outside Git repositories.
+The doctor reads state without creating directories, locks, or files.
+
+## Read and check a roadmap
+
+Create a local project configuration with `ready-room init --project trailhead --repo example-org/trailhead`.
+Review `config.json` and add the project's lane, review, notification, and time-zone settings.
+Run `ready-room doctor --project trailhead` to inspect the local setup without changing it.
+Run `ready-room snapshot --project trailhead` to read GitHub and save the current snapshot.
+Run `ready-room check --project trailhead` to perform a fresh read and report contract gaps without writing state.
+Run `ready-room show --project trailhead` for a summary, or add `queue`, `milestone N`, or `item N` for a focused view.
+Pass `--json` to commands that print data when a structured result is needed.
+
+## Limits in this slice
+
+The GitHub reader uses the caller's existing `gh` login and does not read or store a token.
+The checker and snapshot reader do not edit issues, labels, comments, project fields, or pull requests.
+The browser page, server, conversations, operator decisions, GitHub write commands, and briefing workflow are later slices.
+GitHub's `isInMergeQueue` field and the project field value fragments have not been verified against a live schema.
+If either query is rejected, the error names its query constant so the integration shape can be corrected.
+
+## Verify
+
+From this directory, run `npm run verify`.
+The command checks JavaScript syntax and runs fixture-backed tests without network access or a real GitHub CLI call.
+From the repository root, run `python3 scripts/check_docs.py` and `git diff --check`.

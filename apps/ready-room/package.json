@@ -1,0 +1,16 @@
+{
+  "name": "@starfleet-ai/ready-room",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "ready-room": "bin/ready-room.mjs"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "verify": "node --check bin/ready-room.mjs && node --check lib/github.mjs && node --check lib/derive.mjs && node --check lib/store.mjs && node --test tests/*.test.mjs"
+  }
+}

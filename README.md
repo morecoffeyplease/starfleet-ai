@@ -22,6 +22,7 @@ The repository does not promise publication to npm, PyPI, Homebrew, or another p
 | [Warp-drive](apps/warp-drive/README.md) | Reserves local CPU capacity for agent-owned commands. |
 | [Starfleet Policy Guard](apps/starfleet-policy-guard/README.md) | Records local delivery evidence and provides separately scoped workflow tools, including an opt-in OpenCode Prime Directive plugin candidate. |
 | [Starfleet Markup](apps/starfleet-markup/README.md) | Reviews local HTML, Markdown, and images with versioned comments. |
+| [Ready Room](apps/ready-room/README.md) | Reads a GitHub roadmap into a local snapshot and checks its contract without writing to GitHub. |
 | [Context Injector compatibility](apps/context-injector/README.md) | Preserves a compatibility path for the former Pattern Buffer name. |
 
 Each component has its own setup, supported platforms, verification command, and limits.
@@ -37,7 +38,7 @@ Qwen dispatch requires accepted Pattern Buffer pressure-warning evidence for the
 CMUX is required for Starfleet's coordinated session and attention workflow.
 Read the selected component documentation for its required CMUX capabilities, supported harnesses, operating systems, and Python version.
 Python 3.10 or newer is required by the repository-wide verification suite.
-Starfleet Markup requires Node.js 22 or newer for its local source workflow.
+Starfleet Markup and Ready Room require Node.js 22 or newer for their local source workflows.
 
 ## Set up tools for the task and role
 
@@ -81,6 +82,7 @@ Use the following checklist with the linked component instructions.
 | [Warp-drive](apps/warp-drive/guide.md) | Verify the command and existing scheduler, and use the exact enrolled owner for reservations; no separate per-session Warp enrollment or dummy job is required. |
 | [Policy Guard](apps/starfleet-policy-guard/guide.md) | Complete the supported owner setup for the assigned checkout, including a pre-PR attachment when needed; preserve existing seats, pins and owner history. |
 | [Starfleet Markup](apps/starfleet-markup/guide.md) | Verify the runtime and supported feedback adapter, and read the review workflow; create an owned review only when the user requests one. |
+| [Ready Room](apps/ready-room/guide.md) | Verify the local setup, read GitHub roadmap data, refresh the snapshot, and check contract gaps without GitHub writes. |
 | [Replicator](apps/replicator/guide.md) | Install or verify the runtime and read the handoff guide; setup alone does not start a handoff or replace an agent. |
 
 The Context Injector compatibility command belongs to the Pattern Buffer installation, not a second mission or worker.

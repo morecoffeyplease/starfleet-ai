@@ -15,7 +15,7 @@ Run `starfleet guide --print` to print this guide without Git, configuration, cr
 ## Review the tool inventory
 
 Read the root README setup checklist and each selected component's README and printable guide.
-The maintained inventory includes Hailing Frequencies, Temporal Beacon, Agent Notify, Discord Watch, Pattern Buffer, Model Preferences, Away Mode, Warp-drive, Policy Guard, Starfleet Markup, Replicator, and Context Injector compatibility.
+The maintained inventory includes Hailing Frequencies, Temporal Beacon, Agent Notify, Discord Watch, Pattern Buffer, Model Preferences, Away Mode, Warp-drive, Policy Guard, Starfleet Markup, Ready Room, Replicator, and Context Injector compatibility.
 Context Injector compatibility is part of Pattern Buffer and does not require another worker or registration.
 Temporal Beacon uses Hailing Frequencies state and its shared worker rather than a second daemon.
 Warp-drive uses its shared scheduler and Hailing configuration rather than per-session enrollment.
@@ -59,6 +59,7 @@ For Warp-drive, verify the command and existing scheduler, then use the exact en
 For Policy Guard, complete the supported owner setup for the assigned checkout and preserve existing seats, pins, and owner history.
 If its checkout-scoped CLI is not discoverable, pass a trusted executable path with `starfleet doctor --policy-guard-cli PATH` or follow the doctor next step.
 For Starfleet Markup, verify the runtime and static feedback adapter, and create an owned review only when the user requests one.
+For Ready Room, verify the local command and its read-only configuration diagnostic; GitHub reads happen only when an operator refreshes or checks a configured project.
 For Replicator, verify the runtime and read its handoff guide; setup alone does not start a handoff or replace an agent.
 
 Preserve existing permissions, human-input holds, owned state, and native trust prompts.

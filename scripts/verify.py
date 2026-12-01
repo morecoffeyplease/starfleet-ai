@@ -18,6 +18,7 @@ except ModuleNotFoundError:
 
 ROOT = Path(__file__).resolve().parents[1]
 MARKUP = ROOT / "apps" / "starfleet-markup"
+READY_ROOM = ROOT / "apps" / "ready-room"
 
 PYTHON_CHECKS = (
     ("OpenCode adapter", ("-m", "unittest", "discover", "-s", "apps/opencode-adapter/tests", "-p", "test_*.py", "-v")),
@@ -139,6 +140,26 @@ def verify_markup():
     return []
 
 
+def verify_ready_room():
+    node = shutil.which("node")
+    npm = shutil.which("npm")
+    if not node or not npm:
+        print("Ready Room verification requires Node.js 22 or newer and npm.", file=sys.stderr)
+        return [("Ready Room prerequisites", 1)]
+    result = subprocess.run([node, "--version"], capture_output=True, text=True)
+    try:
+        major = int(result.stdout.strip().lstrip("v").split(".", 1)[0])
+    except (ValueError, IndexError):
+        print(f"Could not parse Node.js version: {result.stdout.strip()}", file=sys.stderr)
+        return [("Check Node.js version", 1)]
+    if result.returncode or major < 22:
+        print(f"Ready Room requires Node.js 22 or newer, found {result.stdout.strip()}.", file=sys.stderr)
+        return [("Check Node.js version", 1)]
+    label = "Ready Room source and unit verification"
+    code = run(label, [npm, "run", "verify"], cwd=READY_ROOM)
+    return [(label, code)] if code else []
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default=os.environ.get("STARFLEET_VERIFY_BASE") or None,
@@ -219,6 +240,8 @@ def main(argv=None):
         failures.extend(verify_python(args.python_check))
     if not (args.python_only or args.python_check) and "starfleet-markup" in components:
         failures.extend(verify_markup())
+    if not (args.python_only or args.python_check) and "ready-room" in components:
+        failures.extend(verify_ready_room())
     if failures:
         print("\nVerification failures:", file=sys.stderr)
         for label, code in failures:

@@ -1,0 +1,619 @@
+export const STAGES = ["not_started", "building", "review", "landing", "merged_other", "on_integration", "on_main"];
+const STAGE_ORDER = new Map(STAGES.map((stage, index) => [stage, index]));
+const OPEN_STAGES = new Set(["building", "review", "landing"]);
+const COUNT_TEMPLATE = () => Object.fromEntries(STAGES.map((stage) => [stage, 0]));
+const labelSet = (issue) => new Set((issue.labels || []).map((label) => typeof label === "string" ? label : label.name));
+const labelsFor = (issue) => labelSet(issue);
+const issueRef = (number) => `#${number}`;
+
+function addGap(gaps, code, ref, message) {
+  gaps.push({ code, ref, message });
+}
+
+function section(body, title) {
+  const lines = String(body || "").split(/\r?\n/);
+  const start = lines.findIndex((line) => line.trim() === `## ${title}`);
+  if (start < 0) return "";
+  let end = lines.length;
+  for (let index = start + 1; index < lines.length; index++) {
+    if (/^##\s+/.test(lines[index].trim())) { end = index; break; }
+  }
+  return lines.slice(start + 1, end).join("\n").trim();
+}
+
+function parseEntries(issue, gaps) {
+  const parsed = [];
+  const seen = new Set();
+  for (const line of String(issue.body || "").split(/\r?\n/)) {
+    const match = line.match(/^\s*- \[([ xX])\] (\d+)\. (.+)$/);
+    if (match) {
+      let text = match[3].trim();
+      if (/^~~.*~~$/.test(text)) continue;
+      if (seen.has(Number(match[2]))) addGap(gaps, "ENTRY_DUPLICATE_ID", `issue ${issueRef(issue.number)}`, `Entry ${match[2]} is repeated.`);
+      seen.add(Number(match[2]));
+      const blockerMatch = text.match(/\s+\(blocked by (PR )?#(\d+)(?: on ([^)]+))?\)\s*$/);
+      let blocker = null;
+      if (blockerMatch) {
+        blocker = {
+          kind: blockerMatch[1] ? "pr" : "issue",
+          number: Number(blockerMatch[2]),
+          branch: blockerMatch[3]?.trim() || null,
+          satisfied: false,
+        };
+        text = text.slice(0, blockerMatch.index).trim();
+      }
+      parsed.push({ id: Number(match[2]), text, checked: match[1].toLowerCase() === "x", blocker });
+    } else if (/^\s*- \[[ xX]\]/.test(line)) {
+      addGap(gaps, "ENTRY_UNNUMBERED", `issue ${issueRef(issue.number)}`, "A checkbox entry needs a number and a period.");
+    }
+  }
+  return parsed;
+}
+
+function latestMarkers(issue) {
+  const found = {};
+  for (const comment of [...(issue.comments || [])].sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))) {
+    const line = String(comment.body || "").split(/\r?\n/, 1)[0].trim();
+    if (!line.startsWith("ready-room:")) continue;
+    if (line.startsWith("ready-room: approved")) found.approval = comment.body;
+    else if (line.startsWith("ready-room: parked")) found.parked = line;
+    else if (line.startsWith("ready-room: baseline")) found.baseline = line;
+    else if (line.startsWith("ready-room: split from")) found.split = line;
+    else if (line.startsWith("ready-room: deferred")) found.deferred = comment.body;
+  }
+  return found;
+}
+
+function markerScope(body) {
+  const match = String(body || "").match(/^scope:\s*(fix|investigate)\s*$/m);
+  if (match?.[1] === "investigate") return "investigate_only";
+  if (match?.[1] === "fix") return "approved";
+  return null;
+}
+
+function approval(issue) {
+  const labels = labelsFor(issue);
+  if (labels.has("ready-room:approved")) return "approved";
+  if (labels.has("ready-room:investigate-only")) return "investigate_only";
+  if (labels.has("ready-room:blocker-fix")) return "blocker_fix";
+  if (labels.has("ready-room:proposed")) return "proposed";
+  if (labels.has("ready-room:parked")) return "parked";
+  if (labels.has("ready-room:declined")) return "declined";
+  return markerScope(latestMarkers(issue).approval) || "unconfirmed";
+}
+
+function glob(pattern) {
+  return new RegExp(`^${String(pattern).split("*").map((part) => part.replace(/[|\\{}()[\]^$+?.]/g, "\\$&")).join(".*")}$`);
+}
+
+function integrationLabel(branch, config) {
+  for (const item of config.integrationBranches || []) {
+    const pattern = typeof item === "string" ? item : item.pattern;
+    if (pattern && glob(pattern).test(branch || "")) return true;
+  }
+  return false;
+}
+
+function reviewMarker(pr, config, gaps) {
+  if (config.reviewRule?.type === "github_review") {
+    return (pr.reviews?.totalCount || 0) > 0 || (pr.reviewRequests?.totalCount || 0) > 0 || pr.reviewRequested === true
+      ? { matched: true, round: null, of: null }
+      : { matched: false, round: null, of: null };
+  }
+  const pattern = config.reviewRule?.pattern || "^\\**Round (\\d+) of (\\d+)";
+  let expression;
+  try { expression = new RegExp(pattern); }
+  catch { expression = /^\*\*Round (\d+) of (\d+)/; }
+  for (const comment of pr.comments || []) {
+    const firstLine = String(comment.body || "").split(/\r?\n/, 1)[0];
+    const match = firstLine.match(expression);
+    if (match) return { matched: true, round: Number(match[1]) || null, of: Number(match[2]) || null };
+    if (/Round/i.test(firstLine) && /of/i.test(firstLine))
+      addGap(gaps, "ROUND_COMMENT_MALFORMED", `PR #${pr.number}`, "A fix-round comment does not match the configured pattern.");
+  }
+  return { matched: false, round: null, of: null };
+}
+
+export function pullRequestStage(pr, config, gaps = []) {
+  const merged = Boolean(pr.mergedAt) || String(pr.state).toUpperCase() === "MERGED";
+  const base = pr.baseRefName || "";
+  if (merged) {
+    if (base === config.defaultBranch) return { stage: "on_main" };
+    if (integrationLabel(base, config)) return { stage: "on_integration" };
+    return { stage: "merged_other" };
+  }
+  if (String(pr.state).toUpperCase() === "CLOSED") return { stage: "ignored" };
+  if (String(pr.state).toUpperCase() !== "OPEN") return { stage: "ignored" };
+  if (pr.isInMergeQueue || (pr.timelineItems || []).some((event) => /AddedToMergeQueueEvent/.test(event.__typename || event.type || "")) || !pr.isDraft)
+    return { stage: "landing" };
+  const review = reviewMarker(pr, config, gaps);
+  if (review.matched) return { stage: "review", round: review.round, of: review.of };
+  return { stage: "building" };
+}
+
+function askIndex(rawAsks, config, issueNumbers) {
+  const asks = [];
+  const repoMatch = config.asks?.repoMatch || "";
+  for (const ask of rawAsks || []) {
+    const messages = ask.messages || [];
+    const first = messages[0] || {};
+    const last = messages.at(-1) || {};
+    const latestByOperator = last.role === "operator" || last.author === config.operator?.name;
+    const awaiting = ask.urgency !== "fyi" && !latestByOperator;
+    const number = String(ask.title || "").match(/#(\d+)/)?.[1];
+    const repoMatches = !repoMatch || String(ask.title || "").toLowerCase().includes(repoMatch.toLowerCase());
+    const parsedIssue = number && repoMatches ? Number(number) : null;
+    const issue = parsedIssue && issueNumbers.has(parsedIssue) ? parsedIssue : null;
+    const firstBody = String(first.body || first.text || "");
+    const nonempty = firstBody.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const options = nonempty.filter((line) => /^(?:\*\*)?[A-D](?:[.)]|\*\*)/.test(line));
+    asks.push({
+      id: ask.id,
+      title: ask.title || "",
+      url: ask.url || "",
+      urgency: ask.urgency || "normal",
+      awaiting,
+      openedAt: ask.openedAt || "",
+      issue,
+      question: nonempty.at(-1) || "",
+      options,
+    });
+  }
+  return asks;
+}
+
+function parseAttribution(pr) {
+  const lines = String(pr.body || "").split(/\r?\n/);
+  for (const line of lines) {
+    const explicit = line.match(/\bPart of #(\d+)\s*:\s*items\s+([\d,\s]+)/i);
+    if (explicit) return { issue: Number(explicit[1]), entries: explicit[2].split(",").map((n) => Number(n.trim())).filter(Number.isFinite), explicit: true };
+    const simple = line.match(/\b(?:Part of|Closes) #(\d+)\b/i);
+    if (simple) return { issue: Number(simple[1]), entries: null, explicit: false };
+  }
+  return null;
+}
+
+function getIssueParents(issues) {
+  const parent = new Map();
+  for (const issue of issues) if (issue.parent?.number) parent.set(issue.number, issue.parent.number);
+  for (const issue of issues) for (const number of issue.subIssues || []) if (!parent.has(number)) parent.set(number, issue.number);
+  return parent;
+}
+
+function nearestMilestone(number, parents, milestoneByNumber, issueByNumber) {
+  const seen = new Set();
+  let current = number;
+  while (parents.has(current) && !seen.has(current)) {
+    seen.add(current);
+    current = parents.get(current);
+    if (milestoneByNumber.has(current)) return current;
+    if (!issueByNumber.has(current)) return null;
+  }
+  return null;
+}
+
+function buildItemRelations(items, issues, parents) {
+  const byNumber = new Map(items.map((item) => [item.number, item]));
+  for (const item of items) {
+    item.parent = parents.get(item.number) || item.milestone;
+    const issue = issues.get(item.number);
+    item._blockedBy = (issue.blockedBy || []).filter((blocker) => String(blocker.state).toUpperCase() === "OPEN").map((blocker) => blocker.number);
+  }
+  return byNumber;
+}
+
+function relationCycleGaps(items, gaps) {
+  const color = new Map();
+  const stack = [];
+  const numbers = new Set(items.map((item) => item.number));
+  const seenCycles = new Set();
+  function visit(number) {
+    if (color.get(number) === 1) {
+      const start = stack.indexOf(number);
+      const cycle = stack.slice(start).concat(number);
+      const key = [...new Set(cycle)].sort((a, b) => a - b).join(",");
+      if (!seenCycles.has(key)) {
+        seenCycles.add(key);
+        addGap(gaps, "DEPENDENCY_CYCLE", cycle.map(issueRef).join(" -> "), "An item dependency cycle was found; the cycle is not followed.");
+      }
+      return;
+    }
+    if (color.get(number) === 2) return;
+    color.set(number, 1);
+    stack.push(number);
+    const item = items.find((candidate) => candidate.number === number);
+    for (const blocked of item?._blockedBy || []) if (numbers.has(blocked)) visit(blocked);
+    stack.pop();
+    color.set(number, 2);
+  }
+  for (const number of numbers) visit(number);
+}
+
+function openIssue(blocker, issueByNumber) {
+  const issue = issueByNumber.get(blocker.number);
+  return Boolean(issue && String(issue.state).toUpperCase() === "OPEN");
+}
+
+function itemStage(entry, prs) {
+  const attributed = entry.prs.map((number) => prs.get(number)).filter(Boolean);
+  const open = attributed.filter((pr) => OPEN_STAGES.has(pr.stage));
+  if (open.length) {
+    const least = open.reduce((best, pr) => STAGE_ORDER.get(pr.stage) < STAGE_ORDER.get(best.stage) ? pr : best);
+    return { stage: least.stage, round: least.round ?? null, of: least.of ?? null, prs: attributed };
+  }
+  const merged = attributed.filter((pr) => ["merged_other", "on_integration", "on_main"].includes(pr.stage));
+  if (merged.length) {
+    const most = merged.reduce((best, pr) => STAGE_ORDER.get(pr.stage) > STAGE_ORDER.get(best.stage) ? pr : best);
+    return { stage: most.stage, round: null, of: null, prs: attributed };
+  }
+  if (entry.checked) return { stage: "on_main", round: null, of: null, unverified: true, prs: attributed };
+  return { stage: "not_started", round: null, of: null, prs: attributed };
+}
+
+function blockerSummary(issue, entry, issueByNumber, prs) {
+  const blockers = [];
+  for (const number of issue.blockedBy || []) {
+    const target = typeof number === "number" ? issueByNumber.get(number) : issueByNumber.get(number.number);
+    if (target && String(target.state).toUpperCase() === "OPEN") blockers.push({ kind: "issue", number: target.number, satisfied: false });
+  }
+  const blocker = entry.blocker;
+  if (blocker) {
+    if (blocker.kind === "issue") blocker.satisfied = !openIssue(blocker, issueByNumber);
+    else {
+      const pr = prs.get(blocker.number);
+      blocker.satisfied = Boolean(pr && ["merged_other", "on_integration", "on_main"].includes(pr.stage) && pr.base === blocker.branch);
+    }
+    if (!blocker.satisfied) blockers.push({ ...blocker });
+  }
+  return blockers;
+}
+
+function itemPill(item, matchingAsks) {
+  if (item.done) return "Done";
+  if (matchingAsks.some((ask) => ask.awaiting)) return "Needs you";
+  const unfinished = item.entries.filter((entry) => entry.stage !== "on_main");
+  if (unfinished.length && unfinished.every((entry) => entry.blockers.length)) return "Blocked";
+  const open = item.entries.filter((entry) => OPEN_STAGES.has(entry.stage));
+  if (!open.length) return "To do";
+  const most = open.reduce((best, entry) => STAGE_ORDER.get(entry.stage) > STAGE_ORDER.get(best.stage) ? entry : best);
+  if (most.stage === "landing") return "Landing";
+  if (most.stage === "review") return most.round && most.of ? `Fix round ${most.round} of ${most.of}` : "In review";
+  return "Building";
+}
+
+function openStageCount(entries) {
+  return entries.filter((entry) => OPEN_STAGES.has(entry.stage)).length;
+}
+
+function milestoneKind(labels) {
+  for (const kind of ["gate", "workstream", "stretch"]) if (labels.has(`ready-room:${kind}`)) return kind;
+  return null;
+}
+
+function deriveMilestoneColumns(milestones, gaps) {
+  const byNumber = new Map(milestones.map((milestone) => [milestone.number, milestone]));
+  const columns = new Map(), visiting = new Set();
+  function column(number) {
+    if (columns.has(number)) return columns.get(number);
+    if (visiting.has(number)) return 0;
+    visiting.add(number);
+    const milestone = byNumber.get(number);
+    const value = milestone.waitsOn.length ? Math.max(...milestone.waitsOn.map((dependency) => column(dependency) + 1)) : 0;
+    visiting.delete(number);
+    columns.set(number, value);
+    return value;
+  }
+  for (const milestone of milestones) milestone.column = column(milestone.number);
+  const maxColumn = Math.max(0, ...milestones.map((milestone) => milestone.column));
+  for (const milestone of milestones) {
+    if (milestone.kind === "gate") milestone.span = [milestone.column, milestone.column];
+    else {
+      const startRef = Number(section(milestone._body, "Starts around").match(/#(\d+)/)?.[1]);
+      const start = byNumber.get(startRef)?.column ?? 0;
+      const dependents = milestones.filter((other) => other.waitsOn.includes(milestone.number));
+      const end = dependents.length ? Math.max(start, Math.min(...dependents.map((item) => item.column)) - 1) : maxColumn;
+      milestone.column = start;
+      milestone.span = [start, end];
+    }
+  }
+  for (const milestone of milestones) {
+    if (milestone.waitsOn.some((number) => !byNumber.has(number))) addGap(gaps, "MILESTONE_NO_KIND", `milestone ${issueRef(milestone.number)}`, "A dependency points to an issue that is not a milestone.");
+  }
+}
+
+function transitiveDependents(number, itemsByNumber) {
+  const seen = new Set(), stack = [number];
+  while (stack.length) {
+    const current = stack.pop();
+    for (const item of itemsByNumber.values()) {
+      if (item._blockedBy.includes(current) && item.number !== number && !seen.has(item.number)) {
+        seen.add(item.number);
+        stack.push(item.number);
+      }
+    }
+  }
+  return seen;
+}
+
+function onPathToTerminal(milestoneNumber, milestones) {
+  const dependedOn = new Set(milestones.flatMap((item) => item.waitsOn));
+  const terminals = milestones.filter((item) => !dependedOn.has(item.number));
+  const path = new Set();
+  for (const terminal of terminals) {
+    const stack = [terminal.number];
+    while (stack.length) {
+      const current = stack.pop();
+      if (path.has(current)) continue;
+      path.add(current);
+      const item = milestones.find((candidate) => candidate.number === current);
+      for (const dependency of item?.waitsOn || []) stack.push(dependency);
+    }
+  }
+  return path.has(milestoneNumber);
+}
+
+function deriveWatch(items, milestones, issues, prs, config, asks, now) {
+  const notes = new Map(Object.entries(issues).map(([number, issue]) => [Number(number), issue]));
+  const stuck = [];
+  for (const item of items) {
+    if (item.approval !== "approved") continue;
+    for (const entry of item.entries) for (const number of entry.prs) {
+      const pr = prs.find((candidate) => candidate.number === number);
+      if (!pr || !OPEN_STAGES.has(pr.stage)) continue;
+      const attempts = pr.mergeQueueAttempts || 0;
+      const lastRound = pr.round && pr.of && pr.round >= pr.of;
+      if (attempts >= (config.watch?.mergeQueueAttempts || 3) || lastRound)
+        stuck.push({ number: item.number, title: item.title, pr: number, label: lastRound ? `Fix round ${pr.round} of ${pr.of}` : `${attempts} merge queue attempts`, nextStep: notes.get(item.number)?.next || "" });
+    }
+  }
+  const openItems = items.filter((item) => String(item.state).toUpperCase() === "OPEN");
+  const bottleneck = openItems.map((item) => ({ item, count: transitiveDependents(item.number, new Map(items.map((candidate) => [candidate.number, candidate]))).size }))
+    .filter((row) => row.count >= 2)
+    .sort((a, b) => b.count - a.count || a.item.number - b.item.number)
+    .slice(0, 3)
+    .map(({ item, count }) => ({ number: item.number, title: item.title, waitsOnCount: count, nextStep: notes.get(item.number)?.next || "" }));
+  const quiet = [];
+  const nowMs = Date.parse(now);
+  const stuckMs = Math.max(0, Number(config.watch?.stuckHours || 6)) * 3600000;
+  for (const item of items) {
+    if (item.approval !== "approved" || !item.entries.some((entry) => OPEN_STAGES.has(entry.stage))) continue;
+    const issue = notes.get(item.number);
+    const dates = [issue?.updatedAt, ...item.entries.flatMap((entry) => entry.prs.map((number) => prs.find((pr) => pr.number === number)).filter((pr) => pr && OPEN_STAGES.has(pr.stage)).map((pr) => pr.updatedAt))].filter(Boolean).map(Date.parse);
+    const latest = Math.max(0, ...dates);
+    if (latest && nowMs - latest >= stuckMs) quiet.push({ number: item.number, title: item.title, label: "No visible activity", nextStep: issue?.next || "" });
+  }
+  const lanes = [...new Set(milestones.map((milestone) => milestone.lane).filter(Boolean))];
+  const idleLane = [];
+  for (const lane of lanes) {
+    const laneItems = items.filter((item) => item.lane === lane);
+    if (laneItems.some((item) => item.entries.some((entry) => OPEN_STAGES.has(entry.stage)))) continue;
+    const available = laneItems.find((item) => item.approval === "approved" && !item.blockers.length && item.entries.every((entry) => !entry.prs.length));
+    if (available) idleLane.push({ name: lane, number: available.number, title: available.title, nextStep: notes.get(available.number)?.next || "" });
+  }
+  return { stuck, bottleneck, quiet, idleLane };
+}
+
+function deriveQueue(items, milestones, now) {
+  const byNumber = new Map(items.map((item) => [item.number, item]));
+  const todo = items.filter((item) => item.approval === "approved" && !item.done && !item.entries.some((entry) => OPEN_STAGES.has(entry.stage)));
+  const rank = (item) => [item.blockers.length ? 1 : 0, onPathToTerminal(item.milestone, milestones) ? 0 : 1, -transitiveDependents(item.number, byNumber).size, item.number];
+  todo.sort((a, b) => {
+    const left = rank(a), right = rank(b);
+    for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return left[i] - right[i];
+    return 0;
+  });
+  todo.reverse();
+  const inProgress = items.filter((item) => item.entries.some((entry) => OPEN_STAGES.has(entry.stage)));
+  inProgress.sort((a, b) => {
+    const fraction = (item) => item.entries.filter((entry) => entry.stage === "on_main").length / Math.max(1, item.entries.length);
+    if (fraction(a) !== fraction(b)) return fraction(a) - fraction(b);
+    const advanced = (item) => Math.max(...item.entries.filter((entry) => OPEN_STAGES.has(entry.stage)).map((entry) => STAGE_ORDER.get(entry.stage)));
+    return advanced(a) - advanced(b) || a.number - b.number;
+  });
+  const cutoff = Date.parse(now) - 24 * 60 * 60 * 1000;
+  const done = items.filter((item) => String(item.state).toUpperCase() === "CLOSED" && Date.parse(item.closedAt || "") >= cutoff)
+    .sort((a, b) => Date.parse(b.closedAt) - Date.parse(a.closedAt));
+  return { todo: todo.map((item) => item.number), inProgress: inProgress.map((item) => item.number), done: done.map((item) => item.number) };
+}
+
+export function deriveProject(raw, config, options = {}) {
+  const takenAt = options.takenAt || raw.takenAt || new Date().toISOString();
+  const gaps = [];
+  const issueByNumber = new Map((raw.issues || []).map((issue) => [issue.number, issue]));
+  const parentNumbers = getIssueParents(raw.issues || []);
+  const milestonesRaw = (raw.issues || []).filter((issue) => labelsFor(issue).has("ready-room:milestone"));
+  const milestoneByNumber = new Map(milestonesRaw.map((issue) => [issue.number, issue]));
+  const prByNumber = new Map();
+  const prs = (raw.pullRequests || []).map((pr) => {
+    const result = pullRequestStage(pr, config, gaps);
+    const converted = {
+      number: pr.number, title: pr.title || "", url: pr.url || "", stage: result.stage,
+      base: pr.baseRefName || "", updatedAt: pr.updatedAt || "", round: result.round || null,
+      of: result.of || null, isDraft: Boolean(pr.isDraft), isInMergeQueue: Boolean(pr.isInMergeQueue),
+      mergeQueueAttempts: (pr.timelineItems || []).filter((event) => /AddedToMergeQueueEvent|ADDED_TO_MERGE_QUEUE_EVENT/.test(event.__typename || event.type || "")).length,
+      mergedAt: pr.mergedAt || null,
+    };
+    prByNumber.set(pr.number, converted);
+    return converted;
+  });
+  const attributed = new Map();
+  for (const pr of raw.pullRequests || []) {
+    const relation = parseAttribution(pr);
+    const referenceIssues = new Set((raw.issues || []).filter((issue) => (issue.crossReferences || []).includes(pr.number)).map((issue) => issue.number));
+    if (!relation) {
+      if (referenceIssues.size) addGap(gaps, "PR_UNATTRIBUTED", `PR #${pr.number}`, "A linked pull request has no item attribution line.");
+      continue;
+    }
+    if (!referenceIssues.has(relation.issue)) continue;
+    const issue = issueByNumber.get(relation.issue);
+    const entries = issue ? parseEntries(issue, []) : [];
+    if (!issue) {
+      if (referenceIssues.size) addGap(gaps, "PR_UNATTRIBUTED", `PR #${pr.number}`, "The attribution points to an issue outside the read.");
+      continue;
+    }
+    if (relation.entries === null) {
+      if (entries.length) {
+        addGap(gaps, "PR_UNATTRIBUTED", `PR #${pr.number}`, "This item has numbered entries, so the pull request needs an item list.");
+        continue;
+      }
+      relation.entries = [0];
+    }
+    const target = attributed.get(issue.number) || new Map();
+    for (const entryId of relation.entries) {
+      const list = target.get(entryId) || [];
+      list.push(pr.number);
+      target.set(entryId, list);
+    }
+    attributed.set(issue.number, target);
+  }
+  const asks = askIndex(raw.asks || [], config, new Set(issueByNumber.keys()));
+  for (const ask of asks) if (ask.awaiting && !ask.issue)
+    addGap(gaps, "ASK_NO_ISSUE", `ask ${ask.id || "unknown"}`, "An awaiting ask does not match a roadmap issue.");
+  const itemIssues = (raw.issues || []).filter((issue) => !milestoneByNumber.has(issue.number) && nearestMilestone(issue.number, parentNumbers, milestoneByNumber, issueByNumber));
+  const items = [];
+  for (const issue of itemIssues) {
+    const milestone = nearestMilestone(issue.number, parentNumbers, milestoneByNumber, issueByNumber);
+    const parsed = parseEntries(issue, gaps);
+    const sourceEntries = parsed.length ? parsed : [{ id: 0, text: issue.title || "", checked: false, blocker: null }];
+    const itemApproval = approval(issue);
+    if (itemApproval === "unconfirmed") addGap(gaps, "ITEM_UNCONFIRMED", `issue #${issue.number}`, "The item has no roadmap approval label or marker.");
+    const entryMap = attributed.get(issue.number) || new Map();
+    const entries = sourceEntries.map((source) => {
+      const state = itemStage({ ...source, prs: entryMap.get(source.id) || [] }, prByNumber);
+      const blockers = blockerSummary(issue, source, issueByNumber, prByNumber);
+      return {
+        id: source.id, text: source.text, stage: state.stage,
+        ...(state.round ? { round: state.round } : {}),
+        ...(state.of ? { of: state.of } : {}),
+        unverified: Boolean(state.unverified),
+        blocker: source.blocker ? { ...source.blocker } : null,
+        prs: entryMap.get(source.id) || [],
+        blockers,
+      };
+    });
+    const counts = COUNT_TEMPLATE();
+    for (const entry of entries) counts[entry.stage] = (counts[entry.stage] || 0) + 1;
+    const item = {
+      number: issue.number, title: issue.title || "", url: issue.url || "", milestone,
+      parent: issue.parent?.number || milestone, lane: raw.lanesByIssue?.[issue.number] || "",
+      approval: itemApproval, pill: "", counts, total: entries.length,
+      blockers: [...new Map(entries.flatMap((entry) => entry.blockers).map((blocker) => [`${blocker.kind}:${blocker.number}`, blocker])).values()],
+      closedAt: issue.closedAt || null, state: issue.state || "OPEN", entries,
+    };
+    item.done = String(issue.state).toUpperCase() === "CLOSED" || entries.every((entry) => entry.stage === "on_main");
+    item.pill = itemPill(item, asks.filter((ask) => ask.issue === item.number));
+    const split = latestMarkers(issue).split;
+    if (split && !/entries\s+\d+(?:\s*,\s*\d+)*/i.test(split)) addGap(gaps, "SPLIT_TOOK_NO_ENTRIES", `issue #${issue.number}`, "The split marker does not name any entry IDs.");
+    items.push(item);
+  }
+  buildItemRelations(items, issueByNumber, parentNumbers);
+  relationCycleGaps(items, gaps);
+
+  const milestones = milestonesRaw.map((issue) => {
+    const labels = labelsFor(issue);
+    const kinds = ["gate", "workstream", "stretch"].filter((value) => labels.has(`ready-room:${value}`));
+    const kind = milestoneKind(labels);
+    if (kinds.length !== 1) addGap(gaps, "MILESTONE_NO_KIND", `milestone #${issue.number}`, "Choose exactly one milestone kind label.");
+    const lane = section(issue.body, "Lane").split(/\r?\n/)[0]?.trim() || "";
+    const charter = {
+      doneMeans: section(issue.body, "Done means"),
+      belongs: section(issue.body, "Belongs here"),
+      doesNotBelong: section(issue.body, "Does not belong"),
+      unlockedBy: section(issue.body, "Unlocked by"),
+    };
+    if (!charter.doneMeans || !charter.belongs || !charter.doesNotBelong) addGap(gaps, "MILESTONE_CHARTER_EMPTY", `milestone #${issue.number}`, "Fill in Done means, Belongs here, and Does not belong.");
+    if (!lane) addGap(gaps, "MILESTONE_NO_LANE", `milestone #${issue.number}`, "Add one lane name under ## Lane.");
+    const childItems = items.filter((item) => item.milestone === issue.number);
+    if (String(issue.state).toUpperCase() === "OPEN" && childItems.length === 0) addGap(gaps, "MILESTONE_NO_ITEMS", `milestone #${issue.number}`, "An open milestone needs at least one roadmap item.");
+    const counts = COUNT_TEMPLATE();
+    for (const item of childItems) for (const [stage, count] of Object.entries(item.counts)) counts[stage] += count;
+    const total = childItems.reduce((sum, item) => sum + item.total, 0);
+    const blockers = (issue.blockedBy || []).filter((blocker) => String(blocker.state).toUpperCase() === "OPEN").map((blocker) => blocker.number);
+    const waitsOn = blockers.filter((number) => milestoneByNumber.has(number));
+    const marker = latestMarkers(issue).baseline?.match(/^ready-room: baseline (\d+) entries on (\d{4}-\d{2}-\d{2})/);
+    const baseline = marker ? Number(marker[1]) : 0;
+    return {
+      number: issue.number, title: issue.title || "", url: issue.url || "", kind: kind || "gate",
+      lane, closed: String(issue.state).toUpperCase() === "CLOSED", charter, waitsOn,
+      holdsChain: false, pill: "", counts, total, baseline, growth: total - baseline,
+      column: 0, span: [0, 0], items: childItems.map((item) => item.number), _body: issue.body || "",
+      _issue: issue, _blockerNote: raw.notes?.[issue.number]?.blocked || "",
+    };
+  });
+  const milestoneByNo = new Map(milestones.map((milestone) => [milestone.number, milestone]));
+  for (const item of items) if (!item.lane) item.lane = milestoneByNo.get(item.milestone)?.lane || "";
+  for (const milestone of milestones) {
+    milestone.holdsChain = !milestone.closed && milestone.waitsOn.length === 0 && milestones.some((other) => !other.closed && other.waitsOn.includes(milestone.number));
+    const matchingAsk = asks.some((ask) => ask.awaiting && (ask.issue === milestone.number || milestone.items.includes(ask.issue)));
+    const openEntries = items.filter((item) => item.milestone === milestone.number).flatMap((item) => item.entries).filter((entry) => OPEN_STAGES.has(entry.stage)).length;
+    if (milestone.closed) milestone.pill = "Done";
+    else if (labelsFor(milestone._issue).has("ready-room:on-hold")) milestone.pill = "On hold";
+    else if (milestone.waitsOn.length || !milestone.counts.building && !milestone.counts.review && !milestone.counts.landing && !milestone.counts.merged_other && !milestone.counts.on_integration && !milestone.counts.on_main) milestone.pill = "Not started";
+    else if (matchingAsk && !openEntries) milestone.pill = "Waiting on you";
+    else if (milestone._blockerNote) milestone.pill = "Blocked";
+    else milestone.pill = "In progress";
+  }
+  // A project-wide dependency cycle is reported without recursing further.
+  const milestoneColors = new Map();
+  const milestoneStack = [];
+  function checkMilestoneCycle(number) {
+    if (milestoneColors.get(number) === 1) {
+      addGap(gaps, "DEPENDENCY_CYCLE", milestoneStack.concat(number).map(issueRef).join(" -> "), "A milestone dependency cycle was found; the cycle is not followed.");
+      return;
+    }
+    if (milestoneColors.get(number) === 2) return;
+    milestoneColors.set(number, 1); milestoneStack.push(number);
+    for (const blocked of milestoneByNo.get(number)?.waitsOn || []) checkMilestoneCycle(blocked);
+    milestoneStack.pop(); milestoneColors.set(number, 2);
+  }
+  for (const milestone of milestones) checkMilestoneCycle(milestone.number);
+  deriveMilestoneColumns(milestones, gaps);
+
+  const itemByNumber = new Map(items.map((item) => [item.number, item]));
+  const proposed = items.filter((item) => item.approval === "proposed").map((item) => item.number);
+  const parked = items.filter((item) => item.approval === "parked").map((item) => {
+    const parkedMarker = latestMarkers(issueByNumber.get(item.number)).parked || "";
+    const until = parkedMarker.match(/until\s+(.+)$/)?.[1] || "planning";
+    return { number: item.number, until };
+  });
+  const lanesOrdered = [...new Set(milestones.map((milestone) => milestone.lane).filter(Boolean))]
+    .sort((a, b) => {
+      const left = (config.laneOrder || []).indexOf(a), right = (config.laneOrder || []).indexOf(b);
+      return (left < 0 ? 999 : left) - (right < 0 ? 999 : right) || a.localeCompare(b);
+    });
+  const lanes = lanesOrdered.map((name) => {
+    const laneItems = items.filter((item) => item.lane === name);
+    const active = laneItems.find((item) => item.entries.some((entry) => OPEN_STAGES.has(entry.stage)));
+    return { name, pill: active ? "Active" : "Quiet", item: active?.number ?? laneItems[0]?.number ?? null };
+  });
+  const notes = Object.fromEntries((raw.issues || []).map((issue) => [issue.number, {
+    ...(raw.notes?.[issue.number] || {}), updatedAt: issue.updatedAt,
+  }]));
+  const watch = deriveWatch(items, milestones, notes, prs, config, asks, takenAt);
+  const queue = deriveQueue(items, milestones, takenAt);
+  const since = raw.changes?.since || "";
+  const snapshot = {
+    version: 1,
+    takenAt,
+    project: config.name,
+    milestones: milestones.map(({ _body, _issue, _blockerNote, ...milestone }) => milestone),
+    items: items.map(({ _blockedBy, state, done, ...item }) => ({
+      ...item,
+      entries: item.entries.map(({ blockers: _entryBlockers, ...entry }) => entry),
+    })),
+    prs: prs.map(({ isDraft, isInMergeQueue, mergeQueueAttempts, mergedAt, round, of, ...pr }) => ({ ...pr, ...(round ? { round } : {}), ...(of ? { of } : {}) })),
+    asks,
+    lanes,
+    watch,
+    queue,
+    proposed,
+    parked,
+    changes: { since, entriesDone: raw.changes?.entriesDone || [], stageMoves: raw.changes?.stageMoves || [], added: raw.changes?.added || [], removed: raw.changes?.removed || [], splits: raw.changes?.splits || [] },
+    gaps,
+  };
+  return snapshot;
+}
+
+export function checkGaps(snapshot) {
+  return snapshot.gaps;
+}
