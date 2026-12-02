@@ -294,28 +294,47 @@ html.print-mode select:disabled,
 html.print-mode textarea,
 html.print-mode .entry-actions,
 html.print-mode .crumb { display: none !important; }
-html.print-mode .wrap { max-width: none; padding: 16px 0 24px; }
+html.print-mode .top { width: 1440px; max-width: none; }
+html.print-mode .wrap { width: 1440px; max-width: none; margin: 0; padding: 0 24px; }
 html.print-mode .view[hidden] { display: block !important; }
 html.print-mode .view { margin-top: 0; }
+html.print-mode .map-print-continuation { break-before: page; page-break-before: always; break-after: page; page-break-after: always; }
+html.print-mode #map-view.has-map-continuations { break-after: auto; page-break-after: auto; }
+html.print-mode .briefing { overflow: visible; }
+html.print-mode .briefing.shut .briefing-body { display: flex; }
 html.print-mode .print-page-title { display: block; margin: 0 0 10px; font-size: 22px; }
 html.print-mode .map-heading h1,
 html.print-mode .view-title { display: none; }
-html.print-mode .map-scroll { height: auto; overflow: visible; }
+html.print-mode .map-scroll { width: auto; max-width: none; height: auto; overflow: visible; }
 html.print-mode .table-scroll { overflow: visible; }
 html.print-mode .queue-table { min-width: 0; }
+html.print-mode .briefing-copy { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+html.print-mode .attention-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+html.print-mode .briefing-columns { grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); }
+html.print-mode .watch-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+html.print-mode .strategy-content { grid-template-columns: minmax(190px, .7fr) minmax(0, 1.3fr); }
+html.print-mode .parked-row { grid-template-columns: minmax(0, 1fr) minmax(130px, 220px) auto; gap: 12px; }
+html.print-mode .gate-card h3,
+html.print-mode .milestone-bar h3,
+html.print-mode .issue-title,
+html.print-mode .proposal-summary b { font-size: 14px; }
+html.print-mode .attention-card,
+html.print-mode .watch-card,
+html.print-mode .lane-row,
+html.print-mode .briefing-copy > section,
+html.print-mode .proposal,
+html.print-mode .parked-row,
+html.print-mode .queue-table tr { break-inside: avoid; page-break-inside: avoid; }
 html.print-mode .empty-proposal-body { display: none !important; }
-
-@page { size: A4 landscape; margin: 10mm; }
 
 @media print {
   html, body { width: 100%; min-width: 0; margin: 0; background: #fff; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-  .top { position: static; min-height: 0; padding: 0 0 8px; }
+  .top { position: static; min-height: 0; padding: 10px 24px 8px; }
   .mode-switch, .tabs, #collapse-briefing, #conversation-count,
   .conversations-panel, .comment-mode-bar, .conversation-marker, .action-popover,
   button:disabled, .attention-card button, .proposal-thread button, .parked-actions, .defer-reason,
   select:disabled, textarea, .reply, .entry-actions, .crumb { display: none !important; }
   .empty-proposal-body { display: none !important; }
-  html.print-mode .wrap { width: 100%; max-width: none; margin: 0; padding: 0; }
   .panel { border-radius: 0; box-shadow: none; }
   #briefing, #map-view, #queue-view, #proposed-view { display: block !important; break-inside: auto; page-break-inside: auto; }
   #briefing { break-after: page; page-break-after: always; overflow: visible; }

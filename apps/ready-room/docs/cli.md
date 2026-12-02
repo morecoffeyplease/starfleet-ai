@@ -521,7 +521,9 @@ Ready Room is running at http://127.0.0.1:<port>/?key=<one-time-credential>
 Run `ready-room pdf --project trailhead [--out FILE] [--browser PATH] [--json]` to print the saved roadmap page as a multi-page PDF.
 The command reads the saved snapshot and state files without contacting GitHub or refreshing the snapshot.
 It opens a local print page that inlines authenticated state and draws synchronously before Chrome prints.
-The print page places the briefing, Map, Queue, and Proposed views on separate pages in landscape orientation.
+The briefing, Map, Queue, and Proposed views use one print scale, with each page sized to its view and the same 10 mm margin.
+Wide Maps use wider pages, and tall views continue on pages of the same width between cards or rows without shrinking content.
+Pages stay under 199 inches in either direction.
 The browser selection order is `--browser PATH`, `READY_ROOM_BROWSER`, `pdf.browser` in `config.json`, then standard application paths for Google Chrome, Chromium, Microsoft Edge, and Brave Browser.
 Set `pdf.browser` to a browser executable path when the standard application paths do not fit the installation.
 The default output is `exports/ready-room-trailhead-<timestamp>.pdf` inside the project state directory, with the configured time zone or local time used for the timestamp.

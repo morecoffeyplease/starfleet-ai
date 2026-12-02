@@ -1,6 +1,11 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const NS = "http://www.w3.org/2000/svg";
-const PRINTABLE_WIDTH_PX = 277 * 96 / 25.4;
+const PRINT_LAYOUT_WIDTH_PX = 1440;
+const PRINT_WRAP_PADDING_PX = 24;
+const PRINT_MARGIN_MM = 10;
+const PRINT_MARGIN_PX = PRINT_MARGIN_MM * 96 / 25.4;
+const PRINT_MAX_PAGE_INCHES = 199;
+const PRINT_MAX_CONTENT_PX = PRINT_MAX_PAGE_INCHES * 96 - PRINT_MARGIN_PX * 2;
 const STAGES = [
   ["on_main", "On main", "stage-main"],
   ["on_integration", "On release candidate", "stage-integration"],
@@ -802,19 +807,153 @@ function renderMapContents() {
       svg.append(group);
     }
   }
-  if (printMode) {
-    const layoutWidth = Math.max(width, PRINTABLE_WIDTH_PX);
-    canvas.style.width = `${layoutWidth}px`;
-    svg.setAttribute("width", String(layoutWidth));
-    svg.setAttribute("viewBox", `0 0 ${layoutWidth} ${height}`);
-    const scale = Math.min(1, PRINTABLE_WIDTH_PX / layoutWidth);
-    const canvasHeight = Number.parseFloat(canvas.style.height) || height;
-    canvas.style.transformOrigin = "top left";
-    canvas.style.transform = `scale(${scale})`;
-    canvas.style.marginBottom = `${-canvasHeight * (1 - scale)}px`;
-    canvas.dataset.printScale = String(scale);
-    canvas.dataset.printTargetWidth = String(PRINTABLE_WIDTH_PX);
+}
+
+function printAxisRanges(length, limit, intervals, axis) {
+  if (length <= limit) return [[0, length]];
+  const ranges = [];
+  let start = 0;
+  while (start < length) {
+    let end = Math.min(length, start + limit);
+    if (end < length) {
+      while (true) {
+        const crossing = intervals.filter((interval) => interval.start < end && interval.end > end);
+        if (!crossing.length) break;
+        end = Math.min(...crossing.map((interval) => interval.start));
+      }
+    }
+    if (end <= start) throw new Error(`A Map card is larger than the printable page area on the ${axis} axis.`);
+    ranges.push([start, end]);
+    start = end;
   }
+  return ranges;
+}
+
+function makeMapPrintContinuations(mapView) {
+  const sourceCanvas = $("#map-canvas", mapView);
+  const fullWidth = Math.max(Number.parseFloat(sourceCanvas.style.width) || 0, sourceCanvas.scrollWidth);
+  const fullHeight = Math.max(Number.parseFloat(sourceCanvas.style.height) || 0, sourceCanvas.scrollHeight);
+  const cards = [...sourceCanvas.querySelectorAll(".map-card")].map((card) => ({
+    left: Number.parseFloat(card.style.left) || 0,
+    top: Number.parseFloat(card.style.top) || 0,
+    width: Number.parseFloat(card.style.width) || card.offsetWidth,
+    height: card.offsetHeight,
+  }));
+  const canvasWidthLimit = PRINT_MAX_CONTENT_PX - PRINT_WRAP_PADDING_PX * 2 - 40;
+  const canvasHeightLimit = PRINT_MAX_CONTENT_PX - 128;
+  const horizontal = printAxisRanges(fullWidth, canvasWidthLimit, cards.map((card) => ({ start: card.left, end: card.left + card.width })), "horizontal");
+  const vertical = printAxisRanges(fullHeight, canvasHeightLimit, cards.map((card) => ({ start: card.top, end: card.top + card.height })), "vertical");
+  if (horizontal.length === 1 && vertical.length === 1) return [mapView];
+
+  mapView.classList.add("has-map-continuations");
+  const pages = [];
+  const parent = mapView.parentElement;
+  let insertionPoint = mapView;
+  vertical.forEach(([top, bottom], verticalIndex) => {
+    horizontal.forEach(([left, right], horizontalIndex) => {
+      const view = verticalIndex === 0 && horizontalIndex === 0 ? mapView : mapView.cloneNode(true);
+      if (view !== mapView) {
+        view.removeAttribute("id");
+        view.removeAttribute("role");
+        view.classList.add("map-print-continuation");
+        $(".print-page-title", view).textContent = "Map continued";
+      }
+      const canvas = sourceCanvas.cloneNode(true);
+      const width = right - left;
+      const height = bottom - top;
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+      canvas.style.minHeight = "0";
+      canvas.replaceChildren();
+      for (const sourceChild of sourceCanvas.children) {
+        const child = sourceChild.cloneNode(true);
+        if (child.classList.contains("map-card")) {
+          const card = {
+            left: Number.parseFloat(sourceChild.style.left) || 0,
+            top: Number.parseFloat(sourceChild.style.top) || 0,
+            width: Number.parseFloat(sourceChild.style.width) || sourceChild.offsetWidth,
+            height: sourceChild.offsetHeight,
+          };
+          if (card.left < left || card.left + card.width > right || card.top < top || card.top + card.height > bottom) continue;
+          child.style.left = `${card.left - left}px`;
+          child.style.top = `${card.top - top}px`;
+        } else if (child.classList.contains("lane-band") || child.classList.contains("lane-label")) {
+          const laneTop = Number.parseFloat(sourceChild.style.top) || 0;
+          const laneHeight = Number.parseFloat(sourceChild.style.height) || sourceChild.offsetHeight;
+          const visibleTop = Math.max(top, laneTop);
+          const visibleBottom = Math.min(bottom, laneTop + laneHeight);
+          if (visibleBottom <= visibleTop) continue;
+          child.style.top = `${visibleTop - top}px`;
+          child.style.height = `${visibleBottom - visibleTop}px`;
+          child.style.left = "0px";
+          if (child.classList.contains("lane-band")) {
+            child.style.right = "auto";
+            child.style.width = `${width}px`;
+          }
+        } else if (child.classList.contains("wires")) {
+          child.setAttribute("width", String(width));
+          child.setAttribute("height", String(height));
+          child.setAttribute("viewBox", `${left} ${top} ${width} ${height}`);
+        }
+        canvas.append(child);
+      }
+      const scroll = $("#map-scroll", view);
+      scroll.replaceChildren(canvas);
+      scroll.style.width = `${width}px`;
+      scroll.style.maxWidth = "none";
+      scroll.style.overflow = "visible";
+      view.style.width = `${width + 38}px`;
+      view.dataset.printMapTile = `${horizontalIndex + 1}-${verticalIndex + 1}`;
+      if (view !== mapView) {
+        parent.insertBefore(view, insertionPoint.nextSibling);
+        insertionPoint = view;
+      }
+      pages.push(view);
+    });
+  });
+  return pages;
+}
+
+function setupPrintPages() {
+  const wrap = $(".wrap");
+  const top = $(".top");
+  wrap.style.width = `${PRINT_LAYOUT_WIDTH_PX}px`;
+  wrap.style.maxWidth = "none";
+  wrap.style.padding = `0 ${PRINT_WRAP_PADDING_PX}px`;
+  top.style.width = `${PRINT_LAYOUT_WIDTH_PX}px`;
+  top.style.maxWidth = "none";
+
+  const mapPages = makeMapPrintContinuations($("#map-view"));
+  const views = [
+    ["briefing", $("#briefing")],
+    ...mapPages.map((view, index) => [index ? `map-${index + 1}` : "map", view]),
+    ["queue", $("#queue-view")],
+    ["proposed", $("#proposed-view")],
+  ];
+  const cssSheet = [...document.styleSheets].find((sheet) => sheet.href && new URL(sheet.href, location.href).pathname.endsWith("/app.css"));
+  if (!cssSheet) throw new Error("The print stylesheet was not available.");
+
+  for (const [name, view] of views) {
+    const measuredWidth = Math.max(view.getBoundingClientRect().width, view.scrollWidth);
+    if (name === "map") view.style.width = `${measuredWidth}px`;
+    const viewWidth = Math.max(view.getBoundingClientRect().width, view.scrollWidth);
+    const contentWidth = Math.max(PRINT_LAYOUT_WIDTH_PX, viewWidth + PRINT_WRAP_PADDING_PX * 2);
+    const viewHeight = Math.max(view.getBoundingClientRect().height, view.scrollHeight);
+    const contentHeight = Math.min(PRINT_MAX_CONTENT_PX, viewHeight + (name === "briefing" ? top.getBoundingClientRect().height : 0));
+    const pageWidth = contentWidth + PRINT_MARGIN_PX * 2;
+    const pageHeight = contentHeight + PRINT_MARGIN_PX * 2;
+    const pageName = `ready-room-${name}`;
+    view.style.setProperty("page", pageName);
+    view.dataset.printPageName = pageName;
+    view.dataset.printPageWidthPx = String(pageWidth);
+    view.dataset.printPageHeightPx = String(pageHeight);
+    view.dataset.printContentWidthPx = String(contentWidth);
+    view.dataset.printContentHeightPx = String(contentHeight);
+    cssSheet.insertRule(`@page ${pageName} { size: ${pageWidth}px ${pageHeight}px; margin: ${PRINT_MARGIN_MM}mm; }`, cssSheet.cssRules.length);
+  }
+  top.style.setProperty("page", "ready-room-briefing");
+  document.documentElement.style.setProperty("page", "ready-room-briefing");
+  document.documentElement.dataset.printMaxPageInches = String(PRINT_MAX_PAGE_INCHES);
 }
 
 function renderMap() {
@@ -1939,14 +2078,15 @@ function render({ preservePopover = false, drafts = null } = {}) {
   renderSection("queue", "#queue-view", renderQueue);
   renderSection("proposed", "#proposed-view", renderProposed);
   assertTextEntryKeys();
-  $("#app").dataset.ready = "true";
   if (printMode) {
     $("#home-view").hidden = false;
     $("#drill-view").hidden = true;
     for (const name of ["map", "queue", "proposed"]) $(`#${name}-view`).hidden = false;
+    setupPrintPages();
     if (sectionErrors === 0) document.title = "Ready Room roadmap";
   } else if (selectedMilestone !== null) showDrill(selectedMilestone);
   else selectView(selectedView);
+  $("#app").dataset.ready = "true";
   if (!printMode) {
     syncAnchorTabStops();
     restoreViewState(viewState);

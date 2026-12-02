@@ -222,6 +222,9 @@ A `print=1` page load draws the briefing, Map, Queue, and Proposed views synchro
 Run `ready-room pdf --project trailhead` to print the saved page as a multi-page PDF.
 The command reads local state and does not contact GitHub or refresh the snapshot.
 The print page draws its inlined state before the browser prints, and the command checks that the PDF title confirms a complete draw.
+Text and cards keep one physical scale across views, with each page sized to its view and the same 10 mm margin.
+Wide Maps use wider pages, and tall views continue between cards or rows without shrinking content.
+Pages stay under 199 inches in either direction.
 Choose a browser with `--browser PATH`, `READY_ROOM_BROWSER`, or the optional `pdf.browser` path in `config.json`.
 Run `ready-room doctor --project trailhead` to inspect browser availability without launching it.
 The PDF contains private roadmap information, so share it only through the usual private channel.
