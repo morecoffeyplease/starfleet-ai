@@ -3853,14 +3853,15 @@ sys.exit(int(os.environ.get('FAKE_CMUX_EXIT', '0')))
     check(result["wake_status"] == "queued", "queued completion was not distinguished from receipt")
 
     def assert_hailing_source(target, sender_surface, label):
+        monitor = hailing.Monitor(temp / "transfer-hailing-fixture")
         message_record = {"id": str(uuid.uuid4()), "recipient_surface_id": target["surface"],
                           "recipient_workspace_id": target["workspace"],
                           "sender_surface_id": sender_surface,
                           "sender_name": "warp-drive-scheduler", "created_at": time.time()}
-        sources = hailing.Monitor.source_messages(object(), target, [message_record])
+        sources = monitor.source_messages(target, [message_record])
         check(len(sources) == 1, f"Hailing source filter rejected {label} from a distinct scheduler surface")
         self_message = dict(message_record, sender_surface_id=target["surface"])
-        check(not hailing.Monitor.source_messages(object(), target, [self_message]),
+        check(not monitor.source_messages(target, [self_message]),
               f"Hailing self-message guard did not reject {label}")
 
     assert_hailing_source(targets[1], scheduler_surface, "transferred-owner completion")
