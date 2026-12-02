@@ -1,0 +1,37 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { configFixture, rawFixture, snapshotFixture } from "./helpers.mjs";
+
+test("Trailhead fixture covers all seventeen planned cases", () => {
+  const raw = rawFixture();
+  const snapshot = snapshotFixture();
+  const issues = new Map(raw.issues.map((issue) => [issue.number, issue]));
+  const prs = new Map(raw.pullRequests.map((pr) => [pr.number, pr]));
+  const items = new Map(snapshot.items.map((item) => [item.number, item]));
+  const milestones = new Map(snapshot.milestones.map((milestone) => [milestone.number, milestone]));
+  assert.deepEqual([1, 2, 3, 4, 5].map((number) => milestones.get(number).waitsOn), [[], [1], [2], [3], [4, 6]]);
+  assert.equal(milestones.get(6).kind, "workstream");
+  assert.deepEqual(items.get(18).entries.map((entry) => entry.id).length, 16);
+  assert.equal(items.get(18).entries.find((entry) => entry.id === 9).blocker.satisfied, false);
+  assert.equal(items.get(18).entries.find((entry) => entry.id === 10).blocker.satisfied, true);
+  assert.equal(items.get(19).entries[0].id, 0);
+  assert.match(prs.get(120).body, /Closes #19/);
+  assert.match(prs.get(121).body, /^Part of #20$/);
+  assert.equal(items.get(18).entries.find((entry) => entry.id === 12).prs.length, 2);
+  assert.equal(items.get(18).entries.find((entry) => entry.id === 11).unverified, true);
+  assert.deepEqual([106, 107, 108].map((number) => snapshot.prs.find((pr) => pr.number === number).stage), ["merged_other", "on_integration", "on_main"]);
+  assert.equal(snapshot.watch.stuck[0].pr, 114);
+  assert.match(issues.get(21).comments[0].body, /entries 13, 14/);
+  assert(snapshot.gaps.some((gap) => gap.code === "SPLIT_TOOK_NO_ENTRIES" && gap.ref === "issue #22"));
+  assert.deepEqual(new Set(snapshot.items.map((item) => item.approval)), new Set(["approved", "investigate_only", "blocker_fix", "proposed", "parked", "declined", "unconfirmed"]));
+  assert.equal(snapshot.parked.find((item) => item.number === 32).until, "milestone #92");
+  assert.equal(milestones.get(92).closed, true);
+  assert.equal(snapshot.asks.length, 3);
+  assert.equal(snapshot.asks.filter((ask) => ask.awaiting).length, 2);
+  assert(raw.issues.some((issue) => issue.crossReferences.includes(130)));
+  assert(snapshot.gaps.some((gap) => gap.code === "DEPENDENCY_CYCLE"));
+  assert(snapshot.watch.idleLane.some((lane) => lane.name === "Quiet lane"));
+  assert.equal(issues.get(91).state, "OPEN");
+  assert.equal(milestones.get(91).items.length, 0);
+  assert.equal(configFixture().repo, "example-org/trailhead");
+});

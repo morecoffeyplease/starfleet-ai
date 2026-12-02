@@ -44,3 +44,7 @@ def verify(root, base=None):
         print(failure)
     print("Documentation, local links and portable-example privacy checks " + ("FAILED" if failures else "passed"))
     return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(verify(Path(__file__).resolve().parents[1]))

@@ -17,6 +17,7 @@ COMPONENT_CHECKS = {
     "starfleet": ("Starfleet Doctor",),
     "warp-drive": ("Warp-drive", "Warp-drive Starfleet diagnostics"),
     "starfleet-markup": (),
+    "ready-room": (),
 }
 
 DEPENDENTS = {
