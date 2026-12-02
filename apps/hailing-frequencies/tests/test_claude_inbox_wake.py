@@ -428,6 +428,10 @@ class ClaudeInboxWakeTests(unittest.TestCase):
             guard.update(state="draft", draft_length=11)
             with self.subTest(composer="draft", lifecycle="unknown"):
                 self.assertTrue(cmux.claude_inbox_wake_binding(self.target))
+            guard.pop("lifecycle")
+            record.pop("agentLifecycle")
+            store_path.write_text(json.dumps(store), encoding="utf-8")
+            self.assertTrue(cmux.claude_inbox_wake_binding(self.target))
             message = self.make_message()
             output = io.StringIO()
             with patch.object(cmux, "messages", return_value=[message]):
@@ -442,8 +446,6 @@ class ClaudeInboxWakeTests(unittest.TestCase):
                 {"draft_length": 0},
                 {"blocks_typing": True},
                 {"agent": True},
-                {"lifecycle": "idle"},
-                {"lifecycle": "needsInput"},
                 {"terminal": False},
             ):
                 with self.subTest(rejected=rejected), patch.dict(guard, rejected):
@@ -569,11 +571,15 @@ class ClaudeInboxWakeTests(unittest.TestCase):
                 clock=lambda: self.now, sleep=sleep,
             )
 
-        exact_command = self.app.inbox_command(self.target, [message["id"]])
+        exact_command = self.app.native_wake_ack_command(self.target, [message["id"]])
         self.assertEqual(sleeps, [wake.HOOK_POLL_SECONDS])
         self.assertEqual(exit_code, 2)
         self.assertEqual(result["outcome"], "signaled")
         self.assertIn(exact_command, error_stream.getvalue())
+        self.assertIn(" ack --session", exact_command)
+        self.assertIn("--native-delivery", exact_command)
+        self.assertNotIn(" inbox --session", error_stream.getvalue())
+        self.assertNotIn(message["body"], error_stream.getvalue())
         self.assertIn(message["id"], result["message_ids"])
         with closing(self.app.database()) as db:
             self.assertEqual(db.execute("SELECT status FROM claude_inbox_wake_events WHERE token=?",
@@ -583,6 +589,33 @@ class ClaudeInboxWakeTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT outcome FROM attempts WHERE message=?",
                                         (message["id"],)).fetchone()[0], "signaled")
             self.assertEqual(db.execute("SELECT COUNT(*) FROM acknowledgements").fetchone()[0], 0)
+
+    def test_native_ack_requires_exact_cmux_delivery_and_keeps_body_out_of_receipt(self):
+        message = self.make_message()
+        owner = (self.target["session"], message["id"], self.target["surface"])
+        for changes in (
+            {},
+            {"state": "read", "read_at": 101},
+            {"state": "delivered", "delivered_via": "unknown", "delivered_at": 101},
+            {"state": "delivered", "delivered_via": "claude.prompt-submit", "delivered_at": 99},
+        ):
+            with self.subTest(row=changes):
+                self.host.rows = [{**message, **changes}]
+                with self.assertRaisesRegex(ValueError, "Exact native Claude delivery is not recorded"):
+                    self.app.acknowledge(*owner, native_delivery=True)
+        with closing(self.app.database()) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM acknowledgements").fetchone()[0], 0)
+
+        self.host.rows = [{**message, "state": "delivered", "delivered_via": "claude.prompt-submit",
+                           "delivered_at": 101}]
+        self.host.binding_error = "Claude generation changed"
+        with self.assertRaisesRegex(ValueError, "Claude generation changed"):
+            self.app.acknowledge(*owner, native_delivery=True)
+        self.host.binding_error = None
+        receipt = self.app.acknowledge(*owner, native_delivery=True)
+        self.assertEqual(receipt["message"], message["id"])
+        self.assertTrue(receipt["acknowledged"])
+        self.assertNotIn("body", receipt)
 
     def test_uncertain_hook_feedback_is_not_replayed(self):
         message = self.make_message()

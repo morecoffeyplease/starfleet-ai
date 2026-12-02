@@ -8,6 +8,19 @@ It can route a short attention notice to the current CMUX chat when the optional
 When Discord Watch is installed, new posts register to the exact current Hailing-enrolled session for guarded reply delivery.
 An OpenCode session is labeled `OpenCode` when its exact `ses_` ID and CMUX surface and workspace are present, even if inherited Codex variables also exist.
 Managed OpenCode registration additionally requires `CMUX_AGENT_LAUNCH_KIND=opencode` and passes that exact `OPENCODE_SESSION_ID` to Discord Watch.
+Use repeatable `--attach FILE` options on `open` and `reply` to include files in a Discord message.
+The message body remains required for `reply`.
+Each message accepts up to 10 readable regular files, with a default limit of 10 MiB per file and 25 MiB total.
+Set `AGENT_NOTIFY_MAX_ATTACH_BYTES` to change the per-file limit in bytes.
+For an attention route owned by a local chat, Agent Notify prints each attachment's absolute path for that chat and does not upload the files.
+
+For example, attach a roadmap PDF to a reply:
+
+```sh
+agent-notify reply THREAD_ID --attach ./roadmap.pdf <<'EOF'
+Please review the attached roadmap PDF.
+EOF
+```
 
 ## Requirements
 

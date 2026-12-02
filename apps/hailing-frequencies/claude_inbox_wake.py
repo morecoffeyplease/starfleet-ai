@@ -88,17 +88,32 @@ def _require_process_live(target, reader=None):
     return expected
 
 
-def _require_native_caller(record, sessions, *, starting_pid=None, reader=None, require_active=True):
+def _unique_hook_process(record, sessions):
     expected = _record_process_tuple(record)
-    matches = sum(
-        isinstance(candidate, dict)
-        and (not require_active or candidate.get("agentLifecycle") in
-             ("running", "idle", "backgroundWorkPending"))
-        and tuple(candidate.get(key) for key in RECORD_PROCESS_FIELDS) == expected
-        for candidate in sessions.values()
-    )
+    matches = sum(isinstance(candidate, dict)
+                  and tuple(candidate.get(key) for key in RECORD_PROCESS_FIELDS) == expected
+                  for candidate in sessions.values())
     if matches != 1:
-        raise ValueError("Native Claude process has missing or ambiguous active hook records")
+        raise ValueError("Native process is missing or ambiguous across hook sessions")
+    return expected
+
+
+def _require_live_hook_process(target, record, sessions):
+    expected = _unique_hook_process(record, sessions)
+    if target["harness"] == "claude":
+        if not target.get("claude_inbox_wake", {}).get("enabled"):
+            target = {**target, "claude_inbox_wake": dict(zip(PROCESS_FIELDS, expected))}
+        if _target_process_tuple(target) != expected:
+            raise ValueError("Claude process generation changed")
+        _require_process_live(target)
+    else:
+        process = _process_reader()(expected[0])
+        if process is None or process[1] != b"codex" or tuple(process[2:]) != expected[1:]:
+            raise ValueError("Exact native Codex process is no longer live")
+
+
+def _require_native_caller(record, sessions, *, starting_pid=None, reader=None):
+    expected = _unique_hook_process(record, sessions)
     reader = reader or _process_reader()
     pid = os.getppid() if starting_pid is None else starting_pid
     for _ in range(20):
@@ -116,7 +131,7 @@ def _require_native_caller(record, sessions, *, starting_pid=None, reader=None, 
     raise ValueError("Native Claude caller process is unavailable")
 
 
-def _native_caller_record(app, target, session, *, reader=None, require_active=True):
+def _native_caller_record(app, target, session, *, reader=None):
     import hailing_frequencies as hf
 
     if os.environ.get("CMUX_AGENT_LAUNCH_KIND", "").strip().casefold() not in ("claude", "claudeteams"):
@@ -159,7 +174,7 @@ def _native_caller_record(app, target, session, *, reader=None, require_active=T
         "pid_start_microseconds": generation[2],
     }}
     _require_process_live(process_target, reader)
-    _require_native_caller(record, records, reader=reader, require_active=require_active)
+    _require_native_caller(record, records, reader=reader)
     return record, records
 
 
@@ -345,7 +360,7 @@ def set_enabled(app, session, enabled, *, project_root=None, reader=None):
         if not stored:
             return {"session": session, "enabled": False, "changed": False,
                     "pending_events_preserved": True, "receipts_preserved": True}
-        _native_caller_record(app, target, session, reader=reader, require_active=False)
+        _native_caller_record(app, target, session, reader=reader)
         root, path = _settings_path(stored, create=False)
         other_targets = [item for item in config["targets"] if item["session"] != session and
                          isinstance(item.get("claude_inbox_wake"), dict) and
@@ -492,19 +507,8 @@ def _hook_store(app, target):
     active = active_by_surface.get(target["surface"], {})
     if not isinstance(active, dict) or active.get("sessionId", "").upper() != target["session"]:
         raise ValueError("Claude session was replaced on its native surface")
-    if _record_process_tuple(record) != _target_process_tuple(target):
+    if _unique_hook_process(record, sessions) != _target_process_tuple(target):
         raise ValueError("Native Claude process generation changed")
-    matches = 0
-    for candidate in sessions.values():
-        if not isinstance(candidate, dict) or candidate.get("agentLifecycle") not in (
-                "running", "idle", "backgroundWorkPending"):
-            continue
-        try:
-            matches += _record_process_tuple(candidate) == _target_process_tuple(target)
-        except ValueError:
-            continue
-    if matches != 1:
-        raise ValueError("Native Claude process generation is missing or ambiguous")
     return record, sessions
 
 
@@ -654,7 +658,7 @@ def run_hook(app, input_stream=None, error_stream=None, *, clock=time.time, slee
                     record.get("workspaceId", "").upper() != target["workspace"] or
                     _record_process_tuple(record) != _target_process_tuple(target)):
                 raise ValueError("SessionEnd does not match the exact enrolled process generation")
-            _require_native_caller(record, records, require_active=False)
+            _require_native_caller(record, records)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             detail = str(exc)[:300]
             try:
@@ -800,9 +804,12 @@ def run_hook(app, input_stream=None, error_stream=None, *, clock=time.time, slee
                 if event is None:
                     sleep(HOOK_POLL_SECONDS)
                     continue
-                command = app.inbox_command(target, remaining)
-                notice = ("Hailing Frequencies inbox messages are ready for this exact session. "
-                          "At a safe checkpoint, retrieve them with:\n" + command + "\n")
+                command = app.native_wake_ack_command(target, remaining)
+                notice = ("Hailing Frequencies woke this session for CMUX inbox messages. "
+                          "Use the message content supplied by Claude's native CMUX hook. "
+                          "At a safe checkpoint, after seeing the corresponding native messages, "
+                          "acknowledge only their IDs with:\n" + command + "\n"
+                          "Leave any message you did not receive unacknowledged.\n")
                 try:
                     output = notice
                     written = error_stream.write(output)

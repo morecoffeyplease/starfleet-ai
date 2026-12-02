@@ -50,7 +50,7 @@ class CmuxTransport:
 
     def live(self, recipient, current):
         for item in current["items"]:
-            if item.get("lifecycle") != "running":
+            if item.get("freshness", {}).get("state") != "current":
                 continue
             if not any(p.get("workspace_id", "").lower() == recipient["workspace"].lower() and
                        p.get("panel_id", "").lower() == recipient["surface"].lower()

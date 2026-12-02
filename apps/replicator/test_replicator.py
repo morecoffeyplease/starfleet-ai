@@ -67,7 +67,7 @@ class ReplicatorCliTests(unittest.TestCase):
             "truncated": False,
             "owner_availability": {"agent_sessions": "available"},
             "items": [{
-                "lifecycle": "running", "placement": {"kind": "local"},
+                "lifecycle": "unknown", "freshness": {"state": "current"}, "placement": {"kind": "local"},
                 "projections": [{"panel_id": "new-pane", "workspace_id": "workspace"}],
                 "agents": [{"kind": "codex", "session_id": "recover", "state": "idle"}],
             }],

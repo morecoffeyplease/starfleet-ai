@@ -1635,8 +1635,7 @@ def discover_native_owner():
     item = matches[0]
     require(isinstance(item.get("placement"), dict) and item["placement"].get("kind") == "local",
             "CMUX caller surface is not a current local terminal. Retry from the intended native terminal.")
-    require(item.get("lifecycle") == "running" and
-            isinstance(item.get("freshness"), dict) and item["freshness"].get("state") == "current",
+    require(isinstance(item.get("freshness"), dict) and item["freshness"].get("state") == "current",
             "CMUX caller surface is stale or inactive. Retry from the current native agent terminal.")
     agents = item.get("agents")
     require(isinstance(agents, list), "CMUX caller surface has no agent inventory; retry when it is available.")

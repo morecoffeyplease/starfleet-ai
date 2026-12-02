@@ -182,7 +182,7 @@ def validate_caller_value(value):
         raise ValueError("CMUX current inventory is unavailable")
     matches = []
     for item in items:
-        if not isinstance(item, dict) or item.get("lifecycle") != "running":
+        if not isinstance(item, dict):
             continue
         freshness = item.get("freshness")
         if not isinstance(freshness, dict) or freshness.get("state") != "current":

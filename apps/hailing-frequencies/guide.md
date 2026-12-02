@@ -53,9 +53,10 @@ The wake path requires the exact active Claude session, surface, workspace, proc
 A recognized empty composer or unsent draft can qualify when the exact native Claude record is active and CMUX has no live lifecycle entry for its pane.
 Opt-in requires an empty composer, while the native wake and receipt can preserve a recognized draft.
 Unknown composer input, conflicting lifecycle signals, human-input waits, approval dialogs, and identity, generation, permission or receiving holds still prevent delivery.
-The hook signals the exact Hailing inbox command for the pending message IDs and never executes it or acknowledges the source message.
-Read the inbox from the exact recipient session at a safe checkpoint, then use the existing explicit acknowledgment command only after its output flushes.
-An exact Claude or Codex recipient can run the inbox command with a draft in its composer; the command leaves the draft intact and unsent.
+The hook wakes Claude and leaves message content delivery to the native CMUX inbox hooks.
+Use the supplied `hailing-frequencies ack --native-delivery` command only for IDs received through those hooks.
+The command verifies native delivery and returns a local acknowledgment without repeating the content or editing the composer.
+Leave any message that did not appear unacknowledged.
 `status` distinguishes no callback or expired coverage from an empty pending-event ledger.
 An uncertain feedback outcome is retained and is not replayed automatically.
 Disabling removes the marked project hooks only when no other opted-in Hailing Claude session uses that same project.

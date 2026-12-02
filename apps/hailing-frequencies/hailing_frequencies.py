@@ -29,7 +29,6 @@ SCAN_LIMIT = 1000
 INBOX_MESSAGE_LIMIT = 20
 INBOX_OUTPUT_LIMIT = 64 * 1024
 ATTENTION_MESSAGE_LIMIT = 4 * 1024
-ACTIVE_LIFECYCLES = ("running", "idle", "backgroundWorkPending")
 NATIVE_PROMPT_READINESS = "native_prompt"
 NATIVE_QUEUE_READINESS = "native_queue"
 DISCORD_REPLY_READINESS = "discord_reply"
@@ -304,6 +303,10 @@ def atomic_json(path, value):
         temporary.unlink(missing_ok=True)
 
 
+def recognized_empty_composer(guard):
+    return guard.get("state") == "empty" and guard.get("draft_length") in (None, 0)
+
+
 class Cmux:
     def __init__(self, executable="cmux", hook_directory=None):
         self.executable = executable
@@ -426,10 +429,13 @@ class Cmux:
         require(len(matches) == 1, "Surface is missing or ambiguous")
         item, projection = matches[0]
         require(identity(projection["workspace_id"]) == target["workspace"], "Workspace changed")
-        require(any(a.get("session_id", "").upper() == target["session"] and
-                    a.get("kind") == target["harness"] and a.get("state") in ("working", "idle")
-                    for a in item.get("agents", [])), "Session is absent, ended or waiting for input")
-        store = json.loads((self.hook_directory / (target["harness"] + "-hook-sessions.json")).read_text())
+        agents = [agent for agent in item.get("agents", [])
+                  if agent.get("session_id", "").upper() == target["session"]
+                  and agent.get("kind") == target["harness"]]
+        require(len(agents) == 1 and agents[0].get("state") in ("working", "idle"),
+                "Session is absent, ambiguous, ended or waiting for input")
+        hook_path = self.hook_directory / (target["harness"] + "-hook-sessions.json")
+        store = json.loads(hook_path.read_text())
         records = {k.upper(): v for k, v in store["sessions"].items()}
         record = records.get(target["session"], {})
         require(record.get("surfaceId", "").upper() == target["surface"] and
@@ -437,12 +443,12 @@ class Cmux:
         if target["harness"] == "claude":
             active = store.get("activeSessionsBySurface", {}).get(target["surface"], {})
             require(active.get("sessionId", "").upper() == target["session"], "Claude session replaced")
-        require(record.get("agentLifecycle") in ACTIVE_LIFECYCLES, "Harness is not running, idle or awaiting background work")
         started = record.get("startedAt")
         require(isinstance(started, (int, float)) and math.isfinite(started), "Missing session start evidence")
         require(started == target["started_at"], "Session generation changed")
         if readiness_policy != DISCORD_REPLY_READINESS:
             guard = self.rpc("surface.input_state", surface_id=target["surface"])
+            require(isinstance(guard, dict), "Native input state is unavailable")
             state = guard.get("state")
             blocks_typing = guard.get("blocks_typing")
             allows_draft = readiness_policy in (NATIVE_QUEUE_READINESS, INBOX_RECEIPT_READINESS)
@@ -450,10 +456,24 @@ class Cmux:
                              state == "draft" and blocks_typing is True)
             require(guard.get("surface_id", "").upper() == target["surface"] and
                     guard.get("workspace_id", "").upper() == target["workspace"], "Input owner changed")
-            require(guard.get("agent") is True and guard.get("terminal") is True and
-                    (state == "empty" or (allows_draft and state == "draft")) and
-                    (blocks_typing is False or draft_receipt) and guard.get("waiting_on_human") is False and guard.get("lifecycle") in ACTIVE_LIFECYCLES,
+            empty = recognized_empty_composer(guard)
+            agent = guard.get("agent")
+            require(guard.get("terminal") is True and
+                    ((empty and type(agent) is bool) or (agent is True and allows_draft and state == "draft")) and
+                    (blocks_typing is False or draft_receipt) and guard.get("waiting_on_human") is False,
                     "Human draft, approval, unknown input state or inactive session")
+            if agent is False:
+                from claude_inbox_wake import _require_live_hook_process
+
+                # A recognized composer can outlive CMUX's pane agent entry.
+                # Corroborate the exact hook owner with kernel process evidence before proceeding.
+                verified_store = json.loads(_read_private_file(str(hook_path), "native hook store", 2 * 1024 * 1024))
+                verified_records = {k.upper(): v for k, v in verified_store["sessions"].items()}
+                require(verified_records.get(target["session"]) == record and
+                        (target["harness"] != "claude" or
+                         verified_store.get("activeSessionsBySurface", {}).get(target["surface"]) == active),
+                        "Native hook binding changed while checking composer")
+                _require_live_hook_process(target, record, verified_records)
         settings = self.rpc("agent.message.settings", target=target["surface"])
         require(all(settings.get(k) is True for k in ("messages_enabled", "receiving", "workspace_receiving")),
                 "Native messaging is disabled")
@@ -463,7 +483,7 @@ class Cmux:
 
     def claude_inbox_wake_binding(self, target, *, allow_draft=True):
         """Validate exact Claude ownership for the inbox-only async hook route."""
-        from claude_inbox_wake import _record_process_tuple, _require_process_live, _target_process_tuple
+        from claude_inbox_wake import _require_live_hook_process
 
         require(target.get("harness") == "claude" and target.get("claude_inbox_wake", {}).get("enabled") is True,
                 "Claude inbox wake requires its exact per-session opt-in")
@@ -499,36 +519,18 @@ class Cmux:
         active = store.get("activeSessionsBySurface", {}).get(target["surface"], {})
         require(isinstance(active, dict) and active.get("sessionId", "").upper() == target["session"],
                 "Claude session was replaced on its native surface")
-        require(record.get("agentLifecycle") in ACTIVE_LIFECYCLES,
-                "Claude session lifecycle is unknown or inactive")
         require(record.get("startedAt") == target["started_at"], "Claude session generation changed")
-        require(_record_process_tuple(record) == _target_process_tuple(target),
-                "Claude process generation changed")
-        exact_process_records = 0
-        for candidate in sessions.values():
-            if not isinstance(candidate, dict) or candidate.get("agentLifecycle") not in ACTIVE_LIFECYCLES:
-                continue
-            try:
-                exact_process_records += _record_process_tuple(candidate) == _target_process_tuple(target)
-            except ValueError:
-                continue
-        require(exact_process_records == 1, "Claude process is ambiguous across active hook sessions")
-        _require_process_live(target)
+        _require_live_hook_process(target, record, sessions)
         guard = self.rpc("surface.input_state", surface_id=target["surface"])
         require(guard.get("surface_id", "").upper() == target["surface"] and
                 guard.get("workspace_id", "").upper() == target["workspace"], "Input owner changed")
         agent = guard.get("agent")
-        lifecycle = guard.get("lifecycle")
-        # CMUX can lose the pane lifecycle entry while the exact native Claude record is still active.
-        # Screen recognition still works, but CMUX sets blocks_typing for drafts only when agent is true.
-        compatible_lifecycle = ((agent is True and lifecycle in ACTIVE_LIFECYCLES) or
-                                (agent is False and lifecycle == "unknown"))
-        empty = (guard.get("state") == "empty" and guard.get("blocks_typing") is False and
-                 guard.get("draft_length") in (None, 0))
+        # CMUX only sets blocks_typing for drafts when its pane agent entry exists.
+        empty = recognized_empty_composer(guard) and guard.get("blocks_typing") is False
         draft = (guard.get("state") == "draft" and guard.get("blocks_typing") is agent and
                  type(guard.get("draft_length")) is int and guard["draft_length"] > 0)
-        require(compatible_lifecycle and guard.get("terminal") is True and (empty or (allow_draft and draft)) and
-                guard.get("waiting_on_human") is False,
+        require(type(agent) is bool and guard.get("terminal") is True and
+                (empty or (allow_draft and draft)) and guard.get("waiting_on_human") is False,
                 "Unknown input, human obligation, approval, or unsupported composer state")
         settings = self.rpc("agent.message.settings", target=target["surface"])
         require(all(settings.get(key) is True for key in
@@ -593,8 +595,6 @@ class Cmux:
         require(isinstance(surface_id, str) and surface_id.upper() == target["surface"] and
                 isinstance(workspace_id, str) and workspace_id.upper() == target["workspace"],
                 "OpenCode native hook surface or workspace changed")
-        require(record.get("agentLifecycle") in ACTIVE_LIFECYCLES,
-                "OpenCode session is not running or idle")
         started = record.get("startedAt")
         require(type(started) in (int, float) and math.isfinite(started),
                 "OpenCode native session generation is unavailable")
@@ -631,14 +631,13 @@ class Cmux:
                 "OpenCode input owner changed")
         policy = opencode_delivery_policy(target)
         state = guard.get("state")
-        guard_lifecycle = guard.get("lifecycle")
-        if policy == OPENCODE_API_SIDECHANNEL_DELIVERY_POLICY:
-            eligible_composer_state = state in ("empty", "draft", "unknown")
-        else:
-            eligible_composer_state = state == "empty"
-        require(guard.get("agent") is True and guard.get("terminal") is True and
-                eligible_composer_state and guard.get("blocks_typing") is False and
-                guard.get("waiting_on_human") is False and guard_lifecycle in ACTIVE_LIFECYCLES,
+        empty = recognized_empty_composer(guard)
+        agent = guard.get("agent")
+        eligible_composer_state = ((empty and type(agent) is bool) or
+                                   (agent is True and policy == OPENCODE_API_SIDECHANNEL_DELIVERY_POLICY and
+                                    state in ("draft", "unknown")))
+        require(guard.get("terminal") is True and eligible_composer_state and guard.get("blocks_typing") is False and
+                guard.get("waiting_on_human") is False,
                 "OpenCode human draft, approval, unknown input state or inactive session")
         return self._require_opencode_message_receiving(target)
 
@@ -1206,15 +1205,21 @@ class Monitor:
         return selected
 
     def inbox_command(self, target, message_ids):
-        return self._inbox_command(target, message_ids, self.installed_launcher())
+        return self._message_command(target, message_ids, self.installed_launcher())
 
-    def _inbox_command(self, target, message_ids, launcher):
+    def native_wake_ack_command(self, target, message_ids):
+        return self._message_command(target, message_ids, self.installed_launcher(), native_ack=True)
+
+    def _message_command(self, target, message_ids, launcher, *, native_ack=False):
+        action = "ack" if native_ack else "inbox"
         if launcher is not None:
-            command = [str(launcher), "--state-dir", str(self.directory), "inbox", "--session", target["session"]]
+            command = [str(launcher), "--state-dir", str(self.directory), action, "--session", target["session"]]
         else:
             command = [sys.executable, str(Path(__file__).resolve()),
                        "--state-dir", str(self.directory), "--cmux", self.cmux.executable,
-                       "inbox", "--session", target["session"]]
+                       action, "--session", target["session"]]
+        if native_ack:
+            command.append("--native-delivery")
         for message_id in message_ids:
             command.extend(("--message", identity(message_id)))
         return shlex.join(command)
@@ -1296,7 +1301,7 @@ class Monitor:
         launcher = self.installed_launcher()
         batches = (message_ids[offset:offset + INBOX_MESSAGE_LIMIT]
                    for offset in range(0, len(message_ids), INBOX_MESSAGE_LIMIT))
-        return "\n".join(self._inbox_command(target, batch, launcher) for batch in batches)
+        return "\n".join(self._message_command(target, batch, launcher) for batch in batches)
 
     def _inbox_binding(self, target):
         if target.get("harness") == "opencode":
@@ -1430,7 +1435,7 @@ class Monitor:
                            "--state-dir", str(self.directory), "--cmux", self.cmux.executable,
                            "ack", "--session", target["session"], "--message", identity(message_id)])
 
-    def acknowledge(self, session_id, message_id, surface_id):
+    def acknowledge(self, session_id, message_id, surface_id, *, native_delivery=False):
         config = self.config()
         session = session_identity(session_id)
         source_id = identity(message_id)
@@ -1441,13 +1446,25 @@ class Monitor:
         require(surface == target["surface"], "CMUX_SURFACE_ID does not match the enrolled surface")
         require(not self.custody_adoption_hold("hailing_session", target["session"]),
                 "Session is held by an explicit custody adoption")
-        self.cmux.binding(target)
+        binding = self.cmux.binding
+        if native_delivery:
+            require(target.get("claude_inbox_wake"), "Native delivery acknowledgment requires Claude inbox wake")
+            binding = self.cmux.claude_inbox_wake_binding
+        binding(target)
         rows = self.cmux.messages(target)
         require(len(rows) < SCAN_LIMIT, "Inbox scan saturated; no acknowledgment recorded")
         sources = self.source_messages(target, rows)
         matches = [message for message in sources if identity(message["id"]) == source_id]
         require(len(matches) == 1, "Message is missing, ambiguous, or outside this session's enrollment")
-        self.cmux.binding(target)
+        if native_delivery:
+            message = matches[0]
+            delivered_at = message.get("delivered_at")
+            require(message.get("state") in ("delivered", "read")
+                    and message.get("delivered_via") in ("claude.prompt-submit", "claude.wake")
+                    and type(delivered_at) in (int, float) and math.isfinite(delivered_at)
+                    and message["created_at"] <= delivered_at <= self.clock(),
+                    "Exact native Claude delivery is not recorded; no acknowledgment recorded")
+        binding(target)
         with contextlib.closing(self.database()) as db:
             self.record_explicit_acknowledgement(db, target, source_id, self.clock())
         return {"session": session, "message": source_id, "acknowledged": True,
@@ -2029,6 +2046,8 @@ def parser():
     ack = sub.add_parser("ack", help="Acknowledge your own queue alerts, without completing the task")
     ack.add_argument("--session", required=True)
     ack.add_argument("--message", required=True, action="append")
+    ack.add_argument("--native-delivery", action="store_true",
+                     help="Require native Claude delivery for a Claude inbox wake acknowledgment")
     attention = sub.add_parser("attention-once", help="Submit one deduplicated prompt to your own enrolled session")
     attention.add_argument("--session", required=True)
     attention.add_argument("--event-key", required=True)
@@ -2226,7 +2245,8 @@ def main(argv=None):
                 raise ValueError("Inbox output failed; no messages were acknowledged") from exc
             return None
         if args.command == "ack":
-            return {"acknowledgments": [app.acknowledge(args.session, mid, os.environ.get("CMUX_SURFACE_ID"))
+            return {"acknowledgments": [app.acknowledge(args.session, mid, os.environ.get("CMUX_SURFACE_ID"),
+                                                       native_delivery=args.native_delivery)
                                          for mid in args.message]}
         if args.command == "replace":
             return app.replace_enrollment(config, args)
