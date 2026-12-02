@@ -1414,7 +1414,7 @@ class BindingTests(unittest.TestCase):
     def test_codex_native_queue_preserves_known_draft_and_holds_unknown_input(self):
         self.t.update(harness="codex", delivery_transport=hf.CODEX_QUEUE_TRANSPORT)
         self.current["items"][0]["agents"][0]["kind"] = "codex"
-        self.guard["state"] = "draft"
+        self.guard.update(state="draft", blocks_typing=True)
         self.save()
         message_id = uid()
         queue_calls = []
@@ -1436,8 +1436,8 @@ class BindingTests(unittest.TestCase):
             self.assertEqual(started, [True])
             self.assertEqual(queue_calls, [["codex", "queue", "--thread", self.t["session"],
                                             "--message", "one native event"]])
-            for change in ({"state": "unknown"}, {"waiting_on_human": True},
-                           {"blocks_typing": True}, {"state": "dialog"}):
+            for change in ({"state": "unknown"}, {"state": "dialog"}, {"waiting_on_human": True},
+                           {"state": "empty"}, {"blocks_typing": None}):
                 original = dict(self.guard)
                 self.guard.update(change)
                 started.clear()
@@ -1448,6 +1448,21 @@ class BindingTests(unittest.TestCase):
         self.assertFalse(started)
         self.assertEqual(len(queue_calls), 1)
         self.assertFalse(any(args[0] == "paste" for args in self.calls))
+
+    def test_codex_transport_change_still_requires_an_empty_composer(self):
+        self.t.update(harness="codex", delivery_transport=hf.CODEX_QUEUE_TRANSPORT)
+        self.current["items"][0]["agents"][0]["kind"] = "codex"
+        self.guard.update(state="draft", blocks_typing=True)
+        self.save()
+        app = hf.Monitor(self.temp.name, self.cmux, clock=lambda: 20)
+        config = {"version": 1, "targets": [self.t], "coordinator": None,
+                  "remind_after": 5, "escalate_after": 10, "cooldown": 5, "interval": 5}
+        env = {"CMUX_AGENT_LAUNCH_KIND": "codex", "CODEX_THREAD_ID": self.t["session"],
+               "CMUX_SURFACE_ID": self.t["surface"], "CMUX_WORKSPACE_ID": self.t["workspace"]}
+        with patch.dict("os.environ", env):
+            with self.assertRaisesRegex(ValueError, "Human draft"):
+                app.set_delivery_transport(config, self.t["session"], "cmux")
+        self.assertEqual(self.t["delivery_transport"], hf.CODEX_QUEUE_TRANSPORT)
 
     def test_codex_native_queue_rejects_acceptance_for_another_thread(self):
         self.t.update(harness="codex", delivery_transport=hf.CODEX_QUEUE_TRANSPORT)

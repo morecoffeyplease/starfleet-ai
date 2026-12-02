@@ -476,16 +476,15 @@ class Cmux:
             require(isinstance(guard, dict), "Native input state is unavailable")
             state = guard.get("state")
             blocks_typing = guard.get("blocks_typing")
+            agent = guard.get("agent")
             allows_draft = readiness_policy in (NATIVE_QUEUE_READINESS, INBOX_RECEIPT_READINESS)
-            draft_receipt = (readiness_policy == INBOX_RECEIPT_READINESS and
-                             state == "draft" and blocks_typing is True)
+            # The native queue and inbox receipt never type into a recognized draft.
+            draft = (agent is True and allows_draft and state == "draft" and type(blocks_typing) is bool)
+            empty = recognized_empty_composer(guard) and blocks_typing is False
             require(guard.get("surface_id", "").upper() == target["surface"] and
                     guard.get("workspace_id", "").upper() == target["workspace"], "Input owner changed")
-            empty = recognized_empty_composer(guard)
-            agent = guard.get("agent")
             require(guard.get("terminal") is True and
-                    ((empty and type(agent) is bool) or (agent is True and allows_draft and state == "draft")) and
-                    (blocks_typing is False or draft_receipt) and guard.get("waiting_on_human") is False,
+                    ((empty and type(agent) is bool) or draft) and guard.get("waiting_on_human") is False,
                     "Human draft, approval, unknown input state or inactive session")
             if agent is False:
                 from claude_inbox_wake import _require_live_hook_process
