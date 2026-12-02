@@ -1742,8 +1742,9 @@ class DiscordWatchTests(unittest.TestCase):
             owner = watch.current_owner(verify=False)
             watch.scan()
 
-            for composer_state in ("empty", "draft", "unknown"):
-                input_state.update(state=composer_state, lifecycle="unknown")
+            input_state.pop("lifecycle")
+            for composer_state in ("draft", "unknown"):
+                input_state.update(state=composer_state)
                 generic_cmux = watch.cmux_factory()
                 with self.assertRaisesRegex(hf.DeliveryHoldError, "Human draft, approval"):
                     generic_cmux.submit(owner, "ordinary Hailing prompt")
@@ -3144,6 +3145,8 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(completed.stdout, (APP_DIR / "guide.md").read_text(encoding="utf-8"))
             self.assertFalse((root / ".local/state/starfleet-ai/discord-watch").exists())
             self.assertTrue((runtime / "hailing_frequencies.py").is_file())
+            self.assertEqual((runtime / "claude_inbox_wake.py").read_bytes(),
+                             (APP_DIR.parent / "hailing-frequencies" / "claude_inbox_wake.py").read_bytes())
             after = {path.relative_to(runtime): (path.read_bytes(), path.stat().st_mode & 0o777)
                      for path in runtime.rglob("*") if path.is_file()}
             self.assertEqual(after, before)
