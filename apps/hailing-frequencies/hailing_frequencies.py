@@ -42,7 +42,8 @@ INSTALLED_LAUNCHER_ENV = "STARFLEET_HAILING_LAUNCHER"
 RUNTIME_SOURCE_NAMES = ("hailing_frequencies.py", "service.py", "temporal_beacon.py",
                         "quota_alert.py", "replacement_custody.py", "guide.md",
                         "agent-notify", "agent-notify-guide.md", "discord_cleanup.py",
-                        "discord-cleanup.md", "claude_inbox_wake.py", "opencode_adapter.py")
+                        "discord-cleanup.md", "claude_inbox_wake.py", "opencode_adapter.py",
+                        "fleet_operations.py", "fleet-operations.md")
 RUNTIME_SKILL_NAMES = ("skills/temporal-beacon/SKILL.md", "skills/agent-notify/SKILL.md")
 OPENCODE_SESSION = re.compile(r"^ses_[A-Za-z0-9]+$")
 OPENCODE_MESSAGE = re.compile(r"^msg_[A-Za-z0-9]+$")
@@ -1683,6 +1684,11 @@ def serve_iteration(app, send=False, only_sessions=None):
     try:
         with app.locked():
             report = app.scan(send, only_sessions)
+            try:
+                from fleet_operations import tick as monitor_disk
+                monitor_disk(app, send, only_sessions)
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                report["fleet_operations_error"] = str(exc)[:500]
     except LockBusyError:
         report = {"at": app.clock(), "skipped": "lock_busy"}
     except (ValueError, OSError, subprocess.SubprocessError, sqlite3.Error) as exc:
@@ -1985,6 +1991,14 @@ def parser():
     sub = p.add_subparsers(dest="command", required=True)
     guide = sub.add_parser("guide", help="Print the maintained safe-setup guide")
     guide.add_argument("--print", action="store_true", help="Print the guide (also the default behavior)")
+    fleet = sub.add_parser("fleet-operations", help="Manage Fleet Operations disk monitoring")
+    fleet_actions = fleet.add_subparsers(dest="fleet_action", required=True)
+    fleet_guide = fleet_actions.add_parser("guide")
+    fleet_guide.add_argument("--print", action="store_true")
+    fleet_config = fleet_actions.add_parser("configure")
+    fleet_config.add_argument("--path", required=True, type=Path)
+    fleet_config.add_argument("--threshold-gb", type=int)
+    fleet_actions.add_parser("doctor")
     init = sub.add_parser("init", help="Create private observe-only configuration")
     init.add_argument("--remind-after", type=float, default=300, help="Seconds (default 300)")
     init.add_argument("--escalate-after", type=float, default=900)
@@ -2115,7 +2129,17 @@ def main(argv=None):
             return None
         import discord_cleanup
         return discord_cleanup.main(args)
+    if args.command == "fleet-operations" and args.fleet_action == "guide":
+        sys.stdout.write(Path(__file__).with_name("fleet-operations.md").read_text(encoding="utf-8"))
+        return None
     app = Monitor(args.state_dir, Cmux(args.cmux))
+    if args.command == "fleet-operations":
+        import fleet_operations
+        if args.fleet_action == "doctor":
+            return fleet_operations.doctor(app)
+        return fleet_operations.configure(app, args.path,
+                                          fleet_operations.DEFAULT_THRESHOLD_GB if args.threshold_gb is None
+                                          else args.threshold_gb)
     if args.command == "claude-inbox-wake-hook":
         from claude_inbox_wake import run_hook
         _report, exit_code = run_hook(app)

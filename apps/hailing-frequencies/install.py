@@ -45,12 +45,12 @@ def install(runtime_root, bin_dir, uninstall=False, skip_agent_notify=False):
         else:
             agent_notify_launcher.unlink(missing_ok=True)
         return result
-    sources = {name: Path(__file__).with_name(name).read_bytes() for name in SOURCE_NAMES
-               if name != "opencode_adapter.py"}
     adapter_source = Path(__file__).resolve().parent.parent / "opencode-adapter" / "opencode_adapter.py"
     require(adapter_source.is_file() and not adapter_source.is_symlink(),
             "OpenCode session adapter source is unavailable")
-    sources["opencode_adapter.py"] = adapter_source.read_bytes()
+    sources = {name: (adapter_source if name == "opencode_adapter.py"
+                      else Path(__file__).with_name(name)).read_bytes()
+               for name in SOURCE_NAMES}
     for skill_name in SKILL_NAMES:
         skill_source = Path(__file__).parent / skill_name
         if skill_source.is_file():
