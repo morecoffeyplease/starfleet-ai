@@ -20,7 +20,7 @@ NAME_LIMIT = 80
 REASON_LIMIT = 500
 PART_SIZE = {"claude": 8192, "codex": 8192}
 PENDING_READ_LIMIT = 64
-ROLES = {"implementer", "orchestrator"}
+ROLES = {"implementer", "orchestrator", "fleet-coordinator"}
 OWNER_SESSION_VARIABLES = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "CODEX_THREAD_ID")
 RESET_SOURCES = {"startup", "compact", "clear", "fork"}
 
@@ -560,7 +560,7 @@ def _allowed_command_parser():
     adopt.add_argument("--enrollment-id", required=True)
     adopt.add_argument("--context-file", "--file", required=True)
     adopt.add_argument("--checkpoint-file")
-    adopt.add_argument("--role", choices=sorted(ROLES), default="orchestrator")
+    adopt.add_argument("--role", choices=sorted(ROLES))
     adopt.add_argument("--evidence", required=True)
     status = commands.add_parser("status", add_help=False, allow_abbrev=False)
     status.add_argument("--harness", choices=("claude", "codex"))
@@ -657,7 +657,7 @@ def allowed_pending_adoption(core, root, gitdir, harness, session, parsed):
     """Admit the documented recovery command for an exact, safely released successor."""
     if parsed is None or parsed.command != "enrollment-adopt":
         return False
-    if not parsed.evidence.strip() or (parsed.role == "orchestrator" and not parsed.checkpoint_file):
+    if not parsed.evidence.strip():
         return False
     try:
         if parsed.cwd is not None and Path(parsed.cwd).resolve() != Path(root).resolve():
@@ -666,7 +666,8 @@ def allowed_pending_adoption(core, root, gitdir, harness, session, parsed):
     except (OSError, RuntimeError, ValueError, TypeError, UnicodeError, KeyError):
         return False
     if (binding is None or binding.state != "pending" or binding.enrollment_id != parsed.enrollment_id
-            or binding.role != parsed.role or not binding.history):
+            or (parsed.role is not None and binding.role != parsed.role) or not binding.history
+            or (binding.role in core.CHECKPOINT_ROLES and not parsed.checkpoint_file)):
         return False
     last_event = binding.history[-1]
     return (last_event.get("action") == "released" and last_event.get("timers_safe") is True

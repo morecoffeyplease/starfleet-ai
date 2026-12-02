@@ -928,6 +928,54 @@ else:
                                    response_shape='claude' if harness == 'claude' else None)
                 self.assertFalse(self.checkpoint_status(harness, 'pilot-' + harness)['recovery']['required'])
 
+    def test_fleet_coordinator_enrollment_recovers_after_compaction_on_both_harnesses(self):
+        standing = (self.root.parent / 'standing.md').resolve()
+        legacy_context = (
+            '# shared\nShared marker\n# implementer\nImplementer marker\n'
+            '# orchestrator\nOrchestrator marker\n')
+        standing.write_text(legacy_context)
+        missing = self.command('session-enroll', 'codex', 'fleet-codex', '--role', 'fleet-coordinator',
+                               '--context-file', str(standing), ok=False)
+        self.assertIn('missing section for assigned role: fleet-coordinator', missing.stderr)
+        standing.write_text(legacy_context + '# fleet-coordinator\nFleet marker\n')
+
+        for harness in ('codex', 'claude'):
+            with self.subTest(harness=harness):
+                session = f'fleet-{harness}'
+                self.trace.write_text(json.dumps({'type': 'session_meta', 'payload': {'id': session}}) + '\n')
+                self.command('session-enroll', harness, session, '--role', 'fleet-coordinator',
+                             '--context-file', str(standing))
+                self.enroll(harness, session)
+                self.save(harness, session)
+                startup = self.event(harness=harness, session=session, source='startup')
+                self.assertIn('role: fleet-coordinator', startup.stdout)
+                self.assertIn('Shared marker', startup.stdout)
+                self.assertIn('Fleet marker', startup.stdout)
+                self.assertNotIn('Orchestrator marker', startup.stdout)
+                self.assertNotIn('Implementer marker', startup.stdout)
+                other = self.event(harness=harness, session=f'unenrolled-{harness}', source='startup')
+                self.assertNotIn('Fleet marker', other.stdout)
+
+                if harness == 'codex':
+                    self.usage(91)
+                else:
+                    self.cli('statusline', data={'session_id': session, 'cwd': str(self.root),
+                                                 'context_window': {'used_percentage': 56}},
+                             env={'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE': '60'})
+                self.assert_pressure_warning(self.event(name='PostToolUse', harness=harness, session=session))
+
+                compacted = self.compact(harness=harness, session=session)
+                self.assertIn('Fleet marker', compacted.stdout)
+                self.assertTrue(self.checkpoint_status(harness, session)['recovery']['required'])
+                held = self.pretool(harness=harness, session=session)
+                self.assertEqual(json.loads(held.stdout)['hookSpecificOutput']['permissionDecision'], 'deny')
+                frame, _ = self.recovery_read(1, harness=harness, session=session,
+                                              response_shape='claude' if harness == 'claude' else None)
+                self.assertIn('CPU ticket KEEP-17', frame.stdout)
+                self.assertIn('preserve that hold', frame.stdout)
+                self.assertFalse(self.checkpoint_status(harness, session)['recovery']['required'])
+                self.assertEqual(self.pretool(harness=harness, session=session).stdout, '')
+
     def test_missing_publication_can_be_repaired_only_through_owned_draft(self):
         registered = self.enroll()
         saved = self.save()

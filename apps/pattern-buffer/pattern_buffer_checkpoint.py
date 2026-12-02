@@ -636,8 +636,8 @@ def _publish(ci, root, state, text, reviewed_at):
 def _primary(ci, root, gitdir, harness, session):
     config, _ = ci.load(root, gitdir)
     role, _, binding = ci.resolve_role(root, gitdir, config, harness, session)
-    if role != "orchestrator":
-        raise ValueError("checkpoints require a primary session assigned to orchestrator")
+    if role not in ci.CHECKPOINT_ROLES:
+        raise ValueError("checkpoints require a primary orchestrator or fleet-coordinator session")
     if binding.get("task_id"):
         raise ValueError("task-bound sessions cannot own checkpoints")
     return config
@@ -1031,7 +1031,7 @@ def _pressure_unknown(state, reason, now=None):
 def configure_opencode_pressure(ci, root, gitdir, session, descriptor_path):
     """Import a private, evidence-backed descriptor for one enrolled native session."""
     if not _opencode_checkpoint_owner(ci, root, gitdir, session):
-        raise ValueError("pressure configuration requires this exact session's orchestrator assignment")
+        raise ValueError("pressure configuration requires this exact session's checkpoint-owning assignment")
     descriptor, descriptor_sha = _read_opencode_pressure_descriptor(descriptor_path, root, session)
     state_path = _state_path(gitdir, "opencode", session)
     if not state_path.exists():
@@ -1750,7 +1750,7 @@ def _opencode_checkpoint_owner(ci, root, gitdir, session):
     if not ci.enabled(config):
         return False
     role, _, binding = ci.resolve_role(root, gitdir, config, "opencode", session)
-    return role == "orchestrator" and not binding.get("task_id")
+    return role in ci.CHECKPOINT_ROLES and not binding.get("task_id")
 
 
 def opencode_recovery_context(ci, root, gitdir, session):
@@ -2054,7 +2054,7 @@ def event(ci, root, gitdir, harness, payload):
     if not ci.enabled(config):
         return ""
     role, _, binding = ci.resolve_role(root, gitdir, config, harness, session)
-    if role != "orchestrator" or binding.get("task_id"):
+    if role not in ci.CHECKPOINT_ROLES or binding.get("task_id"):
         return ""
     state_path = _state_path(gitdir, harness, session)
     if not state_path.exists():
@@ -2508,7 +2508,7 @@ def recovery_pretool_gate(ci, root, gitdir, harness, payload):
         if not ci.enabled(config):
             return None
         role, _, binding = ci.resolve_role(root, gitdir, config, harness, session)
-        if role != "orchestrator" or binding.get("task_id"):
+        if role not in ci.CHECKPOINT_ROLES or binding.get("task_id"):
             return None
         with ci.locked(_lock_path(state_path)):
             _, state = _load_state(ci, root, gitdir, harness, session)
@@ -2662,7 +2662,7 @@ def statusline(ci, harness, payload):
         if not ci.enabled(config):
             return None
         role, _, binding = ci.resolve_role(root, gitdir, config, harness, session)
-        if role != "orchestrator" or binding.get("task_id"):
+        if role not in ci.CHECKPOINT_ROLES or binding.get("task_id"):
             return None
         path = _state_path(gitdir, harness, session)
         _check_path(path)

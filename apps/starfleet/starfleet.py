@@ -139,6 +139,9 @@ ADAPTERS = (
             registration_required=True, guide_command="starfleet guide --print"),
     Adapter("starfleet-markup", "Starfleet Markup", "starfleet-markup", ("claude-config",), mode="static-command",
             registration_required=False, worker_required=False, guide_command="starfleet-markup guide --print"),
+    Adapter("ready-room", "Ready Room", "ready-room", ("doctor", "--json"), mode="static-command",
+            registration_required=False, worker_required=False, delivery_required=False,
+            guide_command="ready-room guide --print"),
     Adapter("replicator", "Replicator", "replicator", (), mode="passive",
             registration_required=False, worker_required=False, delivery_required=False,
             guide_command="replicator guide --print"),
@@ -179,7 +182,7 @@ def validate_caller_value(value):
         raise ValueError("CMUX current inventory is unavailable")
     matches = []
     for item in items:
-        if not isinstance(item, dict) or item.get("lifecycle") != "running":
+        if not isinstance(item, dict):
             continue
         freshness = item.get("freshness")
         if not isinstance(freshness, dict) or freshness.get("state") != "current":

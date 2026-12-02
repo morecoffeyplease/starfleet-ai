@@ -12,7 +12,7 @@ The repository does not promise publication to npm, PyPI, Homebrew, or another p
 | Component | What it does |
 | --- | --- |
 | [Starfleet Doctor](apps/starfleet/README.md) | Checks the maintained tool inventory without changing configuration, ownership, or worker state. |
-| [Hailing Frequencies](apps/hailing-frequencies/README.md) | Watches explicitly enrolled CMUX sessions and submits guarded attention prompts. |
+| [Hailing Frequencies](apps/hailing-frequencies/README.md) | Watches explicitly enrolled CMUX sessions and submits guarded attention prompts, with an optional finite native wake route for one enrolled Claude inbox. |
 | [Agent Notify](apps/hailing-frequencies/agent-notify-guide.md) | Opens one Discord forum post per conversation and can register the thread for its exact enrolled owner. |
 | [Replicator](apps/replicator/README.md) | Prints the maintained guide for an explicitly requested orchestrator handoff. |
 | [Discord Watch](apps/discord-watch/README.md) | Uses one reply worker to queue responses from registered Discord threads for their exact enrolled owners. |
@@ -22,6 +22,7 @@ The repository does not promise publication to npm, PyPI, Homebrew, or another p
 | [Warp-drive](apps/warp-drive/README.md) | Reserves local CPU capacity for agent-owned commands. |
 | [Starfleet Policy Guard](apps/starfleet-policy-guard/README.md) | Records local delivery evidence and provides separately scoped workflow tools, including an opt-in OpenCode Prime Directive plugin candidate. |
 | [Starfleet Markup](apps/starfleet-markup/README.md) | Reviews local HTML, Markdown, and images with versioned comments. |
+| [Ready Room](apps/ready-room/README.md) | Reads a GitHub roadmap into a local snapshot, checks its contract, and serves a local page for reading the roadmap, commenting, acknowledging additions, and asking the roadmap maintainer to defer one. |
 | [Context Injector compatibility](apps/context-injector/README.md) | Preserves a compatibility path for the former Pattern Buffer name. |
 
 Each component has its own setup, supported platforms, verification command, and limits.
@@ -37,7 +38,7 @@ Qwen dispatch requires accepted Pattern Buffer pressure-warning evidence for the
 CMUX is required for Starfleet's coordinated session and attention workflow.
 Read the selected component documentation for its required CMUX capabilities, supported harnesses, operating systems, and Python version.
 Python 3.10 or newer is required by the repository-wide verification suite.
-Starfleet Markup requires Node.js 22 or newer for its local source workflow.
+Starfleet Markup and Ready Room require Node.js 22 or newer for their local source workflows.
 
 ## Set up tools for the task and role
 
@@ -71,7 +72,7 @@ Use the following checklist with the linked component instructions.
 | Tool | Orchestrator setup and registration |
 | --- | --- |
 | [Starfleet Doctor](apps/starfleet/README.md) | Install the read-only aggregate checker and verify that `starfleet guide --print` works outside the checkout. |
-| [Hailing Frequencies](apps/hailing-frequencies/guide.md) | Enroll the exact native session and surface, then verify the existing worker and intended send coverage. |
+| [Hailing Frequencies](apps/hailing-frequencies/guide.md) | Enroll the exact native session and surface, verify the existing worker and intended send coverage, and inspect finite Claude inbox-wake coverage when opted in. |
 | [Temporal Beacon](apps/hailing-frequencies/temporal-beacon.md) | Verify the installed command, register its packaged skill and check its shared Hailing enrollment and worker; no second daemon or test timer is needed. |
 | [Agent Notify](apps/hailing-frequencies/agent-notify-guide.md) | Verify the command and configured Discord route, and register its packaged skill; keep credentials private. |
 | [Discord Watch](apps/discord-watch/guide.md) | Verify the existing reply worker and the exact ownership of each real conversation you open or inherit through a supported handoff. |
@@ -81,6 +82,7 @@ Use the following checklist with the linked component instructions.
 | [Warp-drive](apps/warp-drive/guide.md) | Verify the command and existing scheduler, and use the exact enrolled owner for reservations; no separate per-session Warp enrollment or dummy job is required. |
 | [Policy Guard](apps/starfleet-policy-guard/guide.md) | Complete the supported owner setup for the assigned checkout, including a pre-PR attachment when needed; preserve existing seats, pins and owner history. |
 | [Starfleet Markup](apps/starfleet-markup/guide.md) | Verify the runtime and supported feedback adapter, and read the review workflow; create an owned review only when the user requests one. |
+| [Ready Room](apps/ready-room/guide.md) | Verify the local setup, read GitHub roadmap data, refresh the snapshot, and serve a local page for reading the roadmap, commenting, acknowledging additions, and asking to defer one; export its saved state to PDF and check contract gaps. |
 | [Replicator](apps/replicator/guide.md) | Install or verify the runtime and read the handoff guide; setup alone does not start a handoff or replace an agent. |
 
 The Context Injector compatibility command belongs to the Pattern Buffer installation, not a second mission or worker.
@@ -90,6 +92,11 @@ Do not create fake PRs, reviews, conversations, jobs or timers to manufacture an
 Reuse shared commands, hooks and workers, and preserve other agents, shared model profiles, human holds and machine-wide service policy.
 A new shared service or an existing worker restart still requires coordination with its owner.
 Implementers follow their parent's dispatch and task-replay instructions instead of enrolling an orchestrator checkpoint or taking over the parent's resources.
+
+## Fleet Coordinator
+
+Use the [Fleet Coordinator guide](docs/fleet-coordinator/README.md) when the operator assigns a session to coordinate work across lanes.
+Enroll the coordinator in Pattern Buffer with `--role fleet-coordinator`, then use the guide to set up its roadmap, reporting routes, and role-specific skills.
 
 ## Choose a component
 

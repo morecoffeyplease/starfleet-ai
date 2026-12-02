@@ -78,7 +78,7 @@ For OpenCode, group wake commands include the exact `--session ses_ID` owner so 
 OpenCode registration, `managed`, `close`, and `receive` verify the exact enrolled owner without checking composer readiness.
 Automatic wake readiness is checked separately against the persisted Hailing Frequencies delivery policy.
 The default `native_empty_composer` policy requires an explicitly empty composer with no human-input obligation.
-For OpenCode only, the explicit `api_sidechannel` policy also permits `draft` or `unknown` composer classifications when there is no blocking input or human-input obligation and every other native, API, lifecycle, receiving, and owner guard passes.
+For OpenCode only, the explicit `api_sidechannel` policy also permits `draft` or `unknown` composer classifications when there is no blocking input or human-input obligation and every other native, API, receiving, and owner guard passes.
 The current native CMUX OpenCode input state remains `unknown`, so default-policy automatic wakes hold until native state is explicitly empty.
 Attachment filenames and HTTPS URLs are printed to the exact recipient during `receive` without downloading the files.
 
@@ -180,7 +180,7 @@ python3 apps/discord-watch/install.py
 discord-watch guide --print
 ```
 
-The installer stages Discord Watch, the custody adoption module, Temporal Beacon and its quota alert dependency, the pinned dependency, this README, the guide, and the Hailing Frequencies source dependency into an immutable content-addressed runtime.
+The installer stages Discord Watch, the custody adoption module, Temporal Beacon and its quota alert dependency, the pinned dependency, this README, the guide, and the Hailing Frequencies source and native process dependencies into an immutable content-addressed runtime.
 It verifies the wheel hash, vendored import location, package version, and runtime integrity record before replacing the launcher.
 The installed guide can print before initialization, enrollment, Discord credentials, or a Git checkout.
 Uninstalling the launcher preserves the runtime and local state.

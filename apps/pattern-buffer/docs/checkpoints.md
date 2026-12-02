@@ -37,7 +37,7 @@ Owners must fit their approved context within the 8192-byte authoring budget and
 
 ## Pilot and installation authority
 
-Checkpoint support is opt-in per native orchestrator session and is off for existing lanes until enrolled.
+Checkpoint support is opt-in per native orchestrator or Fleet Coordinator session and is off for existing lanes until enrolled.
 Installing the code does not enroll a session.
 Orchestrators may self-enroll without separate human approval.
 Enrollment never replaces standing text, changes product authority or releases a human hold.
@@ -83,7 +83,9 @@ python3 /absolute/path/pattern_buffer_codex.py checkpoint-enroll --harness codex
 
 Use `pattern_buffer_claude.py` and `--harness claude` for Claude.
 Source-checkout usage is `python3 apps/pattern-buffer/pattern_buffer.py`.
-The worktree must already be registered with ordinary Pattern Buffer and this session must resolve to an orchestrator; implementer, task-bound and disabled worktrees are rejected rather than reassigned.
+The worktree must already be registered with ordinary Pattern Buffer.
+The exact session must resolve to `orchestrator` or `fleet-coordinator`.
+Implementer sessions, task-bound sessions, and disabled worktrees are ineligible.
 Both harnesses require a matching standard installation with all four hook events before note adoption.
 If the preflight reports missing, partial or stale hooks, use the current package's `install --harness HARNESS` first.
 The command detects the worktree and uses `CODEX_THREAD_ID` for Codex when available.
@@ -188,8 +190,7 @@ Do not create a second competing checkpoint if a lane already maintains a suitab
 
 ## Start and save a checkpoint
 
-First initialize Pattern Buffer in the disposable or approved owner worktree, then register the exact native orchestrator identity.
-A session with an implementer role cannot use this orchestrator feature.
+First initialize Pattern Buffer in the disposable or approved owner worktree, then register the exact native orchestrator or Fleet Coordinator identity.
 
 ```sh
 python3 apps/pattern-buffer/pattern_buffer.py --cwd /absolute/worktree init --default-role orchestrator
@@ -199,7 +200,10 @@ python3 apps/pattern-buffer/pattern_buffer.py --cwd /absolute/worktree checkpoin
 
 Edit the exact `draft_path` printed by `checkpoint-init` or `checkpoint-status` using your normal file-writing tool.
 Keep these nonempty sections, using `None.` for genuinely empty sections.
-Keep roughly 400-700 words and at most 8 KiB; oversized or malformed saves fail explicitly without replacing the last valid note.
+Keep the note at most 8 KiB.
+Oversized or malformed saves fail without replacing the last valid note.
+The template organizes facts that matter after a reset.
+When prompted to update the note, follow the reminder's detailed recovery guidance, including exact active job IDs, commands, evidence pointers, and current operator grants or holds.
 Leave room for later operational changes; be brief without sacrificing accurate next actions, decisions, uncertainties, evidence or human holds.
 Remove stale repetition and link supporting detail rather than dropping facts needed for safe recovery.
 Do not include secrets, copied logs or entire rules documents.

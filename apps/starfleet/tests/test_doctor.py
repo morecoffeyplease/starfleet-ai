@@ -41,6 +41,32 @@ def tree_snapshot(root):
 
 
 class DoctorTests(unittest.TestCase):
+    def test_ready_room_doctor_is_read_only_without_project_state(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js is required for the Ready Room diagnostic fixture")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            empty_path = root / "path"
+            empty_path.mkdir()
+            env = {"HOME": str(root / "home"), "READY_ROOM_HOME": str(root / "state"), "PATH": str(empty_path)}
+            command = [node, str(ROOT / "apps" / "ready-room" / "bin" / "ready-room.mjs"), "doctor", "--json"]
+            before = tree_snapshot(root)
+            result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 4, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["status"], "unknown")
+            self.assertEqual(tree_snapshot(root), before)
+
+    def test_ready_room_is_in_the_aggregate_inventory(self):
+        adapter = doctor.ADAPTER_BY_KEY["ready-room"]
+        self.assertEqual(adapter.command, "ready-room")
+        self.assertEqual(adapter.diagnostic_args, ("doctor", "--json"))
+        self.assertEqual(adapter.guide_command, "ready-room guide --print")
+        self.assertFalse(adapter.registration_required)
+        self.assertFalse(adapter.worker_required)
+        self.assertFalse(adapter.delivery_required)
+
     @staticmethod
     def _write_fake_cmux(path, selectors, identity, current):
         script = (

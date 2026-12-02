@@ -2705,7 +2705,7 @@ def test_owner_args_cli(temp):
               "started_at": 1.0, "cutoff": 0.0}
     config = {"version": 1, "targets": [target], "remind_after": 60,
               "escalate_after": 120, "cooldown": 30, "interval": 10}
-    current_item = {"placement": {"kind": "local"}, "lifecycle": "running",
+    current_item = {"placement": {"kind": "local"}, "lifecycle": "unknown",
                     "freshness": {"state": "current"},
                     "projections": [{"workspace_id": workspace.lower(), "panel_id": surface.lower()}],
                     "agents": [{"session_id": session, "kind": "opencode", "state": "working"}]}

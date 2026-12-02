@@ -207,9 +207,10 @@ class PatternBufferTests(unittest.TestCase):
         session = "budget-boundary"
         env = {"STARFLEET_CONTEXT_DISPATCH": "",
                "XDG_STATE_HOME": str((self.root.parent / "owned-state").resolve())}
+        tail = "\n# implementer\ny\n# orchestrator\ny\n# fleet-coordinator\ny\n# confirmation\nz\n"
         for role in ci.ROLES:
             with self.subTest(role=role):
-                source.write_text("# shared\nx\n# implementer\ny\n# orchestrator\ny\n# confirmation\nz\n")
+                source.write_text("# shared\nx" + tail)
                 self.cli("assign", "--harness", "codex", "--session", session,
                          "--role", role, env=env)
                 content = ci.sections_text(source.read_text())
@@ -218,7 +219,7 @@ class PatternBufferTests(unittest.TestCase):
                     "preview override", content)
                 baseline = len(baseline.encode("utf-8"))
                 fill = 8192 - baseline + 1
-                source.write_text("# shared\n" + "x" * fill + "\n# implementer\ny\n# orchestrator\ny\n# confirmation\nz\n")
+                source.write_text("# shared\n" + "x" * fill + tail)
                 content = ci.sections_text(source.read_text())
                 exact, exact_budget = ci.render_standing_details(
                     self.root.resolve(), source.resolve(), "codex", session, "", role,
@@ -229,7 +230,7 @@ class PatternBufferTests(unittest.TestCase):
                                    "--role", role, env=env)
                 self.assertTrue(preview.stdout.startswith(exact))
                 self.assertNotIn("exceeded its 8192-byte budget", preview.stdout)
-                source.write_text("# shared\n" + "x" * (fill + 1) + "\n# implementer\ny\n# orchestrator\ny\n# confirmation\nz\n")
+                source.write_text("# shared\n" + "x" * (fill + 1) + tail)
                 over = self.cli("preview", "--harness", "codex", "--session", session,
                                 "--role", role, env=env)
                 self.assertIn("exceeded its 8192-byte budget by 1 byte", over.stdout)
@@ -715,7 +716,8 @@ class PatternBufferTests(unittest.TestCase):
         source = long_root / ".context-injector/context.md"
         source.write_text("# shared\n" + "Shared-é-🛰️\n" * 20 +
                           "# implementer\n" + "Implementation-ø\n" * 12 +
-                          "# orchestrator\n" + "Decision-Ω\n" * 13)
+                          "# orchestrator\n" + "Decision-Ω\n" * 13 +
+                          "# fleet-coordinator\n" + "Coordination-ü\n" * 11)
         gitdir = Path(self.git_at(long_root, "rev-parse", "--absolute-git-dir").stdout.strip())
         session = "session-" + "é" * 35
 
@@ -945,6 +947,25 @@ class PatternBufferTests(unittest.TestCase):
         self.cli("init")
         self.assertEqual(json.loads(self.cli("status").stdout)["default_role"], "orchestrator")
 
+    def test_init_rejects_fleet_default_without_role_section_and_preserves_legacy_context(self):
+        self.cli("init", "--default-role", "orchestrator")
+        context = self.root / ".context-injector" / "context.md"
+        legacy = "# shared\nShared.\n# implementer\nImplement.\n# orchestrator\nDeliver.\n"
+        context.write_text(legacy)
+        config = self.registration().read_bytes()
+
+        refused = self.cli("init", "--default-role", "fleet-coordinator", success=False)
+        self.assertIn("add # fleet-coordinator to the existing context", refused.stderr)
+        self.assertEqual(self.registration().read_bytes(), config)
+        self.assertEqual(context.read_text(), legacy)
+
+        reviewed = legacy + "# fleet-coordinator\nCoordinate across lanes.\n"
+        context.write_text(reviewed)
+        self.cli("init", "--default-role", "fleet-coordinator")
+        self.assertEqual(context.read_text(), reviewed)
+        self.assertEqual(json.loads(self.cli("status").stdout)["default_role"], "fleet-coordinator")
+        self.assertIn("Coordinate across lanes.", self.content(self.event()))
+
     def test_status_explains_delivery_is_not_tracked(self):
         self.cli("init", "--default-role", "orchestrator")
         settings, runtime, options = self.install_args()
@@ -976,7 +997,8 @@ class PatternBufferTests(unittest.TestCase):
         self.assertEqual(report["resolved_role"], {"role": "orchestrator", "source": "worktree default"})
         self.assertTrue(all(check["ok"] for check in report["checks"].values()))
         self.assertTrue(all(check.get("next_action") for check in report["checks"].values()))
-        self.assertEqual(set(report["checks"]["context"]["budgets"]), {"implementer", "orchestrator"})
+        self.assertEqual(set(report["checks"]["context"]["budgets"]),
+                         {"implementer", "orchestrator", "fleet-coordinator"})
         for budget in report["checks"]["context"]["budgets"].values():
             self.assertLessEqual(budget["bytes_used"], budget["limit_bytes"])
         self.assertEqual(report["delivery_state"], "not_tracked")

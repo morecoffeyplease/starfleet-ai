@@ -614,7 +614,8 @@ def retirement_preview(directory, evidence_path=None):
             if len(live) == 1:
                 item, agent = live[0]
                 projections = item["projections"]
-                if (item["placement"]["kind"] == "local" and item["lifecycle"] == "running"
+                if (item["placement"]["kind"] == "local"
+                        and item.get("freshness", {}).get("state") == "current"
                         and agent["state"] in ACTIVE_CMUX_STATES and len(projections) == 1
                         and projections[0].get("panel_id") and projections[0].get("workspace_id")):
                     disposition = "recover"

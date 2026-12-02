@@ -1,0 +1,40 @@
+{
+  "name": "Trailhead",
+  "repo": "example-org/trailhead",
+  "defaultBranch": "main",
+  "integrationBranches": [
+    {
+      "pattern": "rc/*",
+      "label": "Preview"
+    }
+  ],
+  "reviewRule": {
+    "type": "comment_prefix",
+    "pattern": "^\\**Round (\\d+) of (\\d+)"
+  },
+  "laneOrder": [
+    "Release path",
+    "Core",
+    "Quiet lane",
+    "Stretch"
+  ],
+  "lanes": {
+    "source": "project_field",
+    "owner": "example-org",
+    "number": 7,
+    "field": "Lane"
+  },
+  "asks": {
+    "repoMatch": "trailhead"
+  },
+  "operator": {
+    "name": "Roadmap operator"
+  },
+  "watch": {
+    "stuckHours": 6,
+    "askHours": 2,
+    "mergeQueueAttempts": 3,
+    "strategySlack": 2
+  },
+  "timeZone": "UTC"
+}

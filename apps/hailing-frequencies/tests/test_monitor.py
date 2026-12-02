@@ -75,7 +75,7 @@ class Host:
         rows = self.rows_by_surface.get(surface, self.rows)
         return copy.deepcopy(rows)
 
-    def binding(self, target):
+    def binding(self, target, *, readiness_policy=None):
         self.bindings.append(target)
         if self.hold:
             raise ValueError(self.hold)
@@ -573,7 +573,8 @@ class MonitorTests(unittest.TestCase):
             app = hf.Monitor(default_state, self.host)
             message_id = uid()
             with patch("pathlib.Path.home", return_value=home), patch.object(hf, "DEFAULT_STATE", default_state), \
-                    patch.object(hf, "__file__", str(script)):
+                    patch.object(hf, "__file__", str(script)), \
+                    patch.dict("os.environ", {"STARFLEET_HAILING_LAUNCHER": str(launcher)}):
                 command = app.inbox_command(self.lane, [message_id])
                 expected = shlex.join([str(launcher), "--state-dir", str(default_state), "inbox",
                                        "--session", self.lane["session"], "--message", message_id])
@@ -584,6 +585,203 @@ class MonitorTests(unittest.TestCase):
                 app.cmux.executable = "custom cmux"
                 custom_cmux = app.inbox_command(self.lane, [uid()])
                 self.assertIn("--cmux 'custom cmux'", custom_cmux)
+
+    def test_legacy_default_launcher_without_path_environment_remains_recognized(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary).resolve() / "home"
+            runtime_root = home / ".local/share/starfleet-ai/hailing-frequencies"
+            installation = install.install(runtime_root, home / ".local/bin")
+            runtime = Path(installation["runtime"])
+            script = runtime / "hailing_frequencies.py"
+            launcher = Path(installation["command"])
+            legacy = ("#!/bin/sh\n" + hf.INSTALL_MARKER + "\nexec " + shlex.quote(sys.executable) + " " +
+                      shlex.quote(str(script.resolve())) + ' "$@"\n')
+            launcher.write_text(legacy, encoding="utf-8")
+            app = hf.Monitor(home / ".local/state/starfleet-ai/hailing-frequencies", self.host)
+
+            with patch("pathlib.Path.home", return_value=home), \
+                    patch.object(hf, "DEFAULT_STATE", home / ".local/state/starfleet-ai/hailing-frequencies"), \
+                    patch.object(hf, "__file__", str(script)), \
+                    patch.dict("os.environ", {}, clear=True):
+                self.assertEqual(app.installed_launcher(), launcher)
+
+    def test_legacy_default_launcher_accepts_its_exact_lexical_script_alias(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            alias = root / "lexical home alias"
+            alias.symlink_to(root, target_is_directory=True)
+            home = root / "home"
+            runtime_root = home / ".local/share/starfleet-ai/hailing-frequencies"
+            installation = install.install(runtime_root, home / ".local/bin")
+            runtime = Path(installation["runtime"])
+            script = runtime / "hailing_frequencies.py"
+            lexical_script = alias / "home/.local/share/starfleet-ai/hailing-frequencies" / runtime.name / \
+                "hailing_frequencies.py"
+            launcher = Path(installation["command"])
+            legacy = ("#!/bin/sh\n" + hf.INSTALL_MARKER + "\nexec " + shlex.quote(sys.executable) + " " +
+                      shlex.quote(str(lexical_script)) + ' "$@"\n')
+            launcher.write_text(legacy, encoding="utf-8")
+            app = hf.Monitor(home / ".local/state/starfleet-ai/hailing-frequencies", self.host)
+
+            with patch("pathlib.Path.home", return_value=home), \
+                    patch.object(hf, "DEFAULT_STATE", home / ".local/state/starfleet-ai/hailing-frequencies"), \
+                    patch.object(hf, "__file__", str(lexical_script)), \
+                    patch.dict("os.environ", {}, clear=True):
+                self.assertEqual(app.installed_launcher(), launcher)
+
+    def test_prompt_uses_owned_installed_launcher_for_isolated_paths(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            home = root / "home with spaces"
+            runtime_root = root / "private runtime with spaces"
+            bin_dir = root / "private bin with spaces"
+            state_dir = root / "private state with spaces"
+            installation = install.install(runtime_root, bin_dir)
+            launcher = Path(installation["command"])
+            script = Path(installation["runtime"]) / "hailing_frequencies.py"
+            app = hf.Monitor(state_dir, self.host)
+            message_id = uid()
+
+            with patch("pathlib.Path.home", return_value=home), \
+                    patch.object(hf, "__file__", str(script)), \
+                    patch.dict("os.environ", {"STARFLEET_HAILING_LAUNCHER": str(launcher)}):
+                command = app.inbox_command(self.lane, [message_id])
+
+            expected = shlex.join([str(launcher), "--state-dir", str(state_dir), "inbox",
+                                   "--session", self.lane["session"], "--message", message_id])
+            self.assertEqual(command, expected)
+            self.assertIn("STARFLEET_HAILING_LAUNCHER=", launcher.read_text())
+            self.assertIn(str(script.resolve()), launcher.read_text())
+
+    def test_prompt_uses_installed_launcher_for_each_independent_path_override(self):
+        layouts = (
+            ("state", True, False, False),
+            ("runtime", False, True, False),
+            ("bin", False, False, True),
+        )
+        for name, private_state, private_runtime, private_bin in layouts:
+            with self.subTest(layout=name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                home = root / "home"
+                default_state = home / ".local/state/starfleet-ai/hailing-frequencies"
+                runtime_root = (root / "private runtime" if private_runtime else
+                                home / ".local/share/starfleet-ai/hailing-frequencies")
+                bin_dir = root / "private bin" if private_bin else home / ".local/bin"
+                state_dir = root / "private state" if private_state else default_state
+                installation = install.install(runtime_root, bin_dir)
+                launcher = Path(installation["command"])
+                script = Path(installation["runtime"]) / "hailing_frequencies.py"
+                app = hf.Monitor(state_dir, self.host)
+
+                with patch("pathlib.Path.home", return_value=home), \
+                        patch.object(hf, "DEFAULT_STATE", default_state), \
+                        patch.object(hf, "__file__", str(script)), \
+                        patch.dict("os.environ", {"STARFLEET_HAILING_LAUNCHER": str(launcher)}):
+                    command = app.inbox_command(self.lane, [uid()])
+
+                self.assertIn(shlex.quote(str(launcher)), command)
+                self.assertIn(shlex.quote(str(state_dir)), command)
+
+    def test_prompt_uses_installed_launcher_through_lexical_path_alias(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            alias = root / "lexical alias"
+            alias.symlink_to(root, target_is_directory=True)
+            installation = install.install(alias / "private runtime", alias / "private bin")
+            launcher = Path(installation["command"])
+            runtime = Path(installation["runtime"])
+            lexical_script = alias / "private runtime" / runtime.name / "hailing_frequencies.py"
+            lexical_launcher = alias / "private bin" / "hailing-frequencies"
+            state_dir = alias / "private state"
+            app = hf.Monitor(state_dir, self.host)
+
+            with patch.object(hf, "__file__", str(lexical_script)), \
+                    patch.dict("os.environ", {"STARFLEET_HAILING_LAUNCHER": str(lexical_launcher)}):
+                command = app.inbox_command(self.lane, [uid()])
+
+            self.assertEqual(launcher, launcher.resolve())
+            self.assertEqual(Path(installation["runtime"]), runtime.resolve())
+            self.assertIn(shlex.quote(str(launcher)), command)
+            self.assertIn(shlex.quote(str(state_dir)), command)
+
+    def test_installed_launcher_rejects_tampered_wrapper_and_runtime_digest(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            installation = install.install(root / "runtime", root / "bin")
+            runtime = Path(installation["runtime"])
+            script = runtime / "hailing_frequencies.py"
+            launcher = Path(installation["command"])
+            app = hf.Monitor(root / "state", self.host)
+            original_wrapper = launcher.read_bytes()
+            metadata_path = runtime / "installation.json"
+            original_metadata = metadata_path.read_bytes()
+            guide_path = runtime / "guide.md"
+            original_guide = guide_path.read_bytes()
+
+            with patch.object(hf, "__file__", str(script)), \
+                    patch.dict("os.environ", {"STARFLEET_HAILING_LAUNCHER": str(launcher)}):
+                self.assertEqual(app.installed_launcher(), launcher)
+
+                launcher.write_bytes(original_wrapper + b"# tampered\n")
+                self.assertIsNone(app.installed_launcher())
+                launcher.write_bytes(original_wrapper)
+
+                metadata = json.loads(original_metadata)
+                metadata["sha256"] = "0" * 64
+                metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+                self.assertIsNone(app.installed_launcher())
+                metadata_path.write_bytes(original_metadata)
+
+                guide_path.chmod(0o644)
+                guide_path.write_bytes(original_guide + b"tampered\n")
+                self.assertIsNone(app.installed_launcher())
+                guide_path.write_bytes(original_guide)
+                guide_path.chmod(0o444)
+
+    def test_installed_launcher_wrong_state_refuses_a_foreign_session_without_consumption(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            installation = install.install(root / "runtime", root / "bin")
+            launcher = Path(installation["command"])
+            wrong_state = root / "wrong state"
+            wrong_state.mkdir()
+            wrong_config = copy.deepcopy(self.config)
+            wrong_config["targets"] = [target("different owner")]
+            config_path = wrong_state / "config.json"
+            hf.atomic_json(config_path, wrong_config)
+            before = config_path.read_bytes()
+            command = [str(launcher), "--state-dir", str(wrong_state), "inbox",
+                       "--session", self.lane["session"], "--message", uid()]
+            result = subprocess.run(command, capture_output=True, text=True,
+                                    env={"HOME": str(root / "home"),
+                                         "CMUX_SURFACE_ID": self.lane["surface"],
+                                         "PATH": "/usr/bin:/bin"})
+
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("Session is not enrolled", result.stderr)
+            self.assertEqual(config_path.read_bytes(), before)
+            # The guarded inbox may create its private lock, but must not open the message database.
+            self.assertTrue((wrong_state / "monitor.lock").is_file())
+            self.assertFalse((wrong_state / "hailing.sqlite3").exists())
+
+            owner_state = root / "wrong surface state"
+            owner_state.mkdir()
+            owner_config = copy.deepcopy(self.config)
+            hf.atomic_json(owner_state / "config.json", owner_config)
+            owner_before = (owner_state / "config.json").read_bytes()
+            wrong_surface = uid()
+            owner_command = [str(launcher), "--state-dir", str(owner_state), "inbox",
+                             "--session", self.lane["session"], "--message", uid()]
+            owner_result = subprocess.run(owner_command, capture_output=True, text=True,
+                                          env={"HOME": str(root / "home"),
+                                               "CMUX_SURFACE_ID": wrong_surface,
+                                               "PATH": "/usr/bin:/bin"})
+            self.assertEqual(owner_result.returncode, 1)
+            self.assertEqual(owner_result.stdout, "")
+            self.assertIn("CMUX_SURFACE_ID does not match the enrolled surface", owner_result.stderr)
+            self.assertEqual((owner_state / "config.json").read_bytes(), owner_before)
+            self.assertFalse((owner_state / "hailing.sqlite3").exists())
 
     def test_ack_requires_exact_enrolled_recipient_metadata_and_generation(self):
         source = message(self.lane)
@@ -1105,6 +1303,67 @@ class BindingTests(unittest.TestCase):
                 self.cmux.submit(self.t, "nudge")
             self.guard = original
 
+    def test_missing_pane_agent_requires_a_live_exclusive_process_and_empty_composer(self):
+        self.guard.update(agent=False, lifecycle="unknown")
+        record = self.store["sessions"][self.t["session"]]
+        record.pop("agentLifecycle")
+        self.guard.pop("lifecycle")
+        record.update(pid=4321, pidStartSeconds=100, pidStartMicroseconds=12)
+        for harness, command in (("claude", b"claude.exe"), ("codex", b"codex")):
+            with self.subTest(harness=harness):
+                self.t["harness"] = harness
+                self.current["items"][0]["agents"][0]["kind"] = harness
+                path = Path(self.temp.name, harness + "-hook-sessions.json")
+                self.save()
+                path.chmod(0o600)
+                with patch("claude_inbox_wake._process_reader", return_value=lambda pid: (1, command, 100, 12)):
+                    self.assertTrue(self.cmux.binding(self.t))
+                    with patch.dict(self.guard, {"agent": True}):
+                        self.assertTrue(self.cmux.binding(self.t))
+                    for changes in ({"state": "draft"}, {"state": "unknown"}, {"draft_length": 3},
+                                    {"waiting_on_human": True}, {"blocks_typing": True}):
+                        with patch.dict(self.guard, changes), self.assertRaisesRegex(ValueError, "Human draft"):
+                            self.cmux.binding(self.t)
+                    with patch.dict(self.store["sessions"], {uid(): {**record}}):
+                        self.save()
+                        with self.assertRaisesRegex(ValueError, "ambiguous"):
+                            self.cmux.binding(self.t)
+                    self.save()
+                with patch("claude_inbox_wake._process_reader", return_value=lambda pid: (1, command, 100, 13)):
+                    with self.assertRaisesRegex(ValueError, "no longer live"):
+                        self.cmux.binding(self.t)
+
+    def test_exact_inbox_receipt_preserves_a_draft_for_claude_and_codex(self):
+        directory = Path(self.temp.name)
+        app = hf.Monitor(directory, self.cmux, clock=lambda: 500)
+        self.guard.update(state="draft", blocks_typing=True, draft_length=33)
+        for harness in ("claude", "codex"):
+            with self.subTest(harness=harness):
+                self.t["harness"] = harness
+                self.current["items"][0]["agents"][0]["kind"] = harness
+                self.save()
+                hf.atomic_json(directory / "config.json", dict(
+                    version=1, targets=[self.t], coordinator=None, remind_after=5,
+                    escalate_after=10, cooldown=5, interval=5))
+                received = message(self.t)
+                held = message(self.t)
+                self.cmux.messages = lambda _target: [received, held]
+                output = io.StringIO()
+                app.consume_inbox(self.t["session"], [received["id"]], self.t["surface"], output)
+                self.assertEqual(json.loads(output.getvalue())["messages"][0]["id"], received["id"])
+                self.guard["waiting_on_human"] = True
+                try:
+                    with self.assertRaises(ValueError):
+                        app.consume_inbox(self.t["session"], [held["id"]], self.t["surface"], io.StringIO())
+                finally:
+                    self.guard["waiting_on_human"] = False
+                with closing(app.database()) as db:
+                    self.assertEqual(db.execute("SELECT evidence FROM acknowledgements WHERE message=?",
+                                                (received["id"],)).fetchone(), ("inbox",))
+                    self.assertIsNone(db.execute("SELECT evidence FROM acknowledgements WHERE message=?",
+                                                 (held["id"],)).fetchone())
+        self.assertFalse(any(args[0] == "paste" for args in self.calls))
+
     def test_missing_guard_fields_fail_closed(self):
         self.guard.pop("blocks_typing")
         with self.assertRaises(ValueError):
@@ -1178,7 +1437,7 @@ class BindingTests(unittest.TestCase):
             self.assertEqual(queue_calls, [["codex", "queue", "--thread", self.t["session"],
                                             "--message", "one native event"]])
             for change in ({"state": "unknown"}, {"state": "dialog"}, {"waiting_on_human": True},
-                           {"state": "empty"}, {"blocks_typing": None}, {"lifecycle": "unknown"}):
+                           {"state": "empty"}, {"blocks_typing": None}):
                 original = dict(self.guard)
                 self.guard.update(change)
                 started.clear()

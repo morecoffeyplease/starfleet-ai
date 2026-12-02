@@ -6,7 +6,8 @@ The default `native_empty_composer` policy requires CMUX to report an explicitly
 An explicit experimental `api_sidechannel` policy queues OpenCode attention while the composer state is `draft` or `unknown`, while retaining the exact session, surface, worktree, generation, receiving, API-idle, inbox, permission, form, and human-input guards.
 OpenCode's supported TUI plugin API does not expose composer draft contents, so this opt-in does not infer or claim that the composer is empty.
 It is a local Python 3 standard-library CLI, with an observe-only default, opt-in supervised monitor, and independent health alerts.
-The monitor does not own messages, mark another agent's messages read, poll Discord, install harness hooks, change models, or grant task authority.
+The default monitor does not own messages, mark another agent's messages read, poll Discord, install harness hooks, change models, or grant task authority.
+An explicit Claude inbox-wake opt-in adds project-local Stop hooks for one enrolled Claude session and only changes how Hailing reminder notices reach that inbox.
 `hailing-frequencies doctor --starfleet-json` and `temporal-beacon doctor --starfleet-json` are bounded read-only contracts for Starfleet Doctor; they inspect local configuration and heartbeat files without locks, database creation, or worker startup.
 Fresh heartbeat evidence does not independently prove that a worker process is alive now.
 
@@ -23,6 +24,9 @@ Agent Notify keeps its existing private configuration and thread routing state, 
 Use `--title` for the topic.
 Agent Notify adds the worktree short name and pings the configured user on every new thread, including FYI.
 Use `agent-notify reply THREAD_ID --ping` to ask for action in an existing thread and a plain reply for a silent update.
+Use repeatable `--attach FILE` options on `open` and `reply` to upload up to 10 readable regular files per message, with a default limit of 10 MiB per file and 25 MiB total.
+Set `AGENT_NOTIFY_MAX_ATTACH_BYTES` to change the per-file limit in bytes.
+For an attention route owned by a local chat, Agent Notify prints absolute file paths for that chat and does not upload the attachments.
 `agent-notify doctor --starfleet-json` inspects private file permissions and credential presence locally without sourcing the shell configuration, calling Discord, or writing its cache.
 The local check cannot verify a live Discord webhook, token, account, or forum tags, so intended delivery remains unknown.
 A separate `discord-cleanup` command previews and deletes selected archived, Closed threads from the configured Agent Notify forum.
@@ -42,6 +46,30 @@ The default timing is a reminder after 300 seconds, escalation after 900 seconds
 These are configurable initial defaults, not a claim that the operator has approved a fleet-wide timing policy.
 Changing a timing setting requires stopping the monitor and editing its private `config.json` before restarting.
 `init` also accepts `--remind-after`, `--escalate-after`, `--cooldown`, and `--interval`, all in seconds.
+
+## Opt one Claude inbox into finite native wake coverage
+
+The default Claude reminder route remains a guarded CMUX prompt.
+From the exact enrolled Claude session, `hailing-frequencies inbox-wake enable --session CLAUDE_SESSION_UUID --project-dir /absolute/project` opts only that session's Hailing inbox reminders into its native Stop and StopFailure hook.
+The command writes marked hooks to that project's `.claude/settings.local.json` and stores the exact Claude session, CMUX surface and workspace, and process birth tuple in Hailing's private config.
+It does not change Claude permissions, a global Claude setting, Codex delivery, timers, Discord Watch, Pattern Buffer, or escalation routing.
+Use `hailing-frequencies inbox-wake status --session CLAUDE_SESSION_UUID` to inspect explicit opt-in, current native hook coverage, its `covered_until` deadline, and pending inbox wake events.
+Each native Stop or StopFailure callback owns a finite eight-hour waiter that ends at its displayed deadline, on SessionEnd, or when the exact owner or input guard fails.
+Known empty input and a known unsent draft are eligible only with the exact active Claude process, no human-input wait, enabled native inbox receiving, and a unique current process record.
+For this native hook route, opt-in, delivery, and inbox receipt verify the exact live Claude process and its recognized composer.
+Opt-in requires an empty composer.
+Unknown composer input, approval dialogs, human-input or permission holds, ambiguous process ownership, changed generation, and disabled receiving prevent delivery.
+An accepted callback wakes Claude and leaves message content delivery to the native CMUX inbox hooks.
+From the exact recipient session, acknowledge only IDs whose message content appeared through CMUX, using the supplied `hailing-frequencies ack --native-delivery` command.
+The command checks CMUX delivery metadata and records a local acknowledgment without printing message content or changing native queue state.
+If the native hook fails to deliver a message, leave it unacknowledged.
+`pending_events` with `coverage` set to `unarmed`, `expired`, `stale`, or a refusal state shows work waiting without a current waiter.
+`pending_events` counts only events a future exact hook may claim, while `event_counts` also shows claimed, signaled, resolved, and uncertain events.
+Inspect both fields because zero pending events does not resolve an uncertain or already-claimed wake.
+An uncertain hook feedback result is retained and is never automatically replayed.
+Use `hailing-frequencies inbox-wake disable --session CLAUDE_SESSION_UUID` from that exact session to disable this route while preserving pending events and receipts.
+The command removes Hailing's marked project hooks when no other opted-in Hailing Claude session uses that same project; it preserves a shared hook needed by another opted-in session.
+The opt-in is configured state, while `covered` status is recent waiter evidence; neither status proves that Claude received, read, or acted on a message.
 
 ## Install without activating
 
@@ -94,9 +122,12 @@ The option leaves the Agent Notify command untouched during installation and uni
 
 Run `cmux current --json --limit 200` and `cmux --id-format both --json tree --all` to observe the actual harness session, surface, and workspace.
 Do not guess identities from a workspace title, inherit a parent's identity for a child, or enroll helper terminals.
-Claude and Codex enrollment validates CMUX's current projection, the harness hook record, the workspace, the session generation, native receiving settings, and a free agent composer.
+Claude and Codex enrollment validates CMUX's current projection, the harness hook record, the workspace, the session generation, native receiving settings, and an empty composer.
+If CMUX sees the terminal without a pane agent entry, the shared guard also verifies a unique live process with matching kernel birth evidence.
+That guard also serves Temporal Beacon ownership, current-generation Discord Watch custody, and ordinary Hailing attention.
+CMUX still decides whether it can submit a paste.
 Claude additionally requires the active session binding for that surface.
-The normal `backgroundWorkPending` lifecycle is eligible when the exact owner is present and the composer is empty with no human-input obligation.
+Enrollment uses the exact current session and recognized composer even when agent lifecycle fields are unavailable.
 Omitted historical child-session records do not block a positively identified current owner; a missing exact owner or a truncated whole-surface snapshot still refuses enrollment and sending.
 If enrollment refuses a draft, permission prompt, missing session, disabled messaging, or incomplete projection, resolve the actual condition instead of forcing input.
 
@@ -121,7 +152,8 @@ hailing-frequencies opencode-enroll --manifest /absolute/private/opencode-bindin
 
 Enrollment requires the current OpenCode hook record, exact CMUX surface and workspace, matching API session and server PID, matching native worktree, and enabled native messaging.
 The default policy requires an explicitly empty native composer before sending, while `api_sidechannel` permits only exact `empty`, `draft`, or `unknown` composer classifications.
-Both policies require agent and terminal identity, `blocks_typing: false`, `waiting_on_human: false`, an active native lifecycle, exact current and hook state, and an inactive API session with empty inbox, permission, and form lists before sending.
+Both policies require terminal identity, `blocks_typing: false`, `waiting_on_human: false`, exact current and active hook state, and an inactive API session with empty inbox, permission, and form lists before sending.
+If CMUX sees the terminal without a pane agent entry, both policies require a recognized empty composer.
 OpenCode enrollment verifies authenticated API, exact session, PID, directories, native surface, workspace, worktree, and session generation, and may register while the exact API session is busy.
 Registration does not establish send readiness or bypass any later busy, inbox, permission, form, composer, human-input, or receiving guard.
 Passive server-opened sessions, missing hook records, a different CMUX surface, disabled receiving, an input dialog, or an unknown guard obligation remain held.
@@ -279,7 +311,7 @@ Do not use it as an unattended high-impact command sender.
 
 OpenCode sends use `POST /api/session/{ses_id}/prompt` after the read-only adapter confirms the expected 2.2.5 server PID, exact session directory, inactive session, and empty inbox, permission, and form lists.
 The default policy requires CMUX `surface.input_state` to report the exact empty composer.
-The explicit `api_sidechannel` policy sends `text`, `delivery: queue`, and `resume: true` while the composer classification is `draft` or `unknown`, after all other native identity, lifecycle, human-input, and receiving guards pass.
+The explicit `api_sidechannel` policy sends `text`, `delivery: queue`, and `resume: true` while the composer classification is `draft` or `unknown`, after all other native identity, human-input, and receiving guards pass.
 Missing or malformed API/native guard data, busy sessions, queued inbox work, permissions, forms, disabled receiving, drafts under the default policy, and human-input obligations record a durable hold with zero API sends and zero attempt consumption.
 The same held event can be checked again after the state becomes clear, while an API response without an exact session message ID and expected queue admission remains uncertain and is never retried.
 The admitted user-message ID is API admission evidence only and does not prove that a model received or acted on the prompt.

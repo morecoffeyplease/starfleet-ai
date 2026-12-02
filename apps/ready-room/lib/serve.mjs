@@ -1,0 +1,82 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { outsideGit, projectHome, readJson, stateRoot, validateConfig } from "./store.mjs";
+import { startServer } from "./server.mjs";
+import { systemClock } from "./clock.mjs";
+
+export function acquireLock(stateDirectory, pid = process.pid) {
+  fs.mkdirSync(stateDirectory, { recursive: true, mode: 0o700 });
+  const file = path.join(stateDirectory, "server.lock");
+  const owner = `${pid}-${crypto.randomBytes(16).toString("hex")}`;
+  let descriptor;
+  try {
+    descriptor = fs.openSync(file, "wx", 0o600);
+    fs.writeFileSync(descriptor, JSON.stringify({ pid, owner }) + "\n");
+    fs.fsyncSync(descriptor);
+  } catch (error) {
+    if (descriptor !== undefined) {
+      fs.closeSync(descriptor);
+      try { fs.unlinkSync(file); } catch {}
+    }
+    if (error.code === "EEXIST") {
+      throw new Error("A Ready Room server lock already exists. Confirm no server owns this project before removing server.lock.");
+    }
+    throw error;
+  }
+  fs.closeSync(descriptor);
+  let released = false;
+  return {
+    file,
+    release() {
+      if (released) return;
+      released = true;
+      try {
+        const current = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (current.owner === owner) fs.unlinkSync(file);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+    },
+  };
+}
+
+export async function serveCommand(flags = {}, makeSnapshot, run = async () => { throw new Error("No command runner is configured."); }, now = systemClock) {
+  if (!flags.project) throw new Error("Use serve --project NAME [--port N].");
+  if (typeof makeSnapshot !== "function") throw new Error("The snapshot refresh function was not provided.");
+  const port = Number(flags.port || 0);
+  if (!Number.isInteger(port) || port < 0 || port >= 65_536) throw new Error("Invalid port.");
+  const stateDirectory = projectHome(stateRoot(flags), flags.project);
+  outsideGit(stateDirectory);
+  const config = readJson(path.join(stateDirectory, "config.json"));
+  if (!config) throw new Error(`No local config for project ${flags.project}. Run ready-room init --project ${flags.project} --repo OWNER/REPOSITORY.`);
+  const validation = validateConfig(config);
+  if (!validation.valid) throw new Error(validation.message);
+
+  const lock = acquireLock(stateDirectory);
+  let app;
+  try {
+    app = await startServer({ stateDirectory, port, projectName: flags.project, run, now, refreshSnapshot: () => makeSnapshot(config, stateDirectory) });
+  } catch (error) {
+    lock.release();
+    throw error;
+  }
+  process.stdout.write(`Ready Room is running at ${app.url}\n`);
+
+  await new Promise((resolve) => {
+    const stop = () => resolve();
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+    app.server.once("close", stop);
+    app.stopListeners = () => {
+      process.removeListener("SIGINT", stop);
+      process.removeListener("SIGTERM", stop);
+    };
+  });
+  try {
+    await app.close();
+  } finally {
+    app.stopListeners?.();
+    lock.release();
+  }
+}

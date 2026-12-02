@@ -21,6 +21,7 @@ EOF
 : >"$TMP/api.log"
 : >"$TMP/away.log"
 : >"$TMP/gh.log"
+: >"$TMP/multipart.log"
 
 cat >"$TMP/bin/curl" <<'EOF'
 #!/usr/bin/env bash
@@ -28,16 +29,61 @@ set -euo pipefail
 method=GET
 url=""
 payload=""
+form_strings=()
+forms=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -X) method="$2"; shift 2 ;;
     --data) payload="$2"; shift 2 ;;
+    --form-string) form_strings+=("$2"); shift 2 ;;
+    --form) forms+=("$2"); shift 2 ;;
     -H|-w) shift 2 ;;
     -sS) shift ;;
     *) url="$1"; shift ;;
   esac
 done
 printf '%s\t%s\n' "$method" "$url" >>"$CURL_LOG"
+if [ "${#form_strings[@]}" -gt 0 ]; then
+  payload=""
+  strings_json='[]'
+  forms_json='[]'
+  for form_string in "${form_strings[@]}"; do
+    strings_json="$(jq --arg value "$form_string" '. + [$value]' <<<"$strings_json")"
+    case "$form_string" in payload_json=*) payload="${form_string#payload_json=}" ;; esac
+  done
+  for form in "${forms[@]}"; do
+    forms_json="$(jq --arg value "$form" '. + [$value]' <<<"$forms_json")"
+  done
+  jq -cn --arg method "$method" --arg url "$url" --argjson strings "$strings_json" \
+    --argjson forms "$forms_json" \
+    '{method: $method, url: $url, form_strings: $strings, forms: $forms}' >>"$MULTIPART_LOG"
+  case "$method:$url" in
+    POST:*thread_id=*)
+      jq -c . <<<"$payload" >>"$THREAD_LOG"
+      if [ -n "${MULTIPART_HTTP_STATUS:-}" ]; then
+        error_body="${MULTIPART_HTTP_BODY:-}"
+        [ -n "$error_body" ] || error_body='{"message":"upload rejected"}'
+        printf '%s\n%s' "$error_body" "$MULTIPART_HTTP_STATUS"
+      else
+        printf '{}\n200'
+      fi
+      exit 0
+      ;;
+    POST:*wait=true*)
+      jq -c . <<<"$payload" >>"$OPEN_LOG"
+      count="$(wc -l <"$OPEN_LOG" | tr -d ' ')"
+      if [ -n "${MULTIPART_HTTP_STATUS:-}" ]; then
+        error_body="${MULTIPART_HTTP_BODY:-}"
+        [ -n "$error_body" ] || error_body='{"message":"upload rejected"}'
+        printf '%s\n%s' "$error_body" "$MULTIPART_HTTP_STATUS"
+      else
+        printf '{"channel_id":"900000000000000%03d"}\n200' "$count"
+      fi
+      exit 0
+      ;;
+    *) printf '{}\n200'; exit 0 ;;
+  esac
+fi
 case "$method:$url" in
   POST:*thread_id=*) jq -c . <<<"$payload" >>"$THREAD_LOG"; printf '{}\n200' ;;
   POST:*wait=true*)
@@ -101,6 +147,7 @@ export OPEN_LOG="$TMP/open.log"
 export THREAD_LOG="$TMP/thread.log"
 export AWAY_LOG="$TMP/away.log"
 export GH_LOG="$TMP/gh.log"
+export MULTIPART_LOG="$TMP/multipart.log"
 export AWAY_MODE_BIN="$TMP/bin/away-mode"
 export LOWERCASE_IDS=1
 export CMUX_WORKSPACE_ID=AB12CD34-EF56-4789-ABCD-0123456789AB
@@ -113,6 +160,11 @@ assert_not_contains() { [[ "$1" != *"$2"* ]] || fail "unexpected sensitive text 
 line_count() { wc -l <"$1" | tr -d ' '; }
 mode_bits() { python3 -c 'import os, stat, sys; print(format(stat.S_IMODE(os.stat(sys.argv[1]).st_mode), "o"))' "$1"; }
 command -v grep >/dev/null 2>&1 || fail 'grep is required for portable log assertions'
+ATTACHMENT_CASES=0
+case_start() {
+  ATTACHMENT_CASES=$((ATTACHMENT_CASES + 1))
+  printf 'case %s: %s\n' "$ATTACHMENT_CASES" "$1"
+}
 
 guide_home="$TMP/uninitialized-home"
 AGENT_NOTIFY_HOME="$TMP/missing-config" HOME="$guide_home" "$TOOL" guide --print >"$TMP/guide.out"
@@ -349,4 +401,201 @@ if ! tail -1 "$THREAD_LOG" | jq -e '
   fail 'pinged replies must allow only the configured user'
 fi
 
-printf '%s\n' 'agent-notify routing tests passed'
+case_start 'reply attachment sends the original payload and files[0]'
+attachment_file="$TMP/reply document.pdf"
+printf '%s' 'synthetic PDF bytes' >"$attachment_file"
+"$TOOL" reply 900000000000000999 --body 'Same reply payload.' --agent 'Attachment Test'
+plain_reply_payload="$(tail -1 "$THREAD_LOG")"
+"$TOOL" reply 900000000000000999 --body 'Same reply payload.' --agent 'Attachment Test' --attach "$attachment_file"
+multipart_record="$(tail -1 "$MULTIPART_LOG")"
+assert_eq "$(jq '.forms | length' <<<"$multipart_record")" 1
+assert_eq "$(jq -r '.forms[0]' <<<"$multipart_record")" "files[0]=@\"$attachment_file\";filename=\"reply document.pdf\""
+multipart_payload="$(jq -r '.form_strings[] | select(startswith("payload_json=")) | .[13:]' <<<"$multipart_record")"
+assert_eq "$(jq -c . <<<"$multipart_payload")" "$plain_reply_payload"
+assert_eq "$(tail -1 "$THREAD_LOG")" "$plain_reply_payload"
+
+case_start 'two reply attachments use files[0] and files[1] in order'
+second_file="$TMP/second.txt"
+printf '%s' 'second' >"$second_file"
+"$TOOL" reply 900000000000000999 --body 'Two files.' --attach "$attachment_file" --attach "$second_file"
+multipart_record="$(tail -1 "$MULTIPART_LOG")"
+assert_eq "$(jq '.forms | length' <<<"$multipart_record")" 2
+assert_eq "$(jq -r '.forms[0]' <<<"$multipart_record")" "files[0]=@\"$attachment_file\";filename=\"reply document.pdf\""
+assert_eq "$(jq -r '.forms[1]' <<<"$multipart_record")" "files[1]=@\"$second_file\";filename=\"second.txt\""
+
+case_start 'open includes an attachment with the first Discord post'
+open_file="$TMP/roadmap.pdf"
+printf '%s' 'synthetic roadmap' >"$open_file"
+open_count_before="$(line_count "$OPEN_LOG")"
+open_id="$("$TOOL" open --delivery discord --urgency fyi --title 'Roadmap update' --body 'Review the attached roadmap.' --attach "$open_file" 2>"$TMP/open-attach.err")"
+assert_eq "$open_id" "$(printf '900000000000000%03d' "$((open_count_before + 1))")"
+multipart_record="$(tail -1 "$MULTIPART_LOG")"
+assert_contains "$(jq -r '.url' <<<"$multipart_record")" 'wait=true'
+assert_eq "$(jq -r '.forms[0]' <<<"$multipart_record")" "files[0]=@\"$open_file\";filename=\"roadmap.pdf\""
+open_payload="$(jq -r '.form_strings[] | select(startswith("payload_json=")) | .[13:]' <<<"$multipart_record")"
+assert_eq "$(jq -c . <<<"$open_payload")" "$(tail -1 "$OPEN_LOG")"
+assert_contains "$(jq -r '.content' <<<"$open_payload")" 'Review the attached roadmap.'
+
+case_start 'reply without attachments remains a JSON request'
+multipart_before="$(line_count "$MULTIPART_LOG")"
+curl_before="$(line_count "$CURL_LOG")"
+"$TOOL" reply 900000000000000999 --body 'Plain JSON reply.' --agent 'Attachment Test'
+assert_eq "$(line_count "$MULTIPART_LOG")" "$multipart_before"
+assert_eq "$(line_count "$CURL_LOG")" "$((curl_before + 1))"
+if ! tail -1 "$THREAD_LOG" | jq -e '
+  .content == "Plain JSON reply." and
+  .username == "Attachment Test" and
+  .allowed_mentions == {parse: []}' >/dev/null; then
+  fail 'reply without attachments changed its JSON payload'
+fi
+
+case_start 'missing attachment fails before open network calls'
+missing_file="$TMP/missing attachment.pdf"
+gh_before="$(line_count "$GH_LOG")"
+curl_before="$(line_count "$CURL_LOG")"
+if output="$("$TOOL" open --delivery discord --urgency fyi --title 'Missing file' --issue 842 --attach "$missing_file" --body 'Check this.' 2>&1)"; then
+  fail 'missing attachment was accepted'
+else
+  assert_eq "$?" 1
+fi
+assert_contains "$output" "$missing_file"
+assert_contains "$output" 'does not exist'
+assert_eq "$(line_count "$GH_LOG")" "$gh_before"
+assert_eq "$(line_count "$CURL_LOG")" "$curl_before"
+
+case_start 'directory attachment is refused without sending'
+attachment_directory="$TMP/attachment directory"
+mkdir -p "$attachment_directory"
+curl_before="$(line_count "$CURL_LOG")"
+if output="$("$TOOL" reply 900000000000000999 --body 'No directory.' --attach "$attachment_directory" 2>&1)"; then
+  fail 'directory attachment was accepted'
+else
+  assert_eq "$?" 1
+fi
+assert_contains "$output" "$attachment_directory"
+assert_contains "$output" 'not a regular file'
+assert_eq "$(line_count "$CURL_LOG")" "$curl_before"
+
+case_start 'a file over the per-file limit is refused without sending'
+large_file="$TMP/over-per-file-limit.bin"
+dd if=/dev/zero of="$large_file" bs=1048576 count=10 2>/dev/null
+printf x >>"$large_file"
+curl_before="$(line_count "$CURL_LOG")"
+if output="$("$TOOL" reply 900000000000000999 --body 'Too large.' --attach "$large_file" 2>&1)"; then
+  fail 'over-limit file was accepted'
+else
+  assert_eq "$?" 1
+fi
+assert_contains "$output" "$large_file"
+assert_contains "$output" 'per-file limit of 10485760 bytes'
+assert_eq "$(line_count "$CURL_LOG")" "$curl_before"
+
+case_start 'attachments over the combined limit are refused without sending'
+total_files=("$TMP/total-one.bin" "$TMP/total-two.bin" "$TMP/total-three.bin")
+for file in "${total_files[@]}"; do dd if=/dev/zero of="$file" bs=1048576 count=9 2>/dev/null; done
+curl_before="$(line_count "$CURL_LOG")"
+if output="$("$TOOL" reply 900000000000000999 --body 'Too much total data.' \
+  --attach "${total_files[0]}" --attach "${total_files[1]}" --attach "${total_files[2]}" 2>&1)"; then
+  fail 'attachments over the combined limit were accepted'
+else
+  assert_eq "$?" 1
+fi
+assert_contains "$output" "${total_files[2]}"
+assert_contains "$output" 'total limit of 26214400 bytes'
+assert_eq "$(line_count "$CURL_LOG")" "$curl_before"
+
+case_start 'AGENT_NOTIFY_MAX_ATTACH_BYTES changes the per-file limit'
+small_file="$TMP/custom-limit.txt"
+printf '12345' >"$small_file"
+curl_before="$(line_count "$CURL_LOG")"
+if output="$(AGENT_NOTIFY_MAX_ATTACH_BYTES=4 "$TOOL" reply 900000000000000999 \
+  --body 'Custom limit.' --attach "$small_file" 2>&1)"; then
+  fail 'custom per-file limit was ignored'
+else
+  assert_eq "$?" 1
+fi
+assert_contains "$output" 'per-file limit of 4 bytes'
+AGENT_NOTIFY_MAX_ATTACH_BYTES=5 "$TOOL" reply 900000000000000999 --body 'Custom limit.' --attach "$small_file"
+assert_eq "$(line_count "$CURL_LOG")" "$((curl_before + 1))"
+
+case_start 'more than ten attachments are refused without sending'
+many_files=()
+for index in {1..11}; do
+  file="$TMP/attachment-$index.txt"
+  : >"$file"
+  many_files+=(--attach "$file")
+done
+curl_before="$(line_count "$CURL_LOG")"
+if output="$("$TOOL" reply 900000000000000999 --body 'Too many files.' "${many_files[@]}" 2>&1)"; then
+  fail 'more than ten attachments were accepted'
+else
+  assert_eq "$?" 1
+fi
+assert_contains "$output" 'attachment-11.txt'
+assert_contains "$output" 'limit of 10 files'
+assert_eq "$(line_count "$CURL_LOG")" "$curl_before"
+
+case_start 'special filename characters add only the intended file field'
+special_name='report, draft; "review".pdf'
+special_file="$TMP/$special_name"
+printf '%s' 'synthetic report' >"$special_file"
+(cd "$TMP" && "$TOOL" reply 900000000000000999 --body 'Special name.' --attach "$special_name")
+multipart_record="$(tail -1 "$MULTIPART_LOG")"
+assert_eq "$(jq '.forms | length' <<<"$multipart_record")" 1
+assert_eq "$(jq -r '.forms[0]' <<<"$multipart_record")" 'files[0]=@"report, draft; \"review\".pdf";filename="report, draft; \"review\".pdf"'
+assert_eq "$(jq '.form_strings | length' <<<"$multipart_record")" 1
+assert_contains "$(jq -r '.form_strings[0]' <<<"$multipart_record")" 'payload_json='
+
+case_start 'paths beginning with at-sign and less-than remain file paths'
+at_file="$TMP/@leading.txt"
+less_file="$TMP/<leading.txt"
+printf '%s' 'at file' >"$at_file"
+printf '%s' 'less file' >"$less_file"
+(cd "$TMP" && "$TOOL" reply 900000000000000999 --body 'Leading characters.' \
+  --attach '@leading.txt' --attach '<leading.txt')
+multipart_record="$(tail -1 "$MULTIPART_LOG")"
+assert_eq "$(jq '.forms | length' <<<"$multipart_record")" 2
+assert_eq "$(jq -r '.forms[0]' <<<"$multipart_record")" 'files[0]=@"@leading.txt";filename="@leading.txt"'
+assert_eq "$(jq -r '.forms[1]' <<<"$multipart_record")" 'files[1]=@"<leading.txt";filename="<leading.txt"'
+
+case_start 'attention replies print absolute attachment paths and send nothing'
+unset PRESENCE_MODE
+export AWAY_RESULT=ok
+export CMUX_WORKSPACE_ID=AB12CD34-EF56-4789-ABCD-0123456789AB
+export CMUX_SURFACE_ID=DEADBEEF-1234-4ABC-9DEF-000000000123
+attention_id="$("$TOOL" open --kind Agent --title 'Local attachment route' --body 'Stay in the owning chat.' 2>"$TMP/local-open.err")"
+curl_before="$(line_count "$CURL_LOG")"
+multipart_before="$(line_count "$MULTIPART_LOG")"
+attention_err="$TMP/local-reply.err"
+"$TOOL" reply "$attention_id" --body 'Share this in the local chat.' --attach "$attachment_file" 2>"$attention_err"
+assert_contains "$(cat "$attention_err")" "$(cd "$(dirname "$attachment_file")" && pwd)/$(basename "$attachment_file")"
+assert_contains "$(cat "$attention_err")" 'Share this in the local chat.'
+assert_eq "$(line_count "$CURL_LOG")" "$curl_before"
+assert_eq "$(line_count "$MULTIPART_LOG")" "$multipart_before"
+
+case_start 'open attention route prints paths and sends no file part'
+open_multipart_before="$(line_count "$MULTIPART_LOG")"
+attention_open_id="$("$TOOL" open --kind Agent --title 'Local attachment open' --body 'Continue in this chat.' \
+  --attach "$open_file" 2>"$TMP/local-open-attach.err")"
+assert_contains "$(cat "$TMP/local-open-attach.err")" "$open_file"
+assert_eq "$(line_count "$MULTIPART_LOG")" "$open_multipart_before"
+attention_open_payload="$(tail -1 "$OPEN_LOG")"
+assert_contains "$(jq -r '.content' <<<"$attention_open_payload")" 'Your attention is needed in CMUX.'
+assert_not_contains "$attention_open_payload" 'roadmap.pdf'
+[ -f "$TMP/config/state/$attention_open_id.post.json" ] || fail 'attention open metadata was not saved'
+
+case_start 'failed multipart upload output never exposes webhook or token'
+export MULTIPART_HTTP_STATUS=400
+export MULTIPART_HTTP_BODY='{"message":"upload failed for https://discord.test/webhook and fake-token"}'
+if output="$("$TOOL" reply 900000000000000999 --body 'Upload fails.' --attach "$attachment_file" 2>&1)"; then
+  fail 'failed multipart upload returned success'
+else
+  upload_status="$?"
+  assert_eq "$upload_status" 1
+fi
+assert_contains "$output" 'Discord returned HTTP 400:'
+assert_not_contains "$output" 'https://discord.test/webhook'
+assert_not_contains "$output" 'fake-token'
+unset MULTIPART_HTTP_STATUS MULTIPART_HTTP_BODY
+
+printf 'agent-notify routing tests passed (%s named attachment cases)\n' "$ATTACHMENT_CASES"

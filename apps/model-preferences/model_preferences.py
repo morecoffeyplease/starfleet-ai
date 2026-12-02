@@ -460,8 +460,7 @@ class App(CmuxTransport):
                 raise PreferenceError("Cannot establish caller workspace/surface UUIDs.") from exc
         current = self.current()
         require(current.get("truncated") is False, "Caller inventory is incomplete; nothing changed.")
-        items = [i for i in current["items"] if i.get("lifecycle") == "running" and
-                 i.get("freshness", {}).get("state") == "current" and
+        items = [i for i in current["items"] if i.get("freshness", {}).get("state") == "current" and
                  any(p.get("workspace_id", "").lower() == recipient["workspace"].lower() and
                      p.get("panel_id", "").lower() == recipient["surface"].lower()
                      for p in i.get("projections", []))]
@@ -2949,8 +2948,7 @@ def dispatch_opencode(app, args, config, choice, cwd, task_bytes):
                 _native_startup_pause()
                 continue
             if native["state"] == "working":
-                if (turn["state"] == "complete" and native["lifecycle"] == "running"
-                        and native.get("input_state") in (None, "unknown", "empty")):
+                if turn["state"] == "complete" and native.get("input_state") in (None, "unknown", "empty"):
                     classify_startup("waiting", "startup_turn_completed_native_working", current, turn)
                     _native_startup_pause()
                     continue
@@ -3948,10 +3946,9 @@ def observe_native_session(app, session):
     freshness = item.get("freshness")
     if not isinstance(freshness, dict) or freshness.get("state") != "current":
         return "stale"
-    if item.get("lifecycle") == "ended" and agent.get("state") == "ended":
+    if agent.get("state") == "ended":
         return "ended"
-    if (item.get("lifecycle") == "running"
-            and agent.get("state") in ("working", "idle", "needs_input")):
+    if agent.get("state") in ("working", "idle", "needs_input"):
         return "live"
     return "unknown"
 
@@ -4401,13 +4398,11 @@ def resume_opencode_launch(app, args, brief):
                 expected_surface=launch["cmux_surface_uuid"], expected_session=session, current=current)
             require(native["state"] == "idle",
                     "Exact OpenCode native session is busy, awaiting input or unknown; nothing sent.")
-            hook = opencode_dispatch.require_native_hook_binding(
+            opencode_dispatch.require_native_hook_binding(
                 expected_workspace=launch["cmux_workspace_uuid"],
                 expected_surface=launch["cmux_surface_uuid"], expected_session=session,
                 worktree_directory=launch["worktree_directory"],
                 expected_started_at=launch["native_started_at"])
-            require(hook["agent_lifecycle"] == "idle",
-                    "Exact OpenCode hook lifecycle is not idle; nothing sent.")
             opencode_dispatch.require_native_delivery_binding(
                 run_cmux_rpc, expected_workspace=launch["cmux_workspace_uuid"],
                 expected_surface=launch["cmux_surface_uuid"],
