@@ -173,6 +173,9 @@ hailing-frequencies transport --session CODEX_THREAD_UUID --use codex_queue
 ```
 
 The command requires the exact current CMUX surface, workspace, session generation, enabled native receiving, an explicitly empty composer, and a Codex CLI that advertises `codex queue --thread UUID --message TEXT`.
+After a workspace move, a Codex process can still carry its previous `CMUX_WORKSPACE_ID`.
+In that case the transport command requires the current native Codex process to match one active CMUX hook session, and the live workspace, hook, and Hailing enrollment must already agree.
+If they disagree or process evidence is missing, resolve the binding using the supported recovery workflow or launch a verified native session with the current workspace before retrying.
 Only that enrolled Codex target changes; Claude and OpenCode targets cannot use this transport.
 After opt-in, Hailing Frequencies reminders, Temporal Beacon timers, and `attention-once` use the native Codex queue for this session.
 Known `empty` or `draft` composer states can receive a queued attention request, while `unknown`, permission, approval, human-input, missing-owner, and changed-generation states remain held.

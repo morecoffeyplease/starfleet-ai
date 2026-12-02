@@ -115,6 +115,9 @@ hailing-frequencies transport --session CODEX_THREAD_UUID --use codex_queue
 ```
 
 The route change requires the exact CMUX surface, workspace, session generation, an empty composer, enabled native receiving, and a Codex CLI that advertises `codex queue --thread UUID --message TEXT`.
+If a pane move left an old workspace value in the Codex environment, run the same command from the exact native Codex session.
+The route change requires one active native hook session for that process and agreement between the current workspace, hook, and enrollment.
+If verification fails, check the exact binding and use the supported recovery workflow before retrying.
 Only that target changes; this option is unavailable for Claude or OpenCode.
 After opt-in, Hailing Frequencies reminders, Temporal Beacon timers, and Pattern Buffer `attention-once` events for this target use the exact-thread Codex queue.
 The queue can preserve a known composer draft, but unknown input state, approvals, permission prompts, human-input holds, and identity or generation mismatches still stop delivery.
