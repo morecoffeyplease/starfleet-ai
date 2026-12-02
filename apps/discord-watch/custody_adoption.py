@@ -741,7 +741,12 @@ def _apply_discord(app, plan, digest, resource, accepted_owner):
     _assert_accepted_owner(app, plan, accepted_owner)
     with contextlib.closing(app.database(create=False)) as db:
         db.execute("BEGIN IMMEDIATE")
-        event_type = "custody_adoption_retired_pane" if "from_surface" in plan else "custody_adoption"
+        if "from_workspace" in plan:
+            event_type = "custody_adoption_cross_workspace"
+        elif "from_surface" in plan:
+            event_type = "custody_adoption_retired_pane"
+        else:
+            event_type = "custody_adoption"
         existing = db.execute("SELECT operation_id,plan_digest,old_owner_digest,new_owner_digest,"
                               "before_digest,after_preserved_digest,event_type FROM ownership_events "
                               "WHERE operation_id=? AND thread_id=?",

@@ -377,6 +377,8 @@ class CustodyAdoptionTests(unittest.TestCase):
 
     def test_cross_workspace_retired_inbox_is_copied_only_with_cutoff_coverage(self):
         self._move_to_new_pane()
+        with contextlib.closing(self.app.database()) as db, db:
+            db.execute("UPDATE threads SET catchup_before=NULL,catchup_max=NULL WHERE thread_id=?", (THREAD,))
         workspace = str(uuid.uuid4()).upper()
         hook = self.hailing / "codex-hook-sessions.json"
         store = json.loads(hook.read_text())
@@ -412,6 +414,13 @@ class CustodyAdoptionTests(unittest.TestCase):
         rebound = hf.Monitor(self.hailing).config()["targets"][0]
         self.assertEqual(rebound["cutoff"], self.old["cutoff"])
         self.assertEqual(monitor.source_messages(rebound, []), [message])
+        output = io.StringIO()
+        receipt = self.app.receive(THREAD, output=output, group_id=1)
+        self.assertEqual(receipt["received"], ["152"])
+        self.assertIn("uncertain fixture body", output.getvalue())
+        with contextlib.closing(self.app.database(create=False)) as db:
+            self.assertEqual(db.execute("SELECT state,target_owner_generation FROM delivery_group_attempts "
+                                        "WHERE group_id=1").fetchall(), [("uncertain", 1)])
 
     def test_retired_pane_refuses_an_ambiguous_live_owner_and_unsafe_input(self):
         self._move_to_new_pane()
