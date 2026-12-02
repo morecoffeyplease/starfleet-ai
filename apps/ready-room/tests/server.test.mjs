@@ -44,6 +44,7 @@ test("state assembly reads all optional files and supplies empty defaults", (t) 
   assert.equal(complete.threads.revision, 0);
   assert.equal(complete.threads.threads.length, 2);
   assert.equal(complete.threads.threads.some((thread) => thread.anchor.issue === 4001), true);
+  assert.deepEqual(complete.decisions, { revision: 0, decisions: [] });
 
   const empty = assembleState(stateDirectory(t, false));
   assert.deepEqual(empty.briefing, { progress: "", focus: "", scope: "", updatedAt: null });
@@ -51,6 +52,7 @@ test("state assembly reads all optional files and supplies empty defaults", (t) 
   assert.deepEqual(empty.queue, { order: [], placements: {} });
   assert.deepEqual(empty.acks, { revision: 0, acknowledged: [] });
   assert.deepEqual(empty.threads, { revision: 0, threads: [] });
+  assert.deepEqual(empty.decisions, { revision: 0, decisions: [] });
 });
 
 test("refresh is rate limited and announces successful state changes", async (t) => {
@@ -153,7 +155,7 @@ test("print response inlines escaped authenticated state and normal response sta
   for (const escaped of ["\\u003c", "\\u003e", "\\u0026", "\\u2028", "\\u2029"])
     assert.equal(block[1].includes(escaped), true, `${escaped} should be escaped in the JSON script block`);
   const inlined = JSON.parse(block[1]);
-  assert.deepEqual(Object.keys(inlined).sort(), ["acks", "briefing", "config", "notes", "queue", "snapshot", "threads", "unacknowledged"]);
+  assert.deepEqual(Object.keys(inlined).sort(), ["acks", "briefing", "config", "decisions", "notes", "queue", "snapshot", "threads", "unacknowledged"]);
   assert.deepEqual(Object.keys(inlined.unacknowledged).sort(), ["blockerFix", "other"]);
   assert.equal(inlined.snapshot.items[0].title, title);
 });
@@ -196,6 +198,7 @@ test("page actions reach the handler, announce changes, and state includes revis
   assert.deepEqual(Object.keys(value.unacknowledged).sort(), ["blockerFix", "other"]);
   assert.equal(Array.isArray(value.unacknowledged.blockerFix), true);
   assert.equal(Array.isArray(value.unacknowledged.other), true);
+  assert.deepEqual(value.decisions, { revision: 0, decisions: [] });
 });
 
 test("HTTP page actions enforce the body limit and content type before handler execution", async (t) => {

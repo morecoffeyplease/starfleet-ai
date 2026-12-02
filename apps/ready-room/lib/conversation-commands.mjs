@@ -44,23 +44,23 @@ function collectInbox(directory, projectName) {
   };
 }
 
-function markPrintedThreadsSeen(directory, collected) {
+function markPrintedThreadsSeen(directory, collected, now) {
   if (!collected.threadIds.length) return;
   try {
-    markThreadsSeen(directory, collected.threadIds, collected.revision);
+    markThreadsSeen(directory, collected.threadIds, collected.revision, now);
   } catch (error) {
     if (error.status !== 409) throw error;
     const latest = readThreads(directory);
     const stillPrinted = latest.threads.filter((thread) =>
       thread.state === "sent" && collected.printedMessageIds.get(thread.id)?.has(thread.messages.at(-1)?.id),
     ).map((thread) => thread.id);
-    if (stillPrinted.length) markThreadsSeen(directory, stillPrinted, latest.revision);
+    if (stillPrinted.length) markThreadsSeen(directory, stillPrinted, latest.revision, now);
   }
 }
 
-export function inbox(directory, projectName) {
+export function inbox(directory, projectName, now) {
   const collected = collectInbox(directory, projectName);
-  markPrintedThreadsSeen(directory, collected);
+  markPrintedThreadsSeen(directory, collected, now);
   return collected.data;
 }
 
@@ -73,9 +73,9 @@ export function listProjectThreads(directory, projectName, state) {
   };
 }
 
-export function replyToThread(directory, threadId, text) {
+export function replyToThread(directory, threadId, text, now) {
   const current = readThreads(directory);
-  const result = addMessage(directory, threadId, { author: "maintainer", text }, current.revision);
+  const result = addMessage(directory, threadId, { author: "maintainer", text }, current.revision, now);
   return {
     threadId: result.thread.id,
     state: result.thread.state,
@@ -132,7 +132,7 @@ function threadsText(value) {
   return lines.join("\n");
 }
 
-export function executeConversationCommand(command, { flags, positionals, readStdin }) {
+export function executeConversationCommand(command, { flags, positionals, readStdin, now }) {
   if (command === "inbox") {
     if (positionals.length !== 1) throw new Error("Use inbox --project NAME [--json].");
     const { directory, config } = projectState(flags);
@@ -140,7 +140,7 @@ export function executeConversationCommand(command, { flags, positionals, readSt
     return {
       data: collected.data,
       human: inboxText(collected.data),
-      afterOutput: () => markPrintedThreadsSeen(directory, collected),
+      afterOutput: () => markPrintedThreadsSeen(directory, collected, now),
     };
   }
   if (command === "threads") {
@@ -154,7 +154,7 @@ export function executeConversationCommand(command, { flags, positionals, readSt
     if (positionals.length !== 3 || positionals[2] !== "-")
       throw new Error("Use reply THREAD - [--json], with the message on standard input.");
     const directory = findThreadDirectory(stateRoot(flags), positionals[1]);
-    const data = replyToThread(directory, positionals[1], readStdin());
+    const data = replyToThread(directory, positionals[1], readStdin(), now);
     return { data, human: "Reply recorded on thread " + data.threadId + "." };
   }
   throw new Error("Unknown conversation command: " + command + ".");

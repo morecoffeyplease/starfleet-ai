@@ -10,9 +10,12 @@ import { parseStrategyText, readStrategy, strategyFileContents } from "../lib/st
 import { atomicWrite, outsideGit, projectHome, readJson, saveSnapshot, starterConfig, stateRoot, validateConfig } from "../lib/store.mjs";
 import { executeConversationCommand } from "../lib/conversation-commands.mjs";
 import { runWriteCommand } from "../lib/write-commands.mjs";
+import { carryOutDecisionRequest, listDecisionRequests, recordMaintainerOutcome } from "../lib/decision-commands.mjs";
+import { readDecisionRequests } from "../lib/decision-requests.mjs";
 import { writeHuman } from "../lib/terminal.mjs";
 import { serveCommand } from "../lib/serve.mjs";
 import { pdfCommand, resolveBrowser } from "../lib/pdf.mjs";
+import { clockDate, clockTimestamp, systemClock } from "../lib/clock.mjs";
 
 export const COMMAND_TABLE = Object.freeze([
   { name: "guide", usage: "guide --print", description: "Print the setup guide without reading state." },
@@ -29,6 +32,12 @@ export const COMMAND_TABLE = Object.freeze([
   { name: "inbox", usage: "inbox --project NAME [--json]", description: "Print sent operator messages and mark their threads seen." },
   { name: "reply", usage: "reply THREAD - [--json]", description: "Add a maintainer reply from standard input." },
   { name: "threads", usage: "threads --project NAME [--status STATE] [--json]", description: "List project conversations." },
+  { name: "decisions", usage: "decisions --project NAME [--json]", description: "List waiting operator decision requests for the roadmap maintainer." },
+  { name: "decide", usage: "decide ID --project NAME [--dry-run] [--json] | --fail REASON", description: "Carry out or decline one waiting decision request." },
+  { name: "approve", usage: "approve ISSUE --milestone N --project NAME [--dry-run] [--json]", description: "Approve a proposal into a milestone after its conversation." },
+  { name: "park", usage: "park ISSUE --until N|planning --project NAME [--dry-run] [--json]", description: "Park a proposal until a milestone or the next planning." },
+  { name: "decline", usage: "decline ISSUE --project NAME [--dry-run] [--json]", description: "Mark a proposal as not for this roadmap." },
+  { name: "bring-back", usage: "bring-back ISSUE --project NAME [--dry-run] [--json]", description: "Bring a parked item back as a proposal." },
   { name: "add", usage: "add ISSUE [--milestone N --scope fix|investigate --ref TEXT [--parent N] | --blocker-fix --blocks N] [--dry-run] [--json]", description: "Register approved work or a blocker fix in GitHub." },
   { name: "split", usage: "split PARENT --into CHILD --entries N,N [--dry-run] [--json]", description: "Register a split issue and print the parent body edit." },
   { name: "propose", usage: "propose ISSUE --suggest MILESTONE [--message TEXT | -] [--dry-run] [--json]", description: "Label an issue proposed and return an opening message for the caller." },
@@ -37,7 +46,7 @@ export const COMMAND_TABLE = Object.freeze([
   { name: "pdf", usage: "pdf --project NAME [--out FILE] [--browser PATH] [--json]", description: "Export the saved roadmap page as a local PDF." },
 ]);
 
-const HELP = `Ready Room - a local GitHub roadmap reader\n\n${COMMAND_TABLE.map((command) => `${command.usage.padEnd(64)} ${command.description}`).join("\n")}\n\nOptions include --state DIR, --project NAME, --repo OWNER/REPOSITORY, --port N, --out FILE, --browser PATH, --next TEXT, --blocked TEXT, --progress TEXT, --focus TEXT, --scope TEXT, --before ISSUE, --after ISSUE, --first, --last, --reason TEXT, --lane NAME, --file FILE, --approved-by NAME, --milestone N, --ref TEXT, --parent N, --blocks N, --into N, --entries N,N, --suggest N, --message TEXT, --status STATE, --dry-run, --json, and --help.\nState is local and must remain outside Git repositories.\n`;
+const HELP = `Ready Room - a local GitHub roadmap reader\n\n${COMMAND_TABLE.map((command) => `${command.usage.padEnd(64)} ${command.description}`).join("\n")}\n\nOptions include --state DIR, --project NAME, --repo OWNER/REPOSITORY, --port N, --out FILE, --browser PATH, --next TEXT, --blocked TEXT, --progress TEXT, --focus TEXT, --scope TEXT, --before ISSUE, --after ISSUE, --first, --last, --reason TEXT, --fail REASON, --lane NAME, --file FILE, --approved-by NAME, --milestone N, --ref TEXT, --parent N, --blocks N, --into N, --entries N,N, --suggest N, --message TEXT, --status STATE, --dry-run, --json, and --help.\nState is local and must remain outside Git repositories.\n`;
 
 function parse(argv) {
   const { values, positionals } = parseArgs({
@@ -51,9 +60,10 @@ function parse(argv) {
       next: { type: "string" }, blocked: { type: "string" }, progress: { type: "string" }, focus: { type: "string" }, scope: { type: "string" },
       before: { type: "string" }, after: { type: "string" }, first: { type: "boolean" }, last: { type: "boolean" }, reason: { type: "string" },
       lane: { type: "string" }, file: { type: "string" }, "approved-by": { type: "string" },
-      status: { type: "string" }, "dry-run": { type: "boolean" }, milestone: { type: "string" }, ref: { type: "string" },
+      status: { type: "string" }, "dry-run": { type: "boolean" }, milestone: { type: "string" }, until: { type: "string" }, ref: { type: "string" },
       parent: { type: "string" }, "blocker-fix": { type: "boolean" }, blocks: { type: "string" }, into: { type: "string" },
       entries: { type: "string" }, suggest: { type: "string" }, message: { type: "string" },
+      fail: { type: "string" },
     },
   });
   return { values, positionals };
@@ -93,9 +103,9 @@ function requireIssueNumber(value, label = "issue") {
   return number;
 }
 
-function ageHours(timestamp) {
+function ageHours(timestamp, now = systemClock) {
   const parsed = Date.parse(timestamp || "");
-  return Number.isFinite(parsed) ? Math.max(0, Math.round((Date.now() - parsed) / 3600000 * 10) / 10) : null;
+  return Number.isFinite(parsed) ? Math.max(0, Math.round((clockDate(now).getTime() - parsed) / 3600000 * 10) / 10) : null;
 }
 
 function snapshotStrategy(snapshot) {
@@ -193,8 +203,8 @@ function askData(config) {
   }
 }
 
-async function freshSnapshot(location, config) {
-  const raw = await readProject(config, ghRun);
+async function freshSnapshot(location, config, run = ghRun, now = systemClock) {
+  const raw = await readProject(config, run);
   raw.asks = askData(config);
   raw.notes = { ...(raw.notes || {}), ...(readJson(path.join(location.directory, "notes.json")) || {}) };
   const strategyFile = path.join(location.directory, "prioritization-strategy.md");
@@ -203,6 +213,7 @@ async function freshSnapshot(location, config) {
     queueState: readJson(path.join(location.directory, "queue.json")),
     strategy,
     briefingSnapshot: readJson(path.join(location.directory, "snapshot.briefing.json")),
+    now,
   });
 }
 
@@ -250,7 +261,7 @@ function doctor(flags, dependencies = {}) {
     let snapshot = null, snapshotError = null;
     try { snapshot = readJson(path.join(location.directory, "snapshot.json")); }
     catch (error) { snapshotError = error.message; }
-    const snapshotAge = ageHours(snapshot?.takenAt);
+    const snapshotAge = ageHours(snapshot?.takenAt, dependencies.now);
     checks.push({ name: "snapshot", status: snapshot && snapshotAge !== null ? "ready" : "unknown", detail: snapshotError || (snapshot ? snapshotAge === null ? "Snapshot timestamp is invalid." : `Last read ${snapshot.takenAt} (${snapshotAge} hours ago).` : "No saved snapshot is present."), ageHours: snapshotAge, next: snapshot && snapshotAge !== null ? "Run ready-room snapshot when a refresh is needed." : `Run ready-room snapshot --project ${flags.project} after setup.` });
     const strategyPath = stateFile(location, "prioritization-strategy.md");
     let strategy = null, strategyError = null;
@@ -263,8 +274,23 @@ function doctor(flags, dependencies = {}) {
     try { briefingSnapshot = readJson(stateFile(location, "snapshot.briefing.json")); }
     catch (error) { briefingError ||= error.message; }
     const briefingTimestamp = briefing?.updatedAt || briefingSnapshot?.takenAt || "";
-    const briefingAge = ageHours(briefingTimestamp);
+    const briefingAge = ageHours(briefingTimestamp, dependencies.now);
     checks.push({ name: "briefing", status: briefing && briefingAge !== null ? "ready" : "unknown", detail: briefingError || (briefing && briefingAge !== null ? `Last set ${briefingTimestamp} (${briefingAge} hours ago).` : "No saved briefing is present."), ageHours: briefingAge, next: briefing && briefingAge !== null ? "Run ready-room briefing set after the next snapshot when the briefing changes." : `Run ready-room briefing set --project ${flags.project} after the first snapshot.` });
+    try {
+      const requests = readDecisionRequests(location.directory).decisions.filter((request) => request.state === "requested");
+      const oldest = requests.reduce((value, request) => !value || Date.parse(request.requestedAt) < Date.parse(value.requestedAt) ? request : value, null);
+      const oldestAgeHours = oldest ? ageHours(oldest.requestedAt, dependencies.now) : null;
+      checks.push({
+        name: "decision_requests",
+        status: "ready",
+        detail: oldest ? `${requests.length} waiting; oldest is ${oldestAgeHours} hours old.` : "No decision requests are waiting.",
+        waiting: requests.length,
+        oldestAgeHours,
+        next: requests.length ? `Run ready-room decisions --project ${flags.project} to review them.` : "none",
+      });
+    } catch (error) {
+      checks.push({ name: "decision_requests", status: "unknown", detail: error.message, waiting: null, oldestAgeHours: null, next: "Check the local decisions.json state file." });
+    }
     const commandCheck = (name, value) => {
       if (!value) return { name, status: "not_configured", detail: `No ${name === "asks_command" ? "asks" : "maintainer notification"} command is configured.`, next: "none" };
       const command = Array.isArray(value) ? value[0] : null;
@@ -282,6 +308,7 @@ function doctor(flags, dependencies = {}) {
     checks.push({ name: "snapshot", status: "unknown", detail: "No project was selected for inspection.", next: "Pass --project NAME." });
     checks.push({ name: "prioritization_strategy", status: "unknown", detail: "No project was selected for inspection.", next: "Pass --project NAME." });
     checks.push({ name: "briefing", status: "unknown", detail: "No project was selected for inspection.", next: "Pass --project NAME." });
+    checks.push({ name: "decision_requests", status: "unknown", detail: "No project was selected for inspection.", waiting: null, oldestAgeHours: null, next: "Pass --project NAME." });
     checks.push({ name: "asks_command", status: "not_configured", detail: "No project was selected for inspection.", next: "none" });
     checks.push({ name: "maintainer_notify", status: "not_configured", detail: "No project was selected for inspection.", next: "none" });
   }
@@ -328,6 +355,7 @@ function humanShow(value) {
 export async function main(argv = process.argv.slice(2), dependencies = {}) {
   const writeStdout = dependencies.writeStdout || ((text) => process.stdout.write(text));
   const writeStderr = dependencies.writeStderr || ((text) => process.stderr.write(text));
+  const now = dependencies.now || systemClock;
   let parsed;
   try { parsed = parse(argv); }
   catch (error) { writeStderr(`ready-room: ${error.message}\n`); return 2; }
@@ -345,12 +373,19 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
       return 0;
     }
     if (command === "doctor") {
-      const report = doctor(flags, dependencies);
+      const report = doctor(flags, { ...dependencies, now });
       if (flags.json) printJson(report, writeStdout); else humanDoctor(report);
       return report.status === "unknown" ? 4 : 0;
     }
+    if (command === "decisions") return listDecisionRequests(flags, { writeStdout });
+    if (command === "decide") {
+      if (positionals.length !== 2) throw new Error("Use decide ID --project NAME [--dry-run] [--json] or decide ID --project NAME --fail REASON.");
+      return await carryOutDecisionRequest(positionals[1], flags, { run: dependencies.run || ghRun, writeStdout, writeStderr, now });
+    }
+    if (["approve", "park", "decline", "bring-back"].includes(command))
+      return await recordMaintainerOutcome(command, flags, positionals.slice(1), { run: dependencies.run || ghRun, writeStdout, writeStderr, now });
     if (["add", "split", "propose", "baseline"].includes(command))
-      return await runWriteCommand(command, flags, positionals.slice(1), { run: ghRun });
+      return await runWriteCommand(command, flags, positionals.slice(1), { run: dependencies.run || ghRun, now, writeStdout, writeStderr });
     if (command === "init") {
       const { directory, configFile } = locateProject(flags);
       if (!flags.repo || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(flags.repo)) throw new Error("Use --repo OWNER/REPOSITORY.");
@@ -360,14 +395,15 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
       const config = starterConfig(flags.project, flags.repo);
       atomicWrite(configFile, JSON.stringify(config, null, 2) + "\n");
       const result = { project: config.name, repo: config.repo };
-      if (flags.json) printJson(result); else humanLog(`Initialized project ${config.name} for ${config.repo}.`);
+      if (flags.json) printJson(result, writeStdout); else humanLog(`Initialized project ${config.name} for ${config.repo}.`);
       return 0;
     }
     if (["inbox", "reply", "threads"].includes(command)) {
       const output = executeConversationCommand(command, {
         flags,
         positionals,
-        readStdin: () => fs.readFileSync(0, "utf8"),
+        readStdin: () => dependencies.readStdin ? dependencies.readStdin() : fs.readFileSync(0, "utf8"),
+        now,
       });
       if (flags.json) printJson(output.data, writeStdout);
       else writeStdout(output.human + "\n");
@@ -375,32 +411,32 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
       return 0;
     }
     if (command === "serve") {
-      await serveCommand(flags, (config, directory) => freshSnapshot({ directory }, config), ghRun);
+      await serveCommand(flags, (config, directory) => freshSnapshot({ directory }, config, dependencies.run || ghRun, now), dependencies.run || ghRun, now);
       return 0;
     }
     if (command === "pdf") {
-      const result = await pdfCommand(flags, dependencies.pdf || {});
+      const result = await pdfCommand(flags, { ...dependencies.pdf, now });
       if (flags.json) printJson(result, writeStdout); else writeStdout(`${result.path}\n`);
       return 0;
     }
     const location = locateProject(flags, ["note", "briefing", "queue", "next", "strategy"].includes(command));
     if (command === "snapshot") {
       const { config } = loadConfig(flags);
-      const snapshot = await freshSnapshot(location, config);
+      const snapshot = await freshSnapshot(location, config, dependencies.run || ghRun, now);
       writeJsonState(location.directory, "queue.json", snapshot.queueState);
       saveSnapshot(location.directory, snapshot);
-      if (flags.json) printJson(snapshot); else humanLog(`Saved snapshot for ${snapshot.project}: ${snapshot.items.length} items and ${snapshot.gaps.length} contract gaps.`);
+      if (flags.json) printJson(snapshot, writeStdout); else humanLog(`Saved snapshot for ${snapshot.project}: ${snapshot.items.length} items and ${snapshot.gaps.length} contract gaps.`);
       return 0;
     }
     if (command === "check") {
       const { config } = loadConfig(flags);
-      const snapshot = await freshSnapshot(location, config);
+      const snapshot = await freshSnapshot(location, config, dependencies.run || ghRun, now);
       const gaps = checkGaps(snapshot);
       if (flags.json) printJson({
         gaps,
         gapCounts: Object.fromEntries([...new Set(gaps.map((gap) => gap.code))].sort().map((code) => [code, gaps.filter((gap) => gap.code === code).length])),
         queueProposals: snapshot.queueProposals || [],
-      });
+      }, writeStdout);
       else humanCheck(snapshot);
       return gaps.length ? 3 : 0;
     }
@@ -410,10 +446,10 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
       outsideGit(location.directory);
       const file = stateFile(location, "notes.json");
       const notes = readJson(file) || {};
-      const note = { next: flags.next.trim(), ...(flags.blocked?.trim() ? { blocked: flags.blocked.trim() } : {}), updatedAt: new Date().toISOString() };
+      const note = { next: flags.next.trim(), ...(flags.blocked?.trim() ? { blocked: flags.blocked.trim() } : {}), updatedAt: clockTimestamp(now) };
       notes[issue] = note;
       writeJsonState(location.directory, "notes.json", notes);
-      if (flags.json) printJson({ number: issue, ...note }); else humanLog(`Saved maintainer note for #${issue}.`);
+      if (flags.json) printJson({ number: issue, ...note }, writeStdout); else humanLog(`Saved maintainer note for #${issue}.`);
       return 0;
     }
     if (command === "briefing") {
@@ -428,12 +464,12 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
           progress: flags.progress.trim(),
           focus: flags.focus.trim(),
           scope: flags.scope.trim(),
-          updatedAt: new Date().toISOString(),
+          updatedAt: clockTimestamp(now),
         };
         outsideGit(location.directory);
         atomicWrite(stateFile(location, "snapshot.briefing.json"), snapshotBytes);
         writeJsonState(location.directory, "briefing.json", briefing);
-        if (flags.json) printJson(briefing); else humanLog(`Saved briefing for ${location.project}.`);
+        if (flags.json) printJson(briefing, writeStdout); else humanLog(`Saved briefing for ${location.project}.`);
         return 0;
       }
       if (action === "render") {
@@ -462,7 +498,7 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
         }
         writeJsonState(location.directory, "queue.json", queue);
         const result = { confirmed: numbers, order: queue.order };
-        if (flags.json) printJson(result); else humanLog(`Confirmed queue place for ${numbers.map((number) => `#${number}`).join(", ")}.`);
+        if (flags.json) printJson(result, writeStdout); else humanLog(`Confirmed queue place for ${numbers.map((number) => `#${number}`).join(", ")}.`);
         return 0;
       }
       if (action === "move") {
@@ -484,7 +520,7 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
         queue.placements[number] = { reason, proposed: false, moved: true };
         writeJsonState(location.directory, "queue.json", queue);
         const result = { number, order: queue.order, placement: queue.placements[number] };
-        if (flags.json) printJson(result); else humanLog(`Moved #${number} in the queue: ${reason}`);
+        if (flags.json) printJson(result, writeStdout); else humanLog(`Moved #${number} in the queue: ${reason}`);
         return 0;
       }
       throw new Error("Use queue move or queue confirm.");
@@ -500,7 +536,7 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
         return true;
       });
       const result = item ? snapshot.items.find((candidate) => candidate.number === item.number) : null;
-      if (flags.json) printJson({ item: result });
+      if (flags.json) printJson({ item: result }, writeStdout);
       else if (!result) humanLog("No ready item is available.");
       else {
         const milestone = snapshot.milestones.find((candidate) => candidate.number === result.milestone);
@@ -512,13 +548,13 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
       const action = positionals[1];
       const file = stateFile(location, "prioritization-strategy.md");
       if (action === "path") {
-        if (flags.json) printJson({ path: file }); else humanLog(file);
+        if (flags.json) printJson({ path: file }, writeStdout); else humanLog(file);
         return 0;
       }
       if (action === "show") {
         const strategy = readStrategy(file);
       if (!strategy) throw new Error(`No prioritization strategy for project ${location.project}. Run ready-room strategy set --project ${location.project} --file FILE --approved-by NAME.`);
-        if (flags.json) printJson(strategy); else humanLog(renderStrategy(strategy));
+        if (flags.json) printJson(strategy, writeStdout); else humanLog(renderStrategy(strategy));
         return 0;
       }
       if (action === "set") {
@@ -526,12 +562,12 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
         if (/[\r\n]/.test(flags["approved-by"])) throw new Error("--approved-by must be one line.");
         const source = fs.readFileSync(path.resolve(flags.file), "utf8");
         parseStrategyText(source);
-        const updatedAt = new Date().toISOString();
+        const updatedAt = clockTimestamp(now);
         outsideGit(location.directory);
         if (fs.existsSync(file)) atomicWrite(stateFile(location, "prioritization-strategy.prev.md"), fs.readFileSync(file));
         atomicWrite(file, strategyFileContents(source, flags["approved-by"].trim(), updatedAt));
         const strategy = readStrategy(file);
-        if (flags.json) printJson(strategy); else humanLog(`Saved prioritization strategy approved by ${strategy.approvedBy}.`);
+        if (flags.json) printJson(strategy, writeStdout); else humanLog(`Saved prioritization strategy approved by ${strategy.approvedBy}.`);
         return 0;
       }
       throw new Error("Use strategy show, strategy path, or strategy set.");
@@ -546,7 +582,7 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
     else if (kind === "strategy") selected = snapshotStrategy(snapshot);
     else if (kind !== "summary") throw new Error("Use show [milestone N | item N | queue | strategy].");
     if (!selected) throw new Error(`${kind} not found in snapshot.`);
-    if (flags.json) printJson(selected);
+    if (flags.json) printJson(selected, writeStdout);
     else if (kind === "queue") humanLog(renderQueue(snapshot));
     else if (kind === "strategy") humanLog(renderStrategy(selected));
     else if (kind === "milestone") {
@@ -566,7 +602,7 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
     } else humanShow(snapshot);
     return 0;
   } catch (error) {
-    writeHuman(`ready-room: ${error.message}\n`, process.stderr);
+    writeStderr(`ready-room: ${error.message}\n`);
     return error.message?.startsWith("QUERY_") ? 1 : 1;
   }
 }

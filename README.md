@@ -22,7 +22,7 @@ The repository does not promise publication to npm, PyPI, Homebrew, or another p
 | [Warp-drive](apps/warp-drive/README.md) | Reserves local CPU capacity for agent-owned commands. |
 | [Starfleet Policy Guard](apps/starfleet-policy-guard/README.md) | Records local delivery evidence and provides separately scoped workflow tools, including an opt-in OpenCode Prime Directive plugin candidate. |
 | [Starfleet Markup](apps/starfleet-markup/README.md) | Reviews local HTML, Markdown, and images with versioned comments. |
-| [Ready Room](apps/ready-room/README.md) | Reads a GitHub roadmap into a local snapshot, checks its contract, serves a read-only local roadmap page, and exports that page as a PDF. |
+| [Ready Room](apps/ready-room/README.md) | Reads a GitHub roadmap into a local snapshot, checks its contract, and serves a local page for reading the roadmap, commenting, acknowledging additions, and asking the roadmap maintainer to defer one. |
 | [Context Injector compatibility](apps/context-injector/README.md) | Preserves a compatibility path for the former Pattern Buffer name. |
 
 Each component has its own setup, supported platforms, verification command, and limits.
@@ -82,7 +82,7 @@ Use the following checklist with the linked component instructions.
 | [Warp-drive](apps/warp-drive/guide.md) | Verify the command and existing scheduler, and use the exact enrolled owner for reservations; no separate per-session Warp enrollment or dummy job is required. |
 | [Policy Guard](apps/starfleet-policy-guard/guide.md) | Complete the supported owner setup for the assigned checkout, including a pre-PR attachment when needed; preserve existing seats, pins and owner history. |
 | [Starfleet Markup](apps/starfleet-markup/guide.md) | Verify the runtime and supported feedback adapter, and read the review workflow; create an owned review only when the user requests one. |
-| [Ready Room](apps/ready-room/guide.md) | Verify the local setup, read GitHub roadmap data, refresh the snapshot, serve the read-only page, export its saved state to PDF, and check contract gaps. |
+| [Ready Room](apps/ready-room/guide.md) | Verify the local setup, read GitHub roadmap data, refresh the snapshot, and serve a local page for reading the roadmap, commenting, acknowledging additions, and asking to defer one; export its saved state to PDF and check contract gaps. |
 | [Replicator](apps/replicator/guide.md) | Install or verify the runtime and read the handoff guide; setup alone does not start a handoff or replace an agent. |
 
 The Context Injector compatibility command belongs to the Pattern Buffer installation, not a second mission or worker.

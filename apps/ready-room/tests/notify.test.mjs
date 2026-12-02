@@ -64,7 +64,8 @@ test("notify failure keeps the operator message and records its reason", async (
   });
   assert.equal(result.delivered, false);
   assert.equal(result.thread.delivery, "not_delivered");
-  assert.match(result.thread.deliveryReason, /helper unavailable/);
+  assert.equal(result.thread.deliveryReason, "Notification command failed.");
+  assert.doesNotMatch(result.thread.deliveryReason, /helper unavailable/);
   assert.equal(result.thread.state, "sent");
   assert.equal(result.thread.messages.length, 1);
 });

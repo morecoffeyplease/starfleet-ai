@@ -27,6 +27,10 @@
         <button id="close-all-conversations" class="button" type="button">Close all conversations</button>
       </section>
       <main class="wrap">
+        <div id="refresh-notice" class="refresh-notice" role="status" aria-live="polite" aria-atomic="true" hidden>
+          <span>Roadmap updated.</span>
+          <button id="refresh-held-state" class="button primary" type="button">Refresh</button>
+        </div>
         <div id="load-error" class="load-error" role="alert" hidden></div>
         <section id="briefing" class="panel briefing">
           <div id="briefing-error" class="section-error" role="alert" hidden></div>
@@ -89,7 +93,7 @@
             <h1 class="print-page-title">Proposed</h1>
             <h1 class="view-title">Proposed</h1>
             <div id="proposed-items"></div>
-            <h2 class="section-title">Parked by you</h2>
+            <h2 class="section-title">Parked items</h2>
             <div id="parked-items"></div>
           </section>
         </div>

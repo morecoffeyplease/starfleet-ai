@@ -10,7 +10,7 @@ Errors are written to standard error with a nonzero exit code.
 | Command | Arguments | Effect |
 | --- | --- | --- |
 | `ready-room guide --print` | `--print` | Prints the installed guide without reading state. |
-| `ready-room doctor` | `[--project NAME] [--browser PATH] [--json]` | Reads installation, GitHub login, local config, snapshot age, prioritization strategy, briefing age, browser availability, and command configuration without writing or sending. |
+| `ready-room doctor` | `[--project NAME] [--browser PATH] [--json]` | Reads installation, GitHub login, local config, snapshot age, prioritization strategy, briefing age, waiting decision requests, browser availability, and command configuration without writing or sending. |
 | `ready-room init` | `--project NAME --repo OWNER/REPOSITORY [--json]` | Writes a starter local `config.json` and refuses to replace an existing project config. |
 | `ready-room snapshot` | `--project NAME [--json]` | Reads GitHub and the configured asks source, reconciles the Queue, then saves the snapshot and previous snapshot. |
 | `ready-room check` | `--project NAME [--json]` | Reads GitHub and the configured asks source, then reports contract gaps and Queue proposals without writing state. |
@@ -27,6 +27,13 @@ Errors are written to standard error with a nonzero exit code.
 | `ready-room inbox` | `--project NAME [--json]` | Prints sent operator messages and marks printed threads seen. |
 | `ready-room reply` | `THREAD - [--json]` | Adds a maintainer reply from standard input. |
 | `ready-room threads` | `--project NAME [--status STATE] [--json]` | Lists conversations, optionally filtered by status. |
+| `ready-room decisions` | `--project NAME [--json]` | Lists waiting defer requests, oldest first, with issue titles and reasons. |
+| `ready-room decide` | `ID --project NAME [--dry-run] [--json]` | Carries out one waiting defer request through the existing GitHub write executor. |
+| `ready-room decide` | `ID --project NAME --fail REASON` | Resolves a waiting defer request with the maintainer's reason and makes no GitHub calls. |
+| `ready-room approve` | `ISSUE --milestone N --project NAME [--dry-run] [--json]` | Approves a proposal into a milestone after its conversation. |
+| `ready-room park` | `ISSUE --until N\|planning --project NAME [--dry-run] [--json]` | Parks a proposal until a milestone or the next planning. |
+| `ready-room decline` | `ISSUE --project NAME [--dry-run] [--json]` | Marks a proposal as not for this roadmap. |
+| `ready-room bring-back` | `ISSUE --project NAME [--dry-run] [--json]` | Brings a parked item back as a proposal. |
 | `ready-room add` | `ISSUE --milestone N --scope fix\|investigate --ref TEXT [--parent N] [--dry-run] [--json]` | Registers approved work under a milestone or parent issue. |
 | `ready-room add` | `ISSUE --blocker-fix --blocks N [--dry-run] [--json]` | Registers a blocker-fix item under the item it blocks. |
 | `ready-room split` | `PARENT --into CHILD --entries N,N [--dry-run] [--json]` | Registers a split issue and prints the parent body edit. |
@@ -38,7 +45,7 @@ Errors are written to standard error with a nonzero exit code.
 
 `guide` does not accept `--json` because its output is Markdown.
 `doctor` exits `0` when its local checks are known, and `4` when a required diagnostic is unknown.
-`init`, `snapshot`, `show`, `note`, `briefing`, `queue`, `next`, `strategy`, `inbox`, `reply`, `threads`, `pdf`, and successful write commands exit `0`.
+`init`, `snapshot`, `show`, `note`, `briefing`, `queue`, `next`, `strategy`, `inbox`, `reply`, `threads`, `decisions`, `pdf`, and successful write commands exit `0`.
 `serve` stays in the foreground and exits successfully after Ctrl-C.
 `check` exits `0` when no gaps exist and `3` when one or more gaps exist.
 Invalid arguments, invalid config, missing files, and read failures exit nonzero.
@@ -137,9 +144,10 @@ The [snapshot reference](snapshot.md) documents every field and derivation rule.
 State defaults to `$XDG_DATA_HOME/starfleet-ai/ready-room` or `~/.local/share/starfleet-ai/ready-room`.
 `READY_ROOM_HOME` sets the same state root as `--state`.
 State must remain outside a Git repository.
-`guide`, `doctor`, `check`, `show`, `briefing render`, and strategy reads do not create locks or state files.
+`guide`, `doctor`, `check`, `show`, `briefing render`, strategy reads, and `decisions` do not create locks or state files.
 Snapshot, note, briefing set, Queue changes, and strategy set write local state atomically.
-The reader commands do not write to GitHub. The `add`, `split`, `propose`, and `baseline` commands are documented below.
+The reader commands and page do not write to GitHub.
+The `add`, `split`, `propose`, `baseline`, and `decide` commands are documented below.
 
 ## Checker gap codes
 
@@ -257,17 +265,38 @@ Each message contains `id`, `author`, `text`, and `createdAt`.
 }
 ```
 
+## Decision requests
+
+The operator can choose `Defer it` on an unacknowledged addition, enter a reason, and confirm once.
+The page stores this defer request locally, notifies the maintainer, and never writes to GitHub.
+The request remains stored when notification is not configured, fails, or times out.
+The page shows `Requested: defer. Waiting for the roadmap maintainer.` and lets the operator withdraw the request.
+Use `ready-room decisions --project trailhead` to list waiting defer requests, oldest first.
+The list includes each request id, issue number and title, and reason.
+Use `ready-room decide ID --project trailhead --dry-run` to print the exact GitHub calls without changing the request state.
+Use `ready-room decide ID --project trailhead` to carry out one defer request.
+On full success the request becomes `done`.
+On failure the request becomes `failed` with a plain reason that states completed and unattempted calls, and the command exits nonzero.
+Use `ready-room decide ID --project trailhead --fail REASON` to resolve the request without making GitHub calls.
+Unknown and already resolved request ids are refused.
+The doctor reports the number of waiting requests and the age of the oldest.
 
 ## GitHub write commands
 
-The earlier state-and-safety paragraph describes the original reader commands, and this section documents the write commands added in slice 4a.
-The `add`, `split`, `propose`, and `baseline` commands write to the configured repository.
+The `add`, `split`, `propose`, `baseline`, `approve`, `park`, `decline`, `bring-back`, and `decide` commands write to the configured repository.
 Each accepts `--dry-run` to print its call list without sending calls to GitHub.
 Without `--dry-run`, each completed call is printed, and a failure reports completed and unrun calls.
 Pass `--json` to return one document with `dryRun`, `calls`, and any applicable `failed`, `remaining`, `markerComment`, `openingMessage`, or `bodyEdit` fields.
 In a real run, `calls` lists the calls that succeeded, while `failed` and `remaining` identify a partial result.
 The configured repository is the only accepted target for issue numbers, `OWNER/REPOSITORY#N` references, and GitHub issue URLs.
 Project config with `"readOnly": true` refuses every write command.
+
+After discussing a proposal, the roadmap maintainer records the agreed outcome with one of these commands.
+Each completed outcome is saved in `decisions.json` for the page to show until a refreshed snapshot moves the item.
+The page never writes to GitHub; only the roadmap maintainer's outcome commands record proposal outcomes.
+The `approve`, `park`, `decline`, and `bring-back` commands support `--dry-run` and `--json`.
+Dry runs print the exact calls and do not change GitHub or local outcome records.
+If a call fails, the command says which calls completed, which call failed, and which later calls were not attempted.
 
 | Command | Arguments | Effect |
 | --- | --- | --- |
@@ -276,6 +305,11 @@ Project config with `"readOnly": true` refuses every write command.
 | `ready-room split` | `PARENT --into CHILD --entries N,N [--dry-run] [--json]` | Attaches the child, labels it approved, writes a split marker, and prints the body edit for the parent. |
 | `ready-room propose` | `ISSUE --suggest MILESTONE [--message TEXT \| -] [--dry-run] [--json]` | Labels an issue proposed and returns the opening message for its caller to store. |
 | `ready-room baseline` | `MILESTONE [--dry-run] [--json]` | Writes a marker with the current derived entry total and date. |
+| `ready-room approve` | `ISSUE --milestone N --project NAME [--dry-run] [--json]` | Approves a proposal into the selected milestone and records the outcome. |
+| `ready-room park` | `ISSUE --until N\|planning --project NAME [--dry-run] [--json]` | Parks a proposal until the selected milestone or the next planning and records the outcome. |
+| `ready-room decline` | `ISSUE --project NAME [--dry-run] [--json]` | Marks a proposal as not for this roadmap and records the outcome. |
+| `ready-room bring-back` | `ISSUE --project NAME [--dry-run] [--json]` | Brings a parked issue back as a proposal and records the outcome. |
+| `ready-room decide` | `ID --project NAME [--dry-run] [--json]` | Carries out a waiting defer request and records its result. |
 
 Write commands exit `0` when all calls succeed and nonzero when validation or a GitHub call fails.
 The `--dry-run` JSON object contains the planned call descriptions in order, with a database-id reference for a sub-issue attachment that needs the child's numeric GitHub ID.
@@ -455,16 +489,23 @@ The baseline preview uses the saved Trailhead milestone total:
 `ready-room serve --project trailhead [--port N]` starts the local roadmap page for an initialized project.
 The server binds to `127.0.0.1` and chooses an available port when `--port` is omitted.
 It prints a one-time URL with a random per-start credential and holds a project lock until stopped with Ctrl-C.
-The command reads the saved snapshot and local state without contacting GitHub until the operator confirms a page decision.
+The command reads the saved snapshot and local state without contacting GitHub for page decisions.
 An explicit `POST /api/refresh` runs a fresh snapshot and is limited to one request every 60 seconds.
 The command does not accept `--json` and stays in the foreground until stopped.
 It exits successfully after Ctrl-C and nonzero if it cannot load the project or bind its local port.
-The operator can browse the Map, Queue, and Proposed views, comment on an anchored detail, reply to conversations, close conversations, and acknowledge additions.
+The operator can read the Map, Queue, and Proposed views, comment on an anchored detail, reply to conversations, close conversations, and acknowledge additions.
 The page shows message delivery as Sent, Seen, Answered, or Not delivered with the reason and a Send again action when notification delivery fails.
-Proposal decisions first request a preview with plain-language GitHub changes.
-Only Confirm sends the confirmed decision request to GitHub, while Cancel sends no confirmation.
-Set `readOnly: true` in the project config to disable GitHub decision controls; their title gives the server's explanation.
-The maintainer receives page comments through the configured `maintainer.notify` command and reviews or answers them with `ready-room inbox` and `ready-room reply`.
+Each proposed item keeps its conversation open with a reply box.
+A proposal without messages says `No message yet. Write the first one.` above the reply box.
+Each parked item says what it is waiting for and has a Comment control that opens its conversation.
+After agreeing on an outcome in conversation, the roadmap maintainer records it with `ready-room approve`, `ready-room park`, `ready-room decline`, or `ready-room bring-back`.
+The page shows that recorded outcome until a refreshed snapshot moves the item.
+The page never writes to GitHub; only the roadmap maintainer's outcome commands record proposal outcomes.
+On an unacknowledged addition, `Defer it` asks for a reason and presents one confirmation.
+The page shows `Requested: defer. Waiting for the roadmap maintainer.` with Withdraw while the request waits.
+The maintainer receives defer requests through the configured `maintainer.notify` command, lists them with `ready-room decisions`, and carries one out with `ready-room decide`.
+The `readOnly` setting refuses defer requests and GitHub write commands.
+The maintainer receives page comments through the configured notification command and reviews or answers them with `ready-room inbox` and `ready-room reply`.
 The orchestrator continues to inspect and register work with the documented GitHub contract and commands.
 See [page actions](page-actions.md) for HTTP routes, request bodies, response shapes, and server guards.
 

@@ -2,12 +2,18 @@
 
 Ready Room reads a GitHub roadmap and saves a local snapshot for the command line and interactive roadmap page.
 Its snapshot keeps a maintainer-owned Queue order and prioritization strategy beside the GitHub facts.
-Reader and check commands do not write to GitHub, while `add`, `split`, `propose`, `baseline`, and confirmed page decisions are explicit GitHub write actions.
+Reader commands and the page do not write to GitHub.
+The local page is for reading the roadmap, commenting, acknowledging additions, and asking the roadmap maintainer to defer one.
+For proposal outcomes, the page never writes to GitHub; only the roadmap maintainer's commands do.
+The `add`, `split`, `propose`, `baseline`, `approve`, `park`, `decline`, `bring-back`, and `decide` commands carry out explicit GitHub writes.
 
 ## Roles
 
-Operators own the prioritization strategy, browse the roadmap, discuss anchored details, acknowledge additions, and decide what happens to proposals.
-They review the GitHub change preview and select Confirm before any page decision writes to GitHub.
+Operators own the prioritization strategy, browse the roadmap, discuss proposals and anchored details, acknowledge additions, and ask to defer an unacknowledged addition.
+The page saves comments, acknowledgements, and defer requests in local state.
+After discussing a proposal, the roadmap maintainer records its outcome with `ready-room approve`, `ready-room park`, `ready-room decline`, or `ready-room bring-back`.
+The maintainer reviews defer requests with `ready-room decisions --project trailhead` and carries one out with `ready-room decide ID --project trailhead`.
+The page never writes to GitHub; only the maintainer's outcome commands and the existing explicit write commands do.
 Maintainers refresh the snapshot, review changes and watch signals, keep notes, prepare briefings, and answer operator conversations through the inbox and reply commands.
 Orchestrators register approved work through the GitHub conventions and inspect the resulting contract.
 
@@ -35,7 +41,7 @@ Guide printing works outside Git and does not inspect or create state.
 
 State defaults to `$XDG_DATA_HOME/starfleet-ai/ready-room`, or `~/.local/share/starfleet-ai/ready-room` when XDG_DATA_HOME is unset.
 Set `READY_ROOM_HOME` or pass `--state DIR` to select another state root.
-Each project stores `config.json`, `prioritization-strategy.md`, `prioritization-strategy.prev.md`, `snapshot.json`, `snapshot.prev.json`, `snapshot.briefing.json`, `briefing.json`, `notes.json`, and `queue.json` as needed.
+Each project stores `config.json`, `prioritization-strategy.md`, `prioritization-strategy.prev.md`, `snapshot.json`, `snapshot.prev.json`, `snapshot.briefing.json`, `briefing.json`, `notes.json`, `queue.json`, `acks.json`, `threads.json`, and `decisions.json` as needed.
 State directories must be outside Git repositories.
 The doctor reads state without creating directories, locks, or files.
 The prioritization strategy and Queue order are local state and are never copied into the repository.
@@ -103,6 +109,16 @@ Use `ready-room inbox --project trailhead` to review and mark sent operator mess
 Use `ready-room reply THREAD -` to add a maintainer response from standard input.
 Use `ready-room threads --project trailhead [--status STATE]` to list conversations.
 
+## Decision requests
+
+The operator can ask to defer an unacknowledged addition with one confirmation.
+The page stores this request locally, shows `Requested: defer. Waiting for the roadmap maintainer.`, and lets the operator withdraw it.
+The page never writes to GitHub; `ready-room decisions --project trailhead` lists defer requests and `ready-room decide ID --project trailhead` carries one out.
+Use `ready-room decide ID --project trailhead --dry-run` to print the exact GitHub calls without changing the request or contacting GitHub.
+Use `ready-room decide ID --project trailhead --fail REASON` to resolve a request without making GitHub calls.
+Defer requests show Done or the maintainer's failure reason after they are resolved.
+The doctor reports how many requests are waiting and the age of the oldest request.
+
 ## GitHub write commands
 
 The `add`, `split`, `propose`, and `baseline` commands write labels, comments, and sub-issue relationships to the configured repository.
@@ -110,12 +126,27 @@ Pass `--dry-run` to print planned calls without sending them.
 The `propose` command returns an opening message for its caller to store and does not create a conversation.
 Set the optional config field `"readOnly": true` to refuse GitHub write commands.
 Omitting `readOnly` keeps the default writable behavior.
+
+After discussing a proposal, the roadmap maintainer records the agreed outcome with one command.
+Each command prints GitHub changes as they succeed and records its outcome locally for the page to show before the next snapshot.
+Use `--dry-run` to preview calls without changing GitHub or local outcome records.
+
+```sh
+ready-room approve ISSUE --milestone N --project trailhead [--dry-run] [--json]
+ready-room park ISSUE --until N|planning --project trailhead [--dry-run] [--json]
+ready-room decline ISSUE --project trailhead [--dry-run] [--json]
+ready-room bring-back ISSUE --project trailhead [--dry-run] [--json]
+```
+
 ## Interactive roadmap page
 
 Run `ready-room serve --project trailhead` to start the page for an initialized project.
 The command prints a one-time local URL with a random credential, and the server stops when you press Ctrl-C.
 The server reads the saved snapshot and local state until you request an explicit refresh.
-It reads briefing, notes, queue, acknowledgement, and conversation files using their stored shapes, with empty defaults when they are absent.
+While any text entry has text or focus, a dialog, popover, or confirmation is open, or an action error is visible, the page waits to apply server updates and shows a `Roadmap updated.` bar with a `Refresh` button.
+Refresh applies the held update while preserving text in every text entry.
+When none of those conditions remain, the page applies a held update automatically.
+It reads briefing, notes, queue, acknowledgement, conversation, and decision request files using their stored shapes, with empty defaults when they are absent.
 The page shows the briefing, attention items, watch list, lanes, milestone map, Queue, proposed items, and parked items.
 Select a milestone card to see its charter, items, progress, blockers, and next steps.
 Choose Comment on anything to start a conversation on a milestone, Queue row, drill-in item or entry, blocker or next step, lane, watch item, briefing section, or proposal.
@@ -123,17 +154,25 @@ Open a conversation badge to read and reply, or use the header's Conversations l
 Operator messages show Sent, Seen, Answered, or Not delivered with its reason, and an undelivered notification can be sent again.
 The Ask about this button works outside comment mode on an attention card.
 Use Acknowledge on a blocker fix or entry, or Acknowledge all on the new-items card, to clear its new marker.
-Approve, Park until, Not for this roadmap, Bring back now, Drop it, and Defer show a plain GitHub change preview first.
-Only Confirm sends the confirmed decision request to GitHub, and read-only projects disable those decision controls with an explanation.
+Each proposed item shows its conversation and reply box.
+A proposal without messages says `No message yet. Write the first one.` above the reply box.
+Each parked item says what it is waiting for and has a Comment control that opens its conversation.
+After agreeing on an outcome in conversation, the roadmap maintainer uses `approve`, `park`, `decline`, or `bring-back` to write it to GitHub.
+The page shows the recorded outcome until a refreshed snapshot moves the item.
+The page never writes to GitHub; only the roadmap maintainer's outcome commands do.
+For an unacknowledged addition, the operator can choose `Defer it`, confirm once, and withdraw the request while it waits.
+The page shows `Requested: defer. Waiting for the roadmap maintainer.` while that request is open.
+The maintainer lists defer requests with `ready-room decisions --project trailhead`, previews one with `ready-room decide ID --project trailhead --dry-run`, and carries it out with `ready-room decide ID --project trailhead`.
+The `readOnly` setting refuses defer requests and GitHub write commands.
 The server checks the local credential, JSON request type, 64 KB body limit, and request origin before handling page actions.
 Run `npm run verify:browser` when Playwright and its browser are installed to check the page in a browser.
 A `print=1` page load inlines authenticated state and draws the briefing, Map, Queue, and Proposed views for printing.
 
-The operator uses page comments and decisions to give direction.
-The maintainer reviews inbox messages, marks them seen by reading the inbox, replies with `ready-room reply THREAD -`, and refreshes the saved roadmap after changes.
-The orchestrator continues to use the GitHub contract and command line to register work; the page does not grant an agent authority to make roadmap decisions.
+The operator uses page comments, acknowledgements, and defer requests to give direction.
+The maintainer reviews inbox messages, marks them seen by reading the inbox, replies with `ready-room reply THREAD -`, and records proposal outcomes with the maintainer commands above.
+The orchestrator continues to use the GitHub contract and command line to register work; proposal outcomes stay in their conversations until the maintainer records them.
 
-See the [page actions reference](docs/page-actions.md) for routes, request and response shapes, and GitHub write behavior.
+See the [page actions reference](docs/page-actions.md) for routes, request and response shapes, and local decision request behavior.
 
 ## PDF export
 

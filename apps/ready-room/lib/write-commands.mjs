@@ -3,7 +3,9 @@ import path from "node:path";
 import { addBlockerFix, addIssue, baselineMilestone, proposeIssue, splitIssue } from "./decisions.mjs";
 import { assertWritable, executeWrites, readIssueForWrite } from "./write.mjs";
 import { projectHome, readJson, stateRoot, validateConfig } from "./store.mjs";
-import { writeHuman } from "./terminal.mjs";
+import { stripTerminalControls } from "./terminal.mjs";
+import { systemClock } from "./clock.mjs";
+import { dateInTimeZone } from "./clock.mjs";
 
 function loadProject(flags) {
   if (!flags.project) throw new Error("Use --project NAME.");
@@ -142,7 +144,7 @@ function makePlan(command, flags, positionals, context, io) {
     if (!flags.milestone || !flags.scope || flags.ref === undefined) throw new Error("Use add ISSUE --milestone N --scope fix|investigate --ref TEXT [--parent N].");
     const milestone = parseIssueReference(flags.milestone, repo, "Milestone");
     const parent = flags.parent ? { number: parseIssueReference(flags.parent, repo, "Parent issue"), repo } : undefined;
-    return addIssue({ repo, config, issue, milestone, scope: flags.scope, ref: flags.ref, parent });
+    return addIssue({ repo, config, issue, milestone, scope: flags.scope, ref: flags.ref, parent, now: context.now });
   }
   if (command === "split") {
     const parentNumber = parseIssueReference(positionals[0], repo, "Parent issue");
@@ -167,7 +169,7 @@ function makePlan(command, flags, positionals, context, io) {
     const number = parseIssueReference(positionals[0], repo, "Milestone");
     const milestone = snapshotMilestone(snapshot, number);
     if (!milestone) throw new Error(`Issue #${number} is not present as a milestone in the saved snapshot.`);
-    return baselineMilestone({ repo, config, issue: { number, repo, ...(context.preflight?.issue || {}) }, labels: context.preflight?.issue?.labels || [configuredLabel(config, "milestone", "ready-room:milestone")], total: milestone.total });
+    return baselineMilestone({ repo, config, issue: { number, repo, ...(context.preflight?.issue || {}) }, labels: context.preflight?.issue?.labels || [configuredLabel(config, "milestone", "ready-room:milestone")], total: milestone.total, now: context.now, on: dateInTimeZone(context.now || systemClock, config.timeZone) });
   }
   throw new Error(`Unknown write command: ${command}.`);
 }
@@ -180,20 +182,23 @@ function printable(value) {
   }, 2);
 }
 
-function printCall(call) {
-  writeHuman(`${call.method} ${call.path}\n`);
-  if (call.body !== undefined) writeHuman(`${printable(call.body)}\n`);
+function printCall(call, write) {
+  write(stripTerminalControls(`${call.method} ${call.path}\n`));
+  if (call.body !== undefined) write(stripTerminalControls(`${printable(call.body)}\n`));
 }
 
 export async function runWriteCommand(command, flags, positionals, options = {}) {
   const io = { stdin: options.stdin || (() => fs.readFileSync(0, "utf8")) };
+  const writeStdout = options.writeStdout || process.stdout.write.bind(process.stdout);
+  const writeStderr = options.writeStderr || process.stderr.write.bind(process.stderr);
+  const human = (text, write = writeStdout) => write(stripTerminalControls(text));
   const { config, snapshot } = loadProject(flags);
   const live = flags["dry-run"] ? {} : await preflight(command, flags, positionals, config, snapshot, options.run);
-  const plan = makePlan(command, flags, positionals, { config, snapshot, preflight: live }, io);
+  const plan = makePlan(command, flags, positionals, { config, snapshot, preflight: live, now: options.now || systemClock }, io);
   if (flags["dry-run"]) {
     const calls = await executeWrites(plan.operations, options.run || (async () => { throw new Error("Dry-run attempted to call GitHub."); }), true, { config });
     if (flags.json) {
-      process.stdout.write(JSON.stringify({
+      writeStdout(JSON.stringify({
         dryRun: true,
         calls,
         ...(plan.markerComment ? { markerComment: plan.markerComment } : {}),
@@ -201,13 +206,13 @@ export async function runWriteCommand(command, flags, positionals, options = {})
         ...(plan.bodyEdit ? { bodyEdit: plan.bodyEdit } : {}),
       }, null, 2) + "\n");
     } else {
-      writeHuman("Dry run: no GitHub writes made.\n");
-      for (const call of calls) printCall(call);
-      if (plan.markerComment) writeHuman(`Marker comment:\n${plan.markerComment}\n`);
-      if (plan.openingMessage !== undefined) writeHuman(`Opening message to store:\n${plan.openingMessage}\n`);
+      human("Dry run: no GitHub writes made.\n");
+      for (const call of calls) printCall(call, writeStdout);
+      if (plan.markerComment) human(`Marker comment:\n${plan.markerComment}\n`);
+      if (plan.openingMessage !== undefined) human(`Opening message to store:\n${plan.openingMessage}\n`);
       if (plan.bodyEdit) {
-        writeHuman(`Body edit for parent #${plan.bodyEdit.parent}:\n`);
-        for (const line of plan.bodyEdit.lines) writeHuman(`${line}\n`);
+        human(`Body edit for parent #${plan.bodyEdit.parent}:\n`);
+        for (const line of plan.bodyEdit.lines) human(`${line}\n`);
       }
     }
     return 0;
@@ -215,12 +220,12 @@ export async function runWriteCommand(command, flags, positionals, options = {})
   const outcome = await executeWrites(plan.operations, options.run, false, {
     config,
     onSuccess: (call, result) => {
-      const write = flags.json ? process.stderr : process.stdout;
-      writeHuman(`${call.method === "GET" ? "Read" : "Completed"} ${call.method} ${call.path}${result.tolerated ? ` (${result.tolerated})` : ""}.\n`, write);
+      const write = flags.json ? writeStderr : writeStdout;
+      human(`${call.method === "GET" ? "Read" : "Completed"} ${call.method} ${call.path}${result.tolerated ? ` (${result.tolerated})` : ""}.\n`, write);
     },
   });
   if (flags.json) {
-    process.stdout.write(JSON.stringify({
+    writeStdout(JSON.stringify({
       dryRun: false,
       calls: outcome.succeeded.map((item) => item.call),
       failed: outcome.failed,
@@ -231,19 +236,19 @@ export async function runWriteCommand(command, flags, positionals, options = {})
     }, null, 2) + "\n");
   }
   if (outcome.failed) {
-    writeHuman(`Write stopped after ${outcome.succeeded.length} successful call${outcome.succeeded.length === 1 ? "" : "s"}.\n`, process.stderr);
-    writeHuman(`Failed: ${outcome.failed.call.method} ${outcome.failed.call.path} (${outcome.failed.error})\n`, process.stderr);
+    human(`Write stopped after ${outcome.succeeded.length} successful call${outcome.succeeded.length === 1 ? "" : "s"}.\n`, writeStderr);
+    human(`Failed: ${outcome.failed.call.method} ${outcome.failed.call.path} (${outcome.failed.error})\n`, writeStderr);
     if (!flags.json) {
-      for (const call of outcome.remaining) writeHuman(`Not run: ${call.method} ${call.path}\n`, process.stderr);
+      for (const call of outcome.remaining) human(`Not run: ${call.method} ${call.path}\n`, writeStderr);
     }
     return 1;
   }
   if (flags.json) return 0;
-  if (plan.markerComment) writeHuman(`Marker comment:\n${plan.markerComment}\n`);
-  if (plan.openingMessage !== undefined) writeHuman(`Opening message to store:\n${plan.openingMessage}\n`);
+  if (plan.markerComment) human(`Marker comment:\n${plan.markerComment}\n`);
+  if (plan.openingMessage !== undefined) human(`Opening message to store:\n${plan.openingMessage}\n`);
   if (plan.bodyEdit) {
-    writeHuman(`Body edit for parent #${plan.bodyEdit.parent}:\n`);
-    for (const line of plan.bodyEdit.lines) writeHuman(`${line}\n`);
+    human(`Body edit for parent #${plan.bodyEdit.parent}:\n`);
+    for (const line of plan.bodyEdit.lines) human(`${line}\n`);
   }
   return 0;
 }

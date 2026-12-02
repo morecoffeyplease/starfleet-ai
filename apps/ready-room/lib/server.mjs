@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { saveSnapshot } from "./store.mjs";
 import { getUnacknowledgedAdditions } from "./acks.mjs";
 import { handlePageAction } from "./page-actions.mjs";
+import { clockDate, systemClock } from "./clock.mjs";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../web");
 const mime = { ".css": "text/css; charset=utf-8", ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8" };
@@ -16,6 +17,7 @@ const stateFiles = {
   queue: ["queue.json", { order: [], placements: {} }],
   acks: ["acks.json", { revision: 0, acknowledged: [] }],
   threads: ["threads.json", { revision: 0, threads: [] }],
+  decisions: ["decisions.json", { revision: 0, decisions: [] }],
 };
 
 function json(value, status = 200) {
@@ -71,7 +73,7 @@ function requestBytes(body) {
   catch { return MAX_ACTION_BODY_BYTES + 1; }
 }
 
-export function createRouteHandler({ stateDirectory, credential = crypto.randomBytes(32).toString("base64url"), refreshSnapshot, run = async () => { throw new Error("No command runner is configured."); }, projectName, now = Date.now }) {
+export function createRouteHandler({ stateDirectory, credential = crypto.randomBytes(32).toString("base64url"), refreshSnapshot, run = async () => { throw new Error("No command runner is configured."); }, projectName, now = systemClock }) {
   let lastRefreshAt = null;
   const subscribers = new Set();
   let ownOrigin = "http://127.0.0.1";
@@ -120,24 +122,9 @@ export function createRouteHandler({ stateDirectory, credential = crypto.randomB
           config: current.config,
           snapshot: current.snapshot,
           run,
-          now: () => new Date(now()),
+          now: () => clockDate(now),
         });
-        const isPreview = route === "/api/decisions" && body?.confirm !== true;
-        const changed = !isPreview && (result.status < 300 || (result.status >= 500 && result.body?.done?.length > 0));
-        let refreshed = false;
-        if (route === "/api/decisions" && body?.confirm === true && result.body?.done?.length && typeof refreshSnapshot === "function") {
-          try {
-            const snapshot = await refreshSnapshot();
-            if (!snapshot || !Array.isArray(snapshot.milestones) || !Array.isArray(snapshot.items))
-              throw new Error("Refresh did not return a valid roadmap snapshot.");
-            saveSnapshot(stateDirectory, snapshot);
-            announce(snapshot);
-            refreshed = true;
-          } catch (error) {
-            result.body.refreshError = `GitHub changed, but the roadmap could not be refreshed: ${error.message}`;
-          }
-        }
-        if (changed && !refreshed) announce(current.snapshot);
+        if (result.status < 300) announce(current.snapshot);
         return json(result.body, result.status);
       } catch (error) {
         return json({ error: error.message || "Page action failed." }, error.status || 500);
@@ -174,7 +161,7 @@ export function createRouteHandler({ stateDirectory, credential = crypto.randomB
       };
     }
     if (method === "POST" && route === "/api/refresh") {
-      const timestamp = now();
+      const timestamp = clockDate(now).getTime();
       if (lastRefreshAt !== null && timestamp - lastRefreshAt < 60_000) {
         return json({ error: "Refresh is available once every 60 seconds." }, 429);
       }

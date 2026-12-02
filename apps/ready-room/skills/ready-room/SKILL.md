@@ -20,10 +20,14 @@ In Browse mode, use Ask about this on an attention card to start a conversation.
 Choose Comment on anything to comment on a milestone, Queue row, drill-in item or entry, blocker or next step, lane, watch item, briefing section, or proposal.
 Open a conversation badge to read its messages, reply, or close it, and use the header's Conversations list to open a thread on its item or close all open threads.
 Use Acknowledge on a blocker fix or entry, or Acknowledge all on the new-items card, to clear new markers.
-For Approve, Park until, Not for this roadmap, Bring back now, Drop it, or Defer, review the server's plain GitHub change preview.
-Only Confirm sends the confirmed decision request to GitHub, while Cancel sends no confirmed request.
-Choose a milestone when approving an item without one, and choose a milestone or the next planning when parking an item.
-When `readOnly` is true, decision controls are disabled and their title shows the server's explanation.
+Each proposal keeps its conversation open with a reply box, and each parked item says what it is waiting for with a Comment control.
+After discussing a proposal, the roadmap maintainer records the agreed outcome with `ready-room approve`, `ready-room park`, `ready-room decline`, or `ready-room bring-back`.
+The page never writes to GitHub; only the roadmap maintainer's outcome commands do.
+For an unacknowledged addition, choose `Defer it`, enter a reason, and confirm once to ask the maintainer to defer it.
+The page shows `Requested: defer. Waiting for the roadmap maintainer.` and lets the operator withdraw the request.
+The maintainer lists defer requests with `ready-room decisions --project trailhead`, previews one with `ready-room decide ID --project trailhead --dry-run`, and carries it out with `ready-room decide ID --project trailhead`.
+Use `ready-room decide ID --project trailhead --fail REASON` to resolve a defer request without a GitHub change.
+The `readOnly` setting refuses defer requests and GitHub write commands.
 
 ## Maintainer
 
@@ -38,11 +42,13 @@ Reply through standard input with `ready-room reply THREAD -`.
 List conversations with `ready-room threads --project trailhead [--status STATE]`.
 Use `ready-room propose ISSUE --suggest MILESTONE --message TEXT` to label a candidate and return an opening message for its caller to store.
 Use `ready-room baseline MILESTONE` to record the current milestone entry count.
+After agreeing on a proposal outcome in conversation, run `ready-room approve ISSUE --milestone N --project trailhead`, `ready-room park ISSUE --until N|planning --project trailhead`, `ready-room decline ISSUE --project trailhead`, or `ready-room bring-back ISSUE --project trailhead`.
+Each outcome command supports `--dry-run` and `--json`, prints each GitHub change as it succeeds, and records the outcome locally until the next snapshot moves the item.
 The inbox marks threads seen even when `--json` is used and leaves a thread sent if its newest message was not printed.
 Notification delivery requires a configured `maintainer.notify` command and is recorded on the thread when it fails or times out.
 Review new operator comments with the inbox command and reply with `ready-room reply THREAD -`.
 The page reports Sent, Seen, Answered, or Not delivered with the notification reason, and provides Send again for an undelivered notification without adding a duplicate message.
-The server refreshes the saved snapshot after confirmed GitHub changes when refresh is configured.
+The server does not refresh the snapshot after a defer request because the page does not write to GitHub.
 
 ## Orchestrator
 
@@ -53,13 +59,14 @@ Use `ready-room split PARENT --into CHILD --entries N,N` to register a split and
 Pass `--dry-run` to inspect a GitHub call plan before a write.
 Use `ready-room show --project trailhead` and `ready-room check --project trailhead` to review the resulting roadmap.
 Report gap codes without copying private issue text into a handoff.
-Continue to register work with the documented GitHub contract and command line; the page does not grant an agent authority to decide roadmap proposals.
+Continue to register work with the documented GitHub contract and command line.
+The operator and maintainer discuss proposal outcomes in conversation, then the maintainer records the agreed outcome with the matching maintainer command.
 
 
 ## Page and PDF
 
 Start the interactive local page with `ready-room serve --project trailhead` and open its one-time local URL on the same computer.
-The page reads the saved snapshot and local briefing, notes, queue, acknowledgement, and conversation state.
+The page reads the saved snapshot and local briefing, notes, queue, acknowledgement, conversation, and decision request state.
 The `print=1` mode draws inlined state synchronously and shows the briefing, Map, Queue, and Proposed views for print.
 Export those views with `ready-room pdf --project trailhead`.
 The command uses the saved state without contacting GitHub and verifies the PDF document title before keeping the export.

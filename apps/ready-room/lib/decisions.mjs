@@ -1,4 +1,5 @@
 import { addComment, addLabel, attachSubIssue, ensureLabel, issueIdReference, readIssueId, removeLabel, assertWritable } from "./write.mjs";
+import { dateInTimeZone, systemClock } from "./clock.mjs";
 
 const DEFAULT_LABELS = Object.freeze({
   milestone: "ready-room:milestone",
@@ -31,8 +32,8 @@ function cleanLine(value, label) {
   return value.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
-function day(value) {
-  const result = value || new Date().toISOString().slice(0, 10);
+function day(value, now = systemClock, timeZone) {
+  const result = value || dateInTimeZone(now, timeZone);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(result) || !Number.isFinite(Date.parse(`${result}T00:00:00Z`)))
     throw new Error("Date must use YYYY-MM-DD.");
   return result;
@@ -89,12 +90,12 @@ function result(operations, markerComment = null, extra = {}) {
   return { operations, markerComment, ...extra };
 }
 
-export function approvalMarker({ by = "Roadmap operator", on, scope = "fix", ref = "Ready Room" } = {}) {
+export function approvalMarker({ by = "Roadmap operator", on, scope = "fix", ref = "Ready Room", now = systemClock, timeZone } = {}) {
   if (!["fix", "investigate"].includes(scope)) throw new Error("Approval scope must be fix or investigate.");
   return [
     "ready-room: approved",
     `by: ${cleanLine(by, "Approver name")}`,
-    `on: ${day(on)}`,
+    `on: ${day(on, now, timeZone)}`,
     `scope: ${scope}`,
     `ref: ${cleanLine(ref, "Approval reference")}`,
   ].join("\n");
@@ -122,7 +123,7 @@ export function approveIssue(context) {
   const scope = context.scope || "fix";
   if (!["fix", "investigate"].includes(scope)) throw new Error("Approval scope must be fix or investigate.");
   const statusLabel = label(config, scope === "investigate" ? "investigateOnly" : "approved");
-  const markerComment = approvalMarker({ by: context.by || "Roadmap operator", on: context.on, scope, ref: context.ref || "Ready Room" });
+  const markerComment = approvalMarker({ by: context.by || "Roadmap operator", on: context.on, scope, ref: context.ref || "Ready Room", now: context.now, timeZone: config.timeZone });
   const operations = [
     ...labelAdditions(repo, number, statusLabel),
     removeLabel(repo, number, label(config, "proposed")),
@@ -182,7 +183,7 @@ export function addIssue(context) {
   const ref = cleanLine(context.ref, "Reference");
   const parent = context.parent === undefined || context.parent === null ? milestone : assertIssueRepository(repo, context.parent, "Parent issue");
   const statusLabel = label(config, scope === "investigate" ? "investigateOnly" : "approved");
-  const markerComment = approvalMarker({ by: context.by || "Roadmap operator", on: context.on, scope, ref });
+  const markerComment = approvalMarker({ by: context.by || "Roadmap operator", on: context.on, scope, ref, now: context.now, timeZone: config.timeZone });
   return result([
     ...labelAdditions(repo, number, statusLabel),
     removeLabel(repo, number, label(config, "proposed")),
@@ -239,6 +240,6 @@ export function baselineMilestone(context) {
     throw new Error(`Issue #${number} does not have the milestone label.`);
   const total = Number(context.total);
   if (!Number.isSafeInteger(total) || total < 0) throw new Error("Baseline entry count must be a non-negative integer.");
-  const markerComment = `ready-room: baseline ${total} entries on ${day(context.on)}`;
+  const markerComment = `ready-room: baseline ${total} entries on ${day(context.on, context.now, config.timeZone)}`;
   return result([addComment(repo, number, markerComment)], markerComment);
 }

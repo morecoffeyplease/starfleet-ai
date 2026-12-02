@@ -1,3 +1,5 @@
+import { clockTimestamp, systemClock } from "./clock.mjs";
+
 export const STAGES = ["not_started", "building", "review", "landing", "merged_other", "on_integration", "on_main"];
 const STAGE_ORDER = new Map(STAGES.map((stage, index) => [stage, index]));
 const OPEN_STAGES = new Set(["building", "review", "landing"]);
@@ -577,7 +579,7 @@ function deriveQueue(items, milestones, now, storedQueue, strategy) {
 }
 
 export function deriveProject(raw, config, options = {}) {
-  const takenAt = options.takenAt || raw.takenAt || new Date().toISOString();
+  const takenAt = options.takenAt || raw.takenAt || clockTimestamp(options.now || systemClock);
   const gaps = [];
   const issueByNumber = new Map((raw.issues || []).map((issue) => [issue.number, issue]));
   const parentNumbers = getIssueParents(raw.issues || []);

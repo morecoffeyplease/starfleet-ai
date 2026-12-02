@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { acquireLock } from "./serve.mjs";
 import { startServer } from "./server.mjs";
 import { outsideGit, projectHome, projectId, readJson, stateRoot, validateConfig } from "./store.mjs";
+import { clockDate, systemClock } from "./clock.mjs";
 
 const executeFile = promisify(execFile);
 const fallbackBrowsers = [
@@ -178,7 +179,7 @@ export async function pdfCommand(flags = {}, dependencies = {}) {
   const isDefault = !flags.out;
   const outputDirectory = isDefault ? path.join(stateDirectory, "exports") : path.dirname(path.resolve(flags.out));
   const outputPath = isDefault
-    ? path.join(outputDirectory, `ready-room-${project}-${timestamp((dependencies.now || (() => new Date()))(), config.timeZone)}.pdf`)
+    ? path.join(outputDirectory, `ready-room-${project}-${timestamp(clockDate(dependencies.now || systemClock), config.timeZone)}.pdf`)
     : path.resolve(flags.out);
   fs.mkdirSync(outputDirectory, { recursive: true, mode: 0o700 });
   const temporaryPdf = path.join(outputDirectory, `.${path.basename(outputPath)}.${crypto.randomBytes(10).toString("hex")}.tmp.pdf`);

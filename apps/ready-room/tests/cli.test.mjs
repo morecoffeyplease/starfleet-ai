@@ -6,6 +6,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { COMMAND_TABLE, main } from "../bin/ready-room.mjs";
+import { createDecisionRequest, readDecisionRequests } from "../lib/decision-requests.mjs";
 import { FIXTURES, TEST_ROOT, configFixture, snapshotFixture } from "./helpers.mjs";
 
 const CLI = path.join(TEST_ROOT, "bin/ready-room.mjs");
@@ -33,7 +34,7 @@ function shellWords(value) {
 }
 
 function normalizeDynamicDates(value) {
-  if (typeof value === "string") return value.replace(/on: \d{4}-\d{2}-\d{2}/g, "on: <date>");
+  if (typeof value === "string") return value.replace(/on: \d{4}-\d{2}-\d{2}/g, "on: <date>").replace(/\d+ entries on \d{4}-\d{2}-\d{2}/g, "<count> entries on <date>");
   if (Array.isArray(value)) return value.map(normalizeDynamicDates);
   if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, normalizeDynamicDates(entry)]));
   return value;
@@ -62,6 +63,26 @@ function seedConversation(directory, state = "sent") {
       updatedAt: "2026-12-01T12:00:00.000Z",
     }],
   }, null, 2) + "\n");
+}
+
+function seedDecisionState(root, action = "defer") {
+  const project = path.join(root, "trailhead");
+  fs.mkdirSync(project, { recursive: true });
+  fs.writeFileSync(path.join(project, "config.json"), JSON.stringify(configFixture(), null, 2) + "\n");
+  fs.writeFileSync(path.join(project, "snapshot.json"), JSON.stringify(snapshotFixture(), null, 2) + "\n");
+  const request = createDecisionRequest(project, { action, issue: 37, reason: "Needs a clearer scope" }, 0, () => new Date("2026-12-01T12:00:00.000Z")).decision;
+  return { project, request };
+}
+
+async function invokeMain(args, dependencies = {}) {
+  let stdout = "";
+  let stderr = "";
+  const status = await main(args, {
+    writeStdout: (chunk) => { stdout += String(chunk); },
+    writeStderr: (chunk) => { stderr += String(chunk); },
+    ...dependencies,
+  });
+  return { status, stdout, stderr };
 }
 
 function fakeGhDirectory(directory) {
@@ -120,7 +141,243 @@ test("command table stays covered by the agent guide and CLI reference", () => {
   }
 });
 
-test("every documented JSON example is produced by its command against the Trailhead snapshot", async (t) => {
+test("decisions lists only waiting defer requests oldest first", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-decision-list-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { project, request } = seedDecisionState(root);
+  const current = readDecisionRequests(project);
+  const second = createDecisionRequest(project, { action: "defer", issue: 38, reason: "Wait for route research" }, current.revision, () => new Date("2026-12-01T12:00:01.000Z")).decision;
+  const third = createDecisionRequest(project, { action: "defer", issue: 39, reason: "Review after the field visit" }, readDecisionRequests(project).revision, () => new Date("2026-12-01T12:00:02.000Z")).decision;
+  const store = readDecisionRequests(project);
+  store.decisions[2].state = "done";
+  store.decisions[2].result = "Completed all GitHub changes.";
+  store.decisions[2].resolvedAt = "2026-12-01T12:01:00.000Z";
+  fs.writeFileSync(path.join(project, "decisions.json"), JSON.stringify(store, null, 2) + "\n");
+  const result = await invokeMain(["decisions", "--project", "trailhead", "--state", root, "--json"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    decisions: [
+      { id: request.id, action: "defer", issue: 37, title: "Prepare the Trailhead map", chosen: "Needs a clearer scope" },
+      { id: second.id, action: "defer", issue: 38, title: "Complete the sample checklist", chosen: "Wait for route research" },
+    ],
+  });
+});
+
+test("decide dry-run prints its exact calls and leaves the request unchanged", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-decision-dry-run-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { project, request } = seedDecisionState(root);
+  const before = fs.readFileSync(path.join(project, "decisions.json"));
+  let runCount = 0;
+  const result = await invokeMain(["decide", request.id, "--project", "trailhead", "--state", root, "--dry-run", "--json"], {
+    run: async () => { runCount += 1; throw new Error("Dry-run attempted a call."); },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.dryRun, true);
+  assert.deepEqual(output.calls, [
+    { method: "DELETE", path: "/repos/example-org/trailhead/issues/37/labels/ready-room%3Aapproved" },
+    { method: "POST", path: "/repos/example-org/trailhead/labels", body: { name: "ready-room:proposed", color: "ededed" } },
+    { method: "POST", path: "/repos/example-org/trailhead/issues/37/labels", body: { labels: ["ready-room:proposed"] } },
+    { method: "POST", path: "/repos/example-org/trailhead/issues/37/comments", body: { body: "ready-room: deferred\nby: Roadmap operator\nreason: Needs a clearer scope" } },
+  ]);
+  assert.equal(runCount, 0);
+  assert.deepEqual(fs.readFileSync(path.join(project, "decisions.json")), before);
+  assert.equal(readDecisionRequests(project).decisions[0].state, "requested");
+});
+
+test("decide marks full success done and partial success failed with completed and unattempted counts", async (t) => {
+  const successRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-decision-success-"));
+  const partialRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-decision-partial-"));
+  t.after(() => fs.rmSync(successRoot, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(partialRoot, { recursive: true, force: true }));
+  const success = seedDecisionState(successRoot);
+  let successCalls = 0;
+  const completed = await invokeMain(["decide", success.request.id, "--project", "trailhead", "--state", successRoot, "--json"], {
+    run: async () => { successCalls += 1; return { status: 0, stdout: "ok" }; },
+  });
+  assert.equal(completed.status, 0, completed.stderr);
+  assert.equal(successCalls, 4);
+  assert.equal(readDecisionRequests(success.project).decisions[0].state, "done");
+
+  const partial = seedDecisionState(partialRoot);
+  let partialCalls = 0;
+  const failed = await invokeMain(["decide", partial.request.id, "--project", "trailhead", "--state", partialRoot, "--json"], {
+    run: async () => {
+      partialCalls += 1;
+      return partialCalls === 1 ? { status: 0, stdout: "ok" } : { status: 1, stderr: "private command detail" };
+    },
+  });
+  assert.equal(failed.status, 1);
+  const stored = readDecisionRequests(partial.project).decisions[0];
+  assert.equal(stored.state, "failed");
+  assert.match(stored.result, /Completed 1 of 4 GitHub calls/);
+  assert.match(stored.result, /2 later calls were not attempted/);
+  assert.doesNotMatch(stored.result, /private command detail/);
+  assert.equal(JSON.parse(failed.stderr).completed, 1);
+});
+
+test("decide --fail makes no GitHub calls, and unknown or resolved ids are refused", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-decision-fail-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { project, request } = seedDecisionState(root);
+  let calls = 0;
+  const refused = await invokeMain(["decide", "c".repeat(32), "--project", "trailhead", "--state", root], { run: async () => { calls += 1; } });
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /not found/);
+  const declined = await invokeMain(["decide", request.id, "--project", "trailhead", "--state", root, "--fail", "Needs a clearer milestone"], {
+    run: async () => { calls += 1; },
+  });
+  assert.equal(declined.status, 0, declined.stderr);
+  assert.equal(readDecisionRequests(project).decisions[0].state, "failed");
+  assert.equal(readDecisionRequests(project).decisions[0].result, "Needs a clearer milestone");
+  const repeated = await invokeMain(["decide", request.id, "--project", "trailhead", "--state", root, "--dry-run"]);
+  assert.equal(repeated.status, 1);
+  assert.match(repeated.stderr, /already resolved/);
+  assert.equal(calls, 0);
+});
+
+test("maintainer outcome commands dry-run exact calls, save success, and report partial failure", async (t) => {
+  const commands = [
+    {
+      name: "approve",
+      options: ["--milestone", "1"],
+      action: "approve",
+      calls: [
+        { method: "POST", path: "/repos/example-org/trailhead/labels", body: { name: "ready-room:approved", color: "ededed" } },
+        { method: "POST", path: "/repos/example-org/trailhead/issues/37/labels", body: { labels: ["ready-room:approved"] } },
+        { method: "DELETE", path: "/repos/example-org/trailhead/issues/37/labels/ready-room%3Aproposed" },
+        { method: "GET", path: "/repos/example-org/trailhead/issues/37" },
+        { method: "POST", path: "/repos/example-org/trailhead/issues/1/sub_issues", body: { sub_issue_id: { issueNumber: 37 }, replace_parent: false } },
+        { method: "POST", path: "/repos/example-org/trailhead/issues/37/comments", body: { body: "ready-room: approved\nby: Roadmap operator\non: 2026-12-01\nscope: fix\nref: Ready Room" } },
+      ],
+    },
+    {
+      name: "park",
+      options: ["--until", "2"],
+      action: "park",
+      until: 2,
+      calls: [
+        { method: "POST", path: "/repos/example-org/trailhead/labels", body: { name: "ready-room:parked", color: "ededed" } },
+        { method: "POST", path: "/repos/example-org/trailhead/issues/37/labels", body: { labels: ["ready-room:parked"] } },
+        { method: "DELETE", path: "/repos/example-org/trailhead/issues/37/labels/ready-room%3Aproposed" },
+        { method: "POST", path: "/repos/example-org/trailhead/issues/37/comments", body: { body: "ready-room: parked until milestone #2" } },
+      ],
+    },
+    {
+      name: "decline",
+      options: [],
+      action: "decline",
+      calls: [
+        { method: "POST", path: "/repos/example-org/trailhead/labels", body: { name: "ready-room:declined", color: "ededed" } },
+        { method: "POST", path: "/repos/example-org/trailhead/issues/37/labels", body: { labels: ["ready-room:declined"] } },
+        { method: "DELETE", path: "/repos/example-org/trailhead/issues/37/labels/ready-room%3Aproposed" },
+        { method: "DELETE", path: "/repos/example-org/trailhead/issues/37/labels/ready-room%3Aparked" },
+      ],
+    },
+    {
+      name: "bring-back",
+      options: [],
+      action: "bring_back",
+      calls: [
+        { method: "DELETE", path: "/repos/example-org/trailhead/issues/37/labels/ready-room%3Aparked" },
+        { method: "POST", path: "/repos/example-org/trailhead/labels", body: { name: "ready-room:proposed", color: "ededed" } },
+        { method: "POST", path: "/repos/example-org/trailhead/issues/37/labels", body: { labels: ["ready-room:proposed"] } },
+      ],
+    },
+  ];
+  const now = () => new Date("2026-12-01T12:00:00.000Z");
+  const createProject = (root) => {
+    const project = path.join(root, "trailhead");
+    fs.mkdirSync(project, { recursive: true });
+    fs.writeFileSync(path.join(project, "config.json"), JSON.stringify(configFixture(), null, 2) + "\n");
+    fs.writeFileSync(path.join(project, "snapshot.json"), JSON.stringify(snapshotFixture(), null, 2) + "\n");
+    return project;
+  };
+
+  for (const command of commands) {
+    await t.test(command.name, async (subtest) => {
+      const dryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-outcome-dry-"));
+      const successRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-outcome-success-"));
+      const partialRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-outcome-partial-"));
+      subtest.after(() => fs.rmSync(dryRoot, { recursive: true, force: true }));
+      subtest.after(() => fs.rmSync(successRoot, { recursive: true, force: true }));
+      subtest.after(() => fs.rmSync(partialRoot, { recursive: true, force: true }));
+      const dryProject = createProject(dryRoot);
+      const before = treeSnapshot(dryRoot);
+      let dryCalls = 0;
+      const dry = await invokeMain([command.name, "37", ...command.options, "--project", "trailhead", "--state", dryRoot, "--dry-run", "--json"], {
+        now,
+        run: async () => { dryCalls += 1; throw new Error("A dry run made a GitHub call."); },
+      });
+      assert.equal(dry.status, 0, dry.stderr);
+      assert.deepEqual(JSON.parse(dry.stdout), { action: command.name, issue: 37, dryRun: true, calls: command.calls });
+      assert.equal(dryCalls, 0);
+      assert.deepEqual(treeSnapshot(dryRoot), before);
+      assert.equal(fs.existsSync(path.join(dryProject, "decisions.json")), false);
+
+      const successProject = createProject(successRoot);
+      let successfulCalls = 0;
+      const success = await invokeMain([command.name, "37", ...command.options, "--project", "trailhead", "--state", successRoot, "--json"], {
+        now,
+        run: async (_executable, args) => {
+          successfulCalls += 1;
+          return args[3] === "GET" ? { status: 0, stdout: JSON.stringify({ id: 3700, number: 37 }) } : { status: 0, stdout: "ok" };
+        },
+      });
+      assert.equal(success.status, 0, success.stderr);
+      assert.equal(successfulCalls, command.calls.length);
+      const successOutput = JSON.parse(success.stdout);
+      assert.equal(successOutput.state, "resolved");
+      assert.equal(successOutput.outcomeStatus, "completed");
+      const savedSuccess = readDecisionRequests(successProject).decisions[0];
+      assert.equal(savedSuccess.action, command.action);
+      assert.equal(savedSuccess.state, "resolved");
+      assert.equal(savedSuccess.outcomeStatus, "completed");
+      assert.equal(savedSuccess.milestone, command.name === "approve" ? 1 : null);
+      assert.equal(savedSuccess.until, command.until ?? null);
+
+      const partialProject = createProject(partialRoot);
+      let attempted = 0;
+      const partial = await invokeMain([command.name, "37", ...command.options, "--project", "trailhead", "--state", partialRoot], {
+        now,
+        run: async () => {
+          attempted += 1;
+          return attempted === 2 ? { status: 1, stderr: "private credential detail" } : { status: 0, stdout: "ok" };
+        },
+      });
+      assert.equal(partial.status, 1);
+      const failedPath = command.calls[1].path;
+      const notAttempted = command.calls.length - 2;
+      assert.match(partial.stderr, new RegExp(`Completed ${command.calls[0].method} ${command.calls[0].path}`));
+      assert.match(partial.stderr, new RegExp(`${command.calls[1].method} ${failedPath} failed`));
+      assert.match(partial.stderr, new RegExp(`${notAttempted} later calls were not attempted`));
+      assert.doesNotMatch(partial.stderr, /private credential detail/);
+      const savedPartial = readDecisionRequests(partialProject).decisions[0];
+      assert.equal(savedPartial.action, command.action);
+      assert.equal(savedPartial.state, "resolved");
+      assert.equal(savedPartial.outcomeStatus, "partial");
+      assert.equal(savedPartial.completedCalls, 1);
+      assert.equal(savedPartial.totalCalls, command.calls.length);
+      assert.match(savedPartial.result, new RegExp(`${command.calls[1].method} ${failedPath} failed`));
+      assert.match(savedPartial.result, new RegExp(`${notAttempted} later calls were not attempted`));
+    });
+  }
+});
+
+test("park accepts the next planning as its waiting point", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-park-planning-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const project = path.join(root, "trailhead");
+  fs.mkdirSync(project, { recursive: true });
+  fs.writeFileSync(path.join(project, "config.json"), JSON.stringify(configFixture(), null, 2) + "\n");
+  fs.writeFileSync(path.join(project, "snapshot.json"), JSON.stringify(snapshotFixture(), null, 2) + "\n");
+  const result = await invokeMain(["park", "37", "--until", "planning", "--project", "trailhead", "--state", root, "--dry-run", "--json"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).calls.at(-1).body.body, "ready-room: parked until planning");
+});
+
+test("every documented JSON example is produced by its command with a pinned clock", async (t) => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-example-"));
   t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
   const directory = path.join(temporary, "trailhead");
@@ -130,14 +387,22 @@ test("every documented JSON example is produced by its command against the Trail
   const markdown = fs.readFileSync(path.join(TEST_ROOT, "docs/cli.md"), "utf8");
   const examples = [...markdown.matchAll(/<!-- example: (ready-room [^\n]+) -->\n```json\n([\s\S]*?)\n```/g)];
   assert.equal(examples.length, 9, "Expected the snapshot, conversation, write command, and PDF JSON examples.");
+  const now = () => new Date("2026-12-01T12:00:00.000Z");
   for (const [, commandLine, expectedText] of examples) {
     const args = shellWords(commandLine.trim()).slice(1);
+    let input;
+    if (/\b(inbox|threads|reply)\b/.test(commandLine)) {
+      seedConversation(temporary, commandLine.includes("threads") ? "seen" : "sent");
+      if (commandLine.includes("reply")) input = "The map follows the marked river route.\n";
+    }
+    const dependencies = {
+      now,
+      ...(input === undefined ? {} : { readStdin: () => input }),
+    };
     if (args[0] === "pdf") {
-      let stdout = "";
-      const status = await main([...args, "--state", temporary], {
-        writeStdout: (chunk) => { stdout += String(chunk); },
-        pdf: {
+      dependencies.pdf = {
           browserExists: () => true,
+          now,
           run: async (_browser, browserArgs) => {
             const target = browserArgs.find((argument) => argument.startsWith("--print-to-pdf=")).slice("--print-to-pdf=".length);
             const pdf = Buffer.alloc(1200, 0x20);
@@ -146,27 +411,71 @@ test("every documented JSON example is produced by its command against the Trail
             fs.writeFileSync(target, pdf);
             return { stdout: "", stderr: "" };
           },
-        },
-      });
-      assert.equal(status, 0);
-      const actual = JSON.parse(stdout);
-      actual.path = "<absolute path to PDF>";
-      assert.deepEqual(actual, JSON.parse(expectedText));
-      continue;
+      };
     }
-    let input;
-    if (/\b(inbox|threads|reply)\b/.test(commandLine)) {
-      seedConversation(temporary, commandLine.includes("threads") ? "seen" : "sent");
-      if (commandLine.includes("reply")) input = "The map follows the marked river route.\n";
-    }
-    const result = runCli(args, {
-      cwd: temporary,
-      env: { ...process.env, READY_ROOM_HOME: temporary },
-      ...(input === undefined ? {} : { input }),
-    });
+    const result = await invokeMain([...args, "--state", temporary], dependencies);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(normalizeDynamicDates(JSON.parse(result.stdout)), normalizeDynamicDates(JSON.parse(expectedText)));
+    const actual = JSON.parse(result.stdout);
+    if (args[0] === "pdf") actual.path = "<absolute path to PDF>";
+    assert.deepEqual(actual, JSON.parse(expectedText));
   }
+});
+
+test("every documented JSON example runs just before and after UTC midnight", async (t) => {
+  const markdown = fs.readFileSync(path.join(TEST_ROOT, "docs/cli.md"), "utf8");
+  const examples = [...markdown.matchAll(/<!-- example: (ready-room [^\n]+) -->\n```json\n([\s\S]*?)\n```/g)];
+  assert.equal(examples.length, 9, "Expected every documented JSON example.");
+  const seenDateCommands = new Set();
+  for (const instant of ["2026-12-01T23:59:59.000Z", "2026-12-02T00:00:01.000Z"]) {
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-example-midnight-"));
+    t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+    const directory = path.join(temporary, "trailhead");
+    fs.mkdirSync(directory, { recursive: true });
+    const config = configFixture();
+    config.timeZone = "UTC";
+    fs.writeFileSync(path.join(directory, "config.json"), JSON.stringify(config, null, 2) + "\n");
+    fs.writeFileSync(path.join(directory, "snapshot.json"), JSON.stringify(snapshotFixture(), null, 2) + "\n");
+    const now = () => new Date(instant);
+    for (const [, commandLine, expectedText] of examples) {
+      const args = shellWords(commandLine.trim()).slice(1);
+      let input;
+      if (/\b(inbox|threads|reply)\b/.test(commandLine)) {
+        seedConversation(temporary, commandLine.includes("threads") ? "seen" : "sent");
+        if (commandLine.includes("reply")) input = "The map follows the marked river route.\n";
+      }
+      const dependencies = { now, ...(input === undefined ? {} : { readStdin: () => input }) };
+      if (args[0] === "pdf") {
+        dependencies.pdf = {
+          browserExists: () => true,
+          now,
+          run: async (_browser, browserArgs) => {
+            const target = browserArgs.find((argument) => argument.startsWith("--print-to-pdf=")).slice("--print-to-pdf=".length);
+            const pdf = Buffer.alloc(1200, 0x20);
+            pdf.write("%PDF-1.7", 0, "ascii");
+            pdf.write("/Title (Ready Room roadmap)", 32, "latin1");
+            fs.writeFileSync(target, pdf);
+            return { stdout: "", stderr: "" };
+          },
+        };
+      }
+      const result = await invokeMain([...args, "--state", temporary], dependencies);
+      assert.equal(result.status, 0, `${commandLine}: ${result.stderr}`);
+      const actual = JSON.parse(result.stdout);
+      if (args[0] === "pdf") actual.path = "<absolute path to PDF>";
+      const expectedDate = instant.slice(0, 10);
+      const serialized = JSON.stringify(actual);
+      if (args[0] === "add") {
+        assert.match(serialized, new RegExp(`on: ${expectedDate}`));
+        seenDateCommands.add("add");
+      }
+      if (args[0] === "baseline") {
+        assert.match(serialized, new RegExp(`\\d+ entries on ${expectedDate}`));
+        seenDateCommands.add("baseline");
+      }
+      assert.deepEqual(normalizeDynamicDates(actual), normalizeDynamicDates(JSON.parse(expectedText)), commandLine);
+    }
+  }
+  assert.deepEqual([...seenDateCommands].sort(), ["add", "baseline"]);
 });
 
 test("threads uses --status for filtering while --state selects the state directory", (t) => {
@@ -489,6 +798,7 @@ test("doctor reports prioritization strategy and snapshot and briefing ages with
   fs.writeFileSync(path.join(project, "config.json"), JSON.stringify(configFixture(), null, 2) + "\n");
   fs.writeFileSync(path.join(project, "snapshot.json"), JSON.stringify({ takenAt: "2026-12-01T20:00:00.000Z" }) + "\n");
   fs.writeFileSync(path.join(project, "prioritization-strategy.md"), "## Goals in priority order\n1. Release path\n\n## Direction\nKeep the sample route ready.\n");
+  createDecisionRequest(project, { action: "defer", issue: 37, reason: "Needs a clearer scope" }, 0);
   fs.writeFileSync(path.join(project, "briefing.json"), JSON.stringify({ updatedAt: "2026-12-01T19:00:00.000Z" }) + "\n");
   const before = treeSnapshot(temporary);
   const result = runCli(["doctor", "--project", "trailhead", "--state", state, "--json"], {
@@ -500,6 +810,8 @@ test("doctor reports prioritization strategy and snapshot and briefing ages with
   assert.equal(checks.get("prioritization_strategy").status, "ready");
   assert.equal(typeof checks.get("snapshot").ageHours, "number");
   assert.equal(typeof checks.get("briefing").ageHours, "number");
+  assert.equal(checks.get("decision_requests").waiting, 1);
+  assert.equal(typeof checks.get("decision_requests").oldestAgeHours, "number");
   assert.deepEqual(treeSnapshot(temporary), before);
 });
 

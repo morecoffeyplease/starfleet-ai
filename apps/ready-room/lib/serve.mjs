@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { outsideGit, projectHome, readJson, stateRoot, validateConfig } from "./store.mjs";
 import { startServer } from "./server.mjs";
+import { systemClock } from "./clock.mjs";
 
 export function acquireLock(stateDirectory, pid = process.pid) {
   fs.mkdirSync(stateDirectory, { recursive: true, mode: 0o700 });
@@ -40,7 +41,7 @@ export function acquireLock(stateDirectory, pid = process.pid) {
   };
 }
 
-export async function serveCommand(flags = {}, makeSnapshot, run = async () => { throw new Error("No command runner is configured."); }) {
+export async function serveCommand(flags = {}, makeSnapshot, run = async () => { throw new Error("No command runner is configured."); }, now = systemClock) {
   if (!flags.project) throw new Error("Use serve --project NAME [--port N].");
   if (typeof makeSnapshot !== "function") throw new Error("The snapshot refresh function was not provided.");
   const port = Number(flags.port || 0);
@@ -55,7 +56,7 @@ export async function serveCommand(flags = {}, makeSnapshot, run = async () => {
   const lock = acquireLock(stateDirectory);
   let app;
   try {
-    app = await startServer({ stateDirectory, port, projectName: flags.project, run, refreshSnapshot: () => makeSnapshot(config, stateDirectory) });
+    app = await startServer({ stateDirectory, port, projectName: flags.project, run, now, refreshSnapshot: () => makeSnapshot(config, stateDirectory) });
   } catch (error) {
     lock.release();
     throw error;

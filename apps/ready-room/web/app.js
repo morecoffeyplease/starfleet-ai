@@ -24,8 +24,12 @@ let selectedView = "map";
 let selectedMilestone = null;
 let sectionErrors = 0;
 let commentMode = false;
+let conversationsPanelOpen = false;
 let currentPopover = null;
 let currentPopoverAnchor = null;
+let heldStatePayload = null;
+let stateLoadSequence = 0;
+const entryRowStates = new Map();
 
 function node(tag, text, className) {
   const result = document.createElement(tag);
@@ -60,10 +64,62 @@ function sameAnchor(left, right) {
 }
 
 function addActionError(control, message) {
-  const container = control?.closest(".control-area, .entry-actions, .parked-actions, .action-wrap") || control?.parentElement;
+  const container = control?.closest(".action-popover, .control-area, .entry-actions, .parked-actions, .action-wrap") || control?.parentElement;
   if (!container) return;
   container.querySelectorAll(":scope > .action-error").forEach((item) => item.remove());
   container.append(node("span", message, "action-error"));
+}
+
+function entryRowKey(milestoneNumber, itemNumber) {
+  return `${Number(milestoneNumber)}:${Number(itemNumber)}`;
+}
+
+function pruneEntryRowStates() {
+  const milestones = new Set(valuesOf(state?.snapshot?.milestones).map((milestone) => Number(milestone.number)));
+  const items = new Map(valuesOf(state?.snapshot?.items).map((item) => [Number(item.number), item]));
+  for (const key of entryRowStates.keys()) {
+    const [milestoneNumber, itemNumber] = key.split(":").map(Number);
+    const item = items.get(itemNumber);
+    if (!milestones.has(milestoneNumber) || !item || item.closed === true || item.closedAt || item.closed_at || item.state === "closed")
+      entryRowStates.delete(key);
+  }
+}
+
+function anchorStateKey(anchor) {
+  return `${anchor?.kind || "detail"}:${anchor?.issue ?? ""}:${anchor?.entry ?? ""}`;
+}
+
+function setConversationsPanelOpen(open) {
+  conversationsPanelOpen = Boolean(open);
+  $("#conversations-panel").hidden = !conversationsPanelOpen;
+  $("#conversation-count").setAttribute("aria-expanded", String(conversationsPanelOpen));
+}
+
+function preserveNewerLocalStores(payload) {
+  if (!state) return payload;
+  const merged = { ...payload };
+  for (const key of ["threads", "acks", "decisions"]) {
+    const currentRevision = Number.isInteger(state[key]?.revision) ? state[key].revision : -1;
+    const incomingRevision = Number.isInteger(payload[key]?.revision) ? payload[key].revision : -1;
+    if (currentRevision > incomingRevision) merged[key] = state[key];
+  }
+  return merged;
+}
+
+function clearDecisionDrafts(issueNumber) {
+  for (const area of document.querySelectorAll("[data-decision-issue]")) {
+    if (Number(area.dataset.decisionIssue) !== Number(issueNumber)) continue;
+    const reason = area.querySelector(".defer-reason");
+    if (reason) reason.value = "";
+  }
+}
+
+function clearCompletedDecisionDrafts(previous, next) {
+  const previousRequests = valuesOf(previous?.decisions);
+  for (const request of valuesOf(next?.decisions)) {
+    if (!previousRequests.some((item) => item.id === request.id && item.state === "requested")) continue;
+    if (["done", "failed", "withdrawn"].includes(request.state)) clearDecisionDrafts(request.issue);
+  }
 }
 
 function clearActionErrors(container) {
@@ -80,30 +136,6 @@ function readOnlyTitle() {
   return state?.config?.readOnly === true
     ? "This Ready Room project is read-only; GitHub writes are disabled."
     : "";
-}
-
-function milestoneSelect(label, selected, includePlanning = false) {
-  const select = node("select");
-  select.setAttribute("aria-label", label);
-  const milestones = valuesOf(state?.snapshot?.milestones);
-  const hasSelected = milestones.some((milestone) => Number(milestone.number) === Number(selected));
-  if (!hasSelected) {
-    const prompt = node("option", "Choose a milestone");
-    prompt.value = "";
-    select.append(prompt);
-  }
-  for (const milestone of milestones) {
-    const option = node("option", `${milestone.title} (#${milestone.number})`);
-    option.value = String(milestone.number);
-    option.selected = Number(milestone.number) === Number(selected);
-    select.append(option);
-  }
-  if (includePlanning) {
-    const option = node("option", "The next planning");
-    option.value = "planning";
-    select.append(option);
-  }
-  return select;
 }
 
 function safeNumber(value, fallback = 0) {
@@ -170,6 +202,51 @@ function itemName(number) {
 function milestoneName(number) {
   const milestone = milestoneByNumber(number);
   return milestone ? milestone.title : `Milestone #${number}`;
+}
+
+function decisionRequests() {
+  return valuesOf(state?.decisions?.decisions);
+}
+
+function decisionRequestForDisplay(number) {
+  const requests = decisionRequests().filter((request) => Number(request.issue) === Number(number) && request.action === "defer" && request.state !== "withdrawn");
+  return requests.find((request) => request.state === "requested") || requests.at(-1) || null;
+}
+
+function decisionDescription(request) {
+  return request.action === "defer" ? "defer" : "";
+}
+
+function renderDecisionRequest(area, issueNumber) {
+  const request = decisionRequestForDisplay(issueNumber);
+  if (!request) return null;
+  const status = append(area, "div", null, "decision-request-status");
+  if (request.state === "requested") {
+    append(status, "p", `Requested: ${decisionDescription(request)}. Waiting for the roadmap maintainer.`);
+    if (request.result?.delivery === "not_delivered") {
+      append(status, "p", `Not delivered: ${request.result.reason || "The notification could not be sent."}`, "delivery-warning");
+      const resend = makeButton("Send again", "text-button");
+      resend.addEventListener("click", () => retryDecisionRequest(request, resend, area));
+      status.append(resend);
+    }
+    const withdraw = makeButton("Withdraw", "text-button");
+    withdraw.addEventListener("click", () => withdrawDecisionRequest(request, withdraw, area));
+    status.append(withdraw);
+  } else if (request.state === "done") {
+    append(status, "p", `Done: ${formatTime(request.resolvedAt)}.`);
+  } else if (request.state === "failed") {
+    append(status, "p", `The maintainer could not complete this: ${request.result || "No reason was recorded."}`);
+  }
+  return request;
+}
+
+function decisionRevision() {
+  return Number.isInteger(state?.decisions?.revision) ? state.decisions.revision : 0;
+}
+
+function replaceDecisionState(payload) {
+  if (!Array.isArray(payload?.decisions) || !Number.isInteger(payload?.revision)) return;
+  state.decisions = { decisions: payload.decisions, revision: payload.revision };
 }
 
 function noteFor(number) {
@@ -363,6 +440,7 @@ function renderAttention() {
     append(card, "p", last?.text || last?.body || "The maintainer has replied.", "meta");
     const reply = append(card, "textarea", null, "reply");
     reply.placeholder = "Reply to the conversation";
+    reply.dataset.uiStateKey = `attention-reply:${thread.id}`;
     const footer = append(card, "div", null, "foot");
     const replyButton = makeButton("Reply", "button primary");
     replyButton.addEventListener("click", () => sendThreadReply(thread.id, reply, replyButton));
@@ -864,24 +942,32 @@ function renderQueue() {
 }
 
 function proposalThread(number) {
-  const matches = matchingThreads(number);
+  const matches = matchingThreads(number).filter((thread) => thread.anchor?.kind === "proposal");
   return matches.at(-1);
 }
 
-function renderProposalOpening(thread, parent) {
-  const opening = messageList(thread)[0];
-  if (!opening) return;
-  const row = append(parent, "div", null, "thread-message proposal-opening");
-  append(row, "b", opening.author || opening.name || opening.role || "Proposer");
-  append(row, "span", opening.text || opening.body || "");
+function recordedOutcome(number) {
+  return decisionRequests()
+    .filter((decision) => Number(decision.issue) === Number(number) && decision.state === "resolved" && ["approve", "park", "decline", "bring_back"].includes(decision.action))
+    .sort((left, right) => Date.parse(right.resolvedAt || "") - Date.parse(left.resolvedAt || ""))[0] || null;
+}
+
+function outcomeText(decision) {
+  if (!decision) return "";
+  if (decision.outcomeStatus === "partial") return `Maintainer update stopped after ${decision.completedCalls || 0} of ${decision.totalCalls || 0} GitHub calls.`;
+  if (decision.outcomeStatus === "failed") return "Maintainer update failed before any GitHub calls were completed.";
+  if (decision.action === "approve") return `Approved into ${milestoneName(decision.milestone)}`;
+  if (decision.action === "park") return `Parked until ${decision.until === "planning" ? "the next planning" : milestoneName(decision.until)}`;
+  if (decision.action === "decline") return "Not for this roadmap";
+  if (decision.action === "bring_back") return "Brought back";
+  return "";
 }
 
 function renderProposal(item, origin) {
-  const details = node("details", null, "proposal");
-  details.open = true;
+  const details = node("article", null, "proposal");
   anchorElement(details, "proposal", Number(item.number), null, item.title);
   details.dataset.proposedItem = String(item.number);
-  const summary = append(details, "summary");
+  const summary = append(details, "header", null, "proposal-header");
   const summaryText = append(summary, "span", null, "proposal-summary");
   append(summaryText, "b", item.title);
   append(summaryText, "span", `#${item.number} · ${origin}`, "sub");
@@ -889,46 +975,20 @@ function renderProposal(item, origin) {
   const currentThread = proposalThread(item.number);
   if (printMode && !messageList(currentThread).length) return details;
   const body = append(details, "div", null, "proposal-body");
+  const recorded = outcomeText(recordedOutcome(item.number));
+  if (recorded) append(body, "p", recorded, "proposal-outcome");
   const thread = append(body, "section", null, "proposal-thread");
-  renderInlineThread(currentThread, thread);
-  if (!messageList(currentThread).length) body.classList.add("empty-proposal-body");
+  renderInlineThread(currentThread, thread, item.proposerName || item.proposer?.name || item.proposer || "");
+  if (!messageList(currentThread).length) {
+    body.classList.add("empty-proposal-body");
+    append(thread, "p", "No message yet. Write the first one.", "meta");
+  }
   const reply = append(thread, "textarea", null, "reply");
   reply.placeholder = "Reply in this conversation";
+  reply.dataset.uiStateKey = `proposal-reply:${Number(item.number)}`;
   const replyButton = makeButton("Reply", "button");
   replyButton.addEventListener("click", () => sendThreadReply(currentThread?.id, reply, replyButton, anchorData(details)));
   thread.append(replyButton);
-  const decision = append(body, "section", null, "decision-control control-area");
-  decision.dataset.decisionIssue = String(item.number);
-  const approveRow = append(decision, "div", null, "control-row");
-  const approveSelect = milestoneSelect("Approval milestone", item.milestone);
-  approveSelect.dataset.approveMilestone = "true";
-  approveSelect.disabled = state.config?.readOnly === true;
-  approveSelect.title = readOnlyTitle();
-  approveRow.append(approveSelect);
-  const approve = makeButton("Approve", "button primary");
-  approve.disabled = state.config?.readOnly === true;
-  approve.title = readOnlyTitle();
-  approve.addEventListener("click", () => previewDecision({ action: "approve", issue: Number(item.number), milestone: Number(approveSelect.value) || null }, approve, decision));
-  approveRow.append(approve);
-  const parkRow = append(decision, "div", null, "control-row");
-  const parkSelect = milestoneSelect("Park until milestone or planning", null, true);
-  parkSelect.disabled = state.config?.readOnly === true;
-  parkSelect.title = readOnlyTitle();
-  parkRow.append(parkSelect);
-  const park = makeButton("Park until", "button");
-  park.disabled = state.config?.readOnly === true;
-  park.title = readOnlyTitle();
-  park.addEventListener("click", () => previewDecision({ action: "park", issue: Number(item.number), until: parkSelect.value === "planning" ? "planning" : Number(parkSelect.value) || null }, park, decision));
-  parkRow.append(park);
-  const decline = makeButton("Not for this roadmap", "button");
-  decline.disabled = state.config?.readOnly === true;
-  decline.title = readOnlyTitle();
-  decline.addEventListener("click", () => previewDecision({ action: "decline", issue: Number(item.number) }, decline, decision));
-  decision.append(decline);
-  for (const action of ["approve", "park", "decline"]) {
-    const priorResult = decisionNotices.get(`${item.number}:${action}`);
-    if (priorResult?.failed || priorResult?.refreshError) showDecisionResult(decision, priorResult);
-  }
   return details;
 }
 
@@ -964,27 +1024,20 @@ function renderProposed() {
     const item = record.item;
     anchorElement(row, "proposal", Number(record.number), null, item?.title || `Issue #${record.number}`);
     append(row, "span", item ? `#${item.number} ${item.title}` : `Issue #${record.number}`, "issue-title");
-    append(row, "span", `Comes back: ${destinationLabel(record.until)}`);
-    const actions = append(row, "span", null, "parked-actions");
-    actions.dataset.decisionIssue = String(record.number);
-    const bringBack = makeButton("Bring back now", "button");
-    bringBack.disabled = state.config?.readOnly === true;
-    bringBack.title = readOnlyTitle();
-    bringBack.addEventListener("click", () => previewDecision({ action: "bring_back", issue: Number(record.number) }, bringBack, actions));
-    actions.append(bringBack);
-    const drop = makeButton("Drop it", "button");
-    drop.disabled = state.config?.readOnly === true;
-    drop.title = readOnlyTitle();
-    drop.addEventListener("click", () => previewDecision({ action: "decline", issue: Number(record.number) }, drop, actions));
-    actions.append(drop);
-    for (const action of ["bring_back", "decline"]) {
-      const priorResult = decisionNotices.get(`${record.number}:${action}`);
-      if (priorResult?.failed || priorResult?.refreshError) showDecisionResult(actions, priorResult);
-    }
+    const status = outcomeText(recordedOutcome(record.number)) || `Waiting for: ${destinationLabel(record.until)}`;
+    append(row, "span", status);
+    const actions = append(row, "div", null, "parked-actions");
+    const comment = makeButton("Comment", "button");
+    comment.addEventListener("click", () => {
+      const thread = proposalThread(record.number);
+      if (thread) showConversationThread(thread, comment);
+      else showNewConversation(comment, anchorData(row));
+    });
+    actions.append(comment);
   }
 }
 
-function itemEntryRow(item, entry) {
+function itemEntryRow(item, entry, milestoneNumber) {
   const row = node("div", null, "entry-row");
   anchorElement(row, "entry", Number(item.number), Number(entry.id), entry.text || `Entry ${entry.id}`);
   append(row, "span", entry.id ?? 0, "num");
@@ -1004,21 +1057,23 @@ function itemEntryRow(item, entry) {
   }
   const actions = append(row, "span", null, "entry-actions");
   actions.dataset.decisionIssue = String(item.number);
+  const request = decisionRequestForDisplay(item.number);
+  const pending = request?.state === "requested" ? request : null;
+  if (request) renderDecisionRequest(actions, item.number);
   if (!acknowledged(item.number, entry.id)) {
     const acknowledge = makeButton("Acknowledge", "button");
     acknowledge.addEventListener("click", () => acknowledgeAddition(`entry:${item.number}:${entry.id}`, acknowledge));
     actions.append(acknowledge);
     const reason = append(actions, "input", null, "defer-reason");
     reason.type = "text";
+    reason.dataset.uiStateKey = `defer-reason:${Number(milestoneNumber)}:${Number(item.number)}:${Number(entry.id)}`;
     reason.placeholder = "Reason for deferring";
     reason.setAttribute("aria-label", `Reason for deferring entry ${entry.id}`);
-    const defer = makeButton("Defer", "button");
-    defer.disabled = state.config?.readOnly === true;
+    const defer = makeButton("Defer it", "button");
+    defer.disabled = state.config?.readOnly === true || Boolean(pending);
     defer.title = readOnlyTitle();
-    defer.addEventListener("click", () => previewDecision({ action: "defer", issue: Number(item.number), reason: reason.value.trim() || null }, defer, actions));
+    defer.addEventListener("click", () => sendDecisionRequest({ action: "defer", issue: Number(item.number), reason: reason.value.trim() || null }, defer, actions));
     actions.append(defer);
-    const priorResult = decisionNotices.get(`${item.number}:defer`);
-    if (priorResult?.failed || priorResult?.refreshError) showDecisionResult(actions, priorResult);
   }
   return row;
 }
@@ -1051,11 +1106,18 @@ function renderDrillItems(milestone) {
     const list = append(entryCell, "div");
     const entries = valuesOf(item.entries);
     if (!entries.length) append(list, "p", "No entries recorded.", "meta");
-    for (const entry of entries) list.append(itemEntryRow(item, entry));
-    toggle.setAttribute("aria-expanded", "false");
+    for (const entry of entries) list.append(itemEntryRow(item, entry, milestone.number));
+    const key = entryRowKey(milestone.number, item.number);
+    const isOpen = entryRowStates.get(key) === true;
+    entryRow.hidden = !isOpen;
+    toggle.setAttribute("aria-expanded", String(isOpen));
     toggle.addEventListener("click", () => {
       entryRow.hidden = !entryRow.hidden;
-      toggle.setAttribute("aria-expanded", String(!entryRow.hidden));
+      const expanded = !entryRow.hidden;
+      if (expanded) entryRowStates.set(key, true);
+      else entryRowStates.delete(key);
+      toggle.setAttribute("aria-expanded", String(expanded));
+      queueHeldStateCheck();
     });
   }
 }
@@ -1165,8 +1227,42 @@ function findAnchorElement(wanted) {
   }) || null;
 }
 
+function textEntryElements(root = document) {
+  return [...root.querySelectorAll("input, textarea, [contenteditable]")].filter((element) =>
+    element instanceof HTMLTextAreaElement ||
+    (element instanceof HTMLInputElement && ["text", "search", "url", "tel", "email", "password"].includes(element.type)) ||
+    element.isContentEditable
+  );
+}
+
+function textEntryValue(element) {
+  return element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
+    ? element.value
+    : element.textContent || "";
+}
+
+function setTextEntryValue(element, value) {
+  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) element.value = value;
+  else element.textContent = value;
+}
+
+function textEntryKey(element) {
+  const key = element.dataset.uiStateKey?.trim();
+  if (!key) throw new Error("A text entry element is missing its data-ui-state-key.");
+  return key;
+}
+
+function assertTextEntryKeys() {
+  const keys = new Set();
+  for (const element of textEntryElements()) {
+    const key = textEntryKey(element);
+    if (keys.has(key)) throw new Error(`Text entry key is not unique: ${key}`);
+    keys.add(key);
+  }
+}
+
 function showActionPopover(anchorElementNode, heading, renderContent) {
-  closeActionPopover();
+  closeActionPopover({ applyHeld: false });
   const popover = node("section", null, "action-popover");
   popover.setAttribute("role", "dialog");
   popover.setAttribute("aria-label", heading);
@@ -1177,6 +1273,7 @@ function showActionPopover(anchorElementNode, heading, renderContent) {
   popover.append(hide);
   renderContent(popover);
   document.body.append(popover);
+  assertTextEntryKeys();
   currentPopover = popover;
   currentPopoverAnchor = anchorElementNode;
   positionActionPopover();
@@ -1195,20 +1292,22 @@ function positionActionPopover() {
   currentPopover.style.width = `${width}px`;
 }
 
-function closeActionPopover() {
+function closeActionPopover({ restoreFocus = true, applyHeld = true } = {}) {
   const returnFocus = currentPopoverAnchor;
   currentPopover?.remove();
   currentPopover = null;
   currentPopoverAnchor = null;
-  if (returnFocus?.isConnected) returnFocus.focus?.({ preventScroll: true });
+  if (restoreFocus && returnFocus?.isConnected) returnFocus.focus?.({ preventScroll: true });
+  if (applyHeld) maybeApplyHeldState();
 }
 
-function showNewConversation(element, anchor, text = "", error = "") {
+function showNewConversation(element, anchor, text = "", error = "", { focus = true } = {}) {
   if (!anchor) return;
   const popover = showActionPopover(element, "Start a conversation", (host) => {
     append(host, "p", `About: ${anchor.label}`, "popover-anchor-label");
     const textarea = append(host, "textarea", null, "reply popover-text");
     textarea.setAttribute("aria-label", "Conversation message");
+    textarea.dataset.uiStateKey = `popover-new:${anchorStateKey(anchor)}`;
     textarea.placeholder = "Write a comment";
     textarea.value = text;
     const feedback = append(host, "p", error, "action-error");
@@ -1218,10 +1317,13 @@ function showNewConversation(element, anchor, text = "", error = "") {
     send.addEventListener("click", () => createConversation(anchor, textarea, send));
     actions.append(send);
   });
-  popover.querySelector("textarea")?.focus({ preventScroll: true });
+  popover.dataset.uiConversationMode = "new";
+  popover.dataset.uiAnchor = JSON.stringify(anchor);
+  if (focus) popover.querySelector("textarea")?.focus({ preventScroll: true });
 }
 
 function deliveryStatus(thread, message, index) {
+  if (thread.anchor?.kind === "proposal" && index === 0) return null;
   if (message.author !== "operator") return null;
   const messages = messageList(thread);
   const lastOperatorIndex = messages.map((item, position) => item.author === "operator" ? position : -1).filter((position) => position >= 0).at(-1);
@@ -1233,10 +1335,18 @@ function deliveryStatus(thread, message, index) {
   return { label: "Sent" };
 }
 
-function renderInlineThread(thread, host) {
+function messageAuthorLabel(thread, message, proposerName) {
+  if (message.author === "operator") return "You";
+  if (message.author === "maintainer" || message.role === "maintainer") return "Maintainer";
+  if (message.author === "proposer" || message.role === "proposer")
+    return message.proposerName || thread?.proposerName || thread?.proposer?.name || proposerName || message.name || "Proposer";
+  return message.name || "Maintainer";
+}
+
+function renderInlineThread(thread, host, proposerName = "") {
   for (const [index, message] of messageList(thread).entries()) {
     const row = append(host, "div", null, "thread-message");
-    append(row, "b", message.author === "operator" ? "You" : message.author || message.name || "Maintainer");
+    append(row, "b", messageAuthorLabel(thread, message, proposerName));
     append(row, "span", message.text || message.body || "");
     const delivery = deliveryStatus(thread, message, index);
     if (delivery) {
@@ -1262,15 +1372,16 @@ async function createConversation(anchor, textarea, control) {
     const { response, payload } = await postAction("/api/threads", { anchor, text, revision: threadRevision() });
     if (response.status === 409) {
       await loadState();
-      const target = findAnchorElement(anchor);
-      return showNewConversation(target, anchor, text, "Your message was not sent yet. Conversations changed, so they have been reloaded.");
+      if (control.isConnected) addActionError(control, "Your message was not sent yet. Conversations changed, so they have been reloaded.");
+      return;
     }
     if (!response.ok) return addActionError(control, payload.error || "Your message could not be sent.");
+    textarea.value = "";
+    closeActionPopover({ applyHeld: false });
     replaceThreadState(payload);
-    await loadState();
-    const target = findAnchorElement(anchor);
-    const thread = threadRecords().filter((item) => sameAnchor(item.anchor, anchor)).at(-1);
-    if (thread) showConversationThread(thread, target || currentPopoverAnchor);
+    await loadState({ force: true });
+    const thread = threadRecords().filter((item) => sameAnchor(item.anchor, anchor) && threadIsOpen(item)).at(-1);
+    if (thread) showConversationThread(thread, findAnchorElement(anchor) || $("#conversation-count"));
   } catch (error) {
     addActionError(control, error.message || "Your message could not be sent.");
   }
@@ -1286,29 +1397,28 @@ async function sendThreadReply(threadId, textarea, control, anchor = null) {
     const { response, payload } = await postAction(route, body);
     if (response.status === 409) {
       await loadState();
-      const latest = threadId ? threadRecords().find((item) => item.id === threadId) : null;
-      const target = findAnchorElement(latest?.anchor || anchor);
-      if (latest) showConversationThread(latest, target, { replyText: text, error: "Your message was not sent yet. Conversations changed, so they have been reloaded." });
-      else showNewConversation(target, anchor, text, "Your message was not sent yet. Conversations changed, so they have been reloaded.");
+      if (control.isConnected) addActionError(control, "Your message was not sent yet. Conversations changed, so they have been reloaded.");
       return;
     }
     if (!response.ok) return addActionError(control, payload.error || "Your reply could not be sent.");
+    textarea.value = "";
     replaceThreadState(payload);
-    await loadState();
-    const latest = threadRecords().find((item) => item.id === threadId) || threadRecords().filter((item) => sameAnchor(item.anchor, anchor)).at(-1);
+    await loadState({ force: true });
+    const latest = threadRecords().find((item) => item.id === threadId && threadIsOpen(item)) || threadRecords().filter((item) => sameAnchor(item.anchor, anchor) && threadIsOpen(item)).at(-1);
     if (latest) showConversationThread(latest, findAnchorElement(latest.anchor) || $("#conversation-count"));
   } catch (error) {
     addActionError(control, error.message || "Your reply could not be sent.");
   }
 }
 
-function showConversationThread(thread, element, { replyText = "", error = "" } = {}) {
+function showConversationThread(thread, element, { replyText = "", error = "", focus = true, popoverScrollTop = 0, messagesScrollTop = 0 } = {}) {
   if (!thread || !element) return;
   const popover = showActionPopover(element, thread.anchor?.label || "Conversation", (host) => {
     const messages = append(host, "div", null, "popover-messages");
     renderInlineThread(thread, messages);
     const reply = append(host, "textarea", null, "reply popover-text");
     reply.setAttribute("aria-label", "Reply to conversation");
+    reply.dataset.uiStateKey = `popover-thread:${thread.id}`;
     reply.placeholder = "Write a reply";
     reply.value = replyText;
     const feedback = append(host, "p", error, "action-error");
@@ -1322,7 +1432,13 @@ function showConversationThread(thread, element, { replyText = "", error = "" } 
     close.addEventListener("click", () => closeConversation(thread.id, close));
     actions.append(close);
   });
-  popover.querySelector("textarea")?.focus({ preventScroll: true });
+  popover.dataset.uiConversationMode = "thread";
+  popover.dataset.uiThreadId = String(thread.id);
+  popover.threadRecord = thread;
+  popover.scrollTop = popoverScrollTop;
+  const messages = popover.querySelector(".popover-messages");
+  if (messages) messages.scrollTop = messagesScrollTop;
+  if (focus) popover.querySelector("textarea")?.focus({ preventScroll: true });
 }
 
 async function retryNotification(threadId, control) {
@@ -1330,7 +1446,7 @@ async function retryNotification(threadId, control) {
     const { response, payload } = await postAction(`/api/threads/${encodeURIComponent(threadId)}/retry`, { revision: threadRevision() });
     if (!response.ok) return addActionError(control, payload.error || "The notification could not be sent again.");
     replaceThreadState(payload);
-    await loadState();
+    await loadState({ force: true });
     const thread = threadRecords().find((item) => item.id === threadId);
     if (thread) showConversationThread(thread, findAnchorElement(thread.anchor) || $("#conversation-count"));
   } catch (error) {
@@ -1346,12 +1462,19 @@ async function closeConversation(threadId, control) {
       return addActionError(control, "Conversations changed. Reloaded the latest list; close was not applied.");
     }
     if (!response.ok) return addActionError(control, payload.error || "The conversation could not be closed.");
-    closeActionPopover();
+    closeActionPopover({ applyHeld: false });
     replaceThreadState(payload);
-    await loadState();
+    await loadState({ force: true });
   } catch (error) {
     addActionError(control, error.message || "The conversation could not be closed.");
   }
+}
+
+function closePopoverIfThreadIsNotOpen(threads) {
+  const threadId = currentPopover?.dataset.uiThreadId;
+  if (!threadId) return;
+  const thread = valuesOf(threads).find((item) => item.id === threadId);
+  if (!thread || !threadIsOpen(thread)) closeActionPopover({ applyHeld: false });
 }
 
 function focusThread(thread) {
@@ -1382,8 +1505,7 @@ function renderConversations() {
     append(row, "span", `${thread.anchor?.label || "Conversation"} · ${messageList(thread).length} messages`);
     const openButton = makeButton("Open on the item", "text-button");
     openButton.addEventListener("click", () => {
-      $("#conversations-panel").hidden = true;
-      $("#conversation-count").setAttribute("aria-expanded", "false");
+      setConversationsPanelOpen(false);
       focusThread(thread);
     });
     row.append(openButton);
@@ -1399,8 +1521,9 @@ async function closeAllConversations(control) {
       return addActionError(control, "Conversations changed. Reloaded the latest list; close all was not applied.");
     }
     if (!response.ok) return addActionError(control, payload.error || "Conversations could not be closed.");
+    closePopoverIfThreadIsNotOpen(payload.threads);
     replaceThreadState(payload);
-    await loadState();
+    await loadState({ force: true });
   } catch (error) {
     addActionError(control, error.message || "Conversations could not be closed.");
   }
@@ -1411,7 +1534,7 @@ async function acknowledgeAddition(id, control) {
   try {
     const { response, payload } = await postAction("/api/acks", { id });
     if (!response.ok) return addActionError(control, payload.error || "The addition could not be acknowledged.");
-    await loadState();
+    await loadState({ force: true });
   } catch (error) {
     addActionError(control, error.message || "The addition could not be acknowledged.");
   }
@@ -1422,90 +1545,144 @@ async function acknowledgeAll(control) {
   try {
     const { response, payload } = await postAction("/api/acks/all", {});
     if (!response.ok) return addActionError(control, payload.error || "The additions could not be acknowledged.");
-    await loadState();
+    await loadState({ force: true });
   } catch (error) {
     addActionError(control, error.message || "The additions could not be acknowledged.");
   }
 }
 
-const decisionNotices = new Map();
-
-function showDecisionResult(area, body) {
-  const result = append(area, "div", null, "decision-result");
-  const groups = [
-    ["Done", body.done || []],
-    ["Failed", body.failed ? [`${body.failed.action} ${body.failed.reason}`] : []],
-    ["Not attempted", body.remaining || []],
-  ];
-  for (const [label, lines] of groups) {
-    if (!lines.length) continue;
-    append(result, "b", label);
-    const list = append(result, "ul");
-    for (const line of lines) append(list, "li", line);
-  }
-  if (body.refreshError) append(result, "p", body.refreshError, "action-error");
-  return result;
+function findDecisionArea(issueNumber, fallback) {
+  return [...document.querySelectorAll("[data-decision-issue]")].find((element) => Number(element.dataset.decisionIssue) === Number(issueNumber)) || fallback;
 }
 
-async function previewDecision(request, control, area) {
-  clearActionErrors(area);
-  area.querySelectorAll(".decision-preview, .decision-result").forEach((item) => item.remove());
-  if (state.config?.readOnly === true) return addActionError(control, readOnlyTitle());
-  if (request.action === "approve" && !request.milestone) return addActionError(control, "Choose a milestone before approving this proposal.");
-  if (request.action === "park" && !request.until) return addActionError(control, "Choose a milestone or the next planning before parking this proposal.");
-  if (request.action === "defer" && !request.reason) return addActionError(control, "Enter a reason before deferring this addition.");
-  try {
-    const { response, payload } = await postAction("/api/decisions", request);
-    if (!response.ok) return addActionError(control, payload.error || "The decision preview could not be prepared.");
-    const preview = append(area, "div", null, "decision-preview");
-    append(preview, "b", "This will change on GitHub:");
-    const list = append(preview, "ul");
-    for (const line of valuesOf(payload.preview)) append(list, "li", line);
-    const actions = append(preview, "div", null, "preview-actions");
-    const confirm = makeButton("Confirm", "button primary");
-    const cancel = makeButton("Cancel", "button");
-    cancel.addEventListener("click", () => preview.remove());
-    confirm.addEventListener("click", async () => {
-      confirm.disabled = true;
-      cancel.disabled = true;
-      try {
-        const result = await postAction("/api/decisions", { ...request, confirm: true });
-        if (!result.response.ok && !result.payload.done?.length) {
-          confirm.disabled = false;
-          cancel.disabled = false;
-          return addActionError(control, result.payload.error || "The confirmed decision could not be completed.");
-        }
-        const key = `${request.issue}:${request.action}`;
-        decisionNotices.set(key, result.payload);
-        preview.remove();
-        const resultArea = document.querySelector(`[data-decision-issue="${request.issue}"]`) || area;
-        if (result.payload.failed || result.payload.refreshError) showDecisionResult(resultArea, result.payload);
-        if (!result.payload.failed) await loadState();
-      } catch (error) {
-        confirm.disabled = false;
+function renderDecisionConfirmation(request, control, area) {
+  const confirm = append(area, "div", null, "decision-confirm");
+  append(confirm, "span", "Send this defer request to the roadmap maintainer?");
+  const actions = append(confirm, "div", null, "decision-confirm-actions");
+  const send = makeButton("Send to the maintainer", "button primary");
+  const cancel = makeButton("Cancel", "button");
+  cancel.addEventListener("click", () => {
+    confirm.remove();
+    maybeApplyHeldState();
+  });
+  send.addEventListener("click", async () => {
+    send.disabled = true;
+    cancel.disabled = true;
+    try {
+      const result = await postAction("/api/decisions", { ...request, revision: decisionRevision() });
+      if (!result.response.ok) {
+        send.disabled = false;
         cancel.disabled = false;
-        addActionError(control, error.message || "The confirmed decision could not be completed.");
+        const message = result.payload.error || "The decision request could not be sent.";
+        if (result.response.status === 409) await loadState();
+        return addActionError(findDecisionArea(request.issue, area), message);
       }
-    });
-    actions.append(confirm, cancel);
+      const currentArea = findDecisionArea(request.issue, area);
+      currentArea?.querySelectorAll(".decision-confirm").forEach((item) => item.remove());
+      const reason = currentArea?.querySelector(".defer-reason");
+      if (reason) reason.value = "";
+      replaceDecisionState(result.payload);
+      await loadState({ force: true });
+    } catch (error) {
+      send.disabled = false;
+      cancel.disabled = false;
+      addActionError(findDecisionArea(request.issue, area), error.message || "The decision request could not be sent.");
+    }
+  });
+  actions.append(send, cancel);
+}
+
+async function sendDecisionRequest(request, control, area) {
+  clearActionErrors(area);
+  area.querySelectorAll(".decision-confirm").forEach((item) => item.remove());
+  if (state.config?.readOnly === true) return addActionError(control, readOnlyTitle());
+  if (request.action === "defer" && !request.reason) return addActionError(control, "Enter a reason before deferring this addition.");
+  renderDecisionConfirmation(request, control, area);
+}
+
+async function withdrawDecisionRequest(request, control, area) {
+  control.disabled = true;
+  try {
+    const { response, payload } = await postAction(`/api/decisions/${request.id}/withdraw`, { revision: decisionRevision() });
+    if (!response.ok) {
+      if (response.status === 409) await loadState();
+      return addActionError(findDecisionArea(request.issue, area), payload.error || "The decision request could not be withdrawn.");
+    }
+    clearDecisionDrafts(request.issue);
+    replaceDecisionState(payload);
+    await loadState({ force: true });
   } catch (error) {
-    addActionError(control, error.message || "The decision preview could not be prepared.");
+    control.disabled = false;
+    addActionError(findDecisionArea(request.issue, area), error.message || "The decision request could not be withdrawn.");
   }
+}
+
+async function retryDecisionRequest(request, control, area) {
+  control.disabled = true;
+  try {
+    const { response, payload } = await postAction(`/api/decisions/${request.id}/retry`, { revision: decisionRevision() });
+    if (!response.ok) {
+      if (response.status === 409) await loadState();
+      return addActionError(findDecisionArea(request.issue, area), payload.error || "The notification could not be sent again.");
+    }
+    replaceDecisionState(payload);
+    await loadState({ force: true });
+  } catch (error) {
+    control.disabled = false;
+    addActionError(findDecisionArea(request.issue, area), error.message || "The notification could not be sent again.");
+  }
+}
+
+function conversationBadgePosition(element) {
+  const rect = element.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const visible = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+  for (let parent = element.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+    const style = window.getComputedStyle(parent);
+    const clipX = /^(auto|scroll|hidden|clip)$/.test(style.overflowX);
+    const clipY = /^(auto|scroll|hidden|clip)$/.test(style.overflowY);
+    if (!clipX && !clipY) continue;
+    const bounds = parent.getBoundingClientRect();
+    const left = bounds.left + parent.clientLeft;
+    const top = bounds.top + parent.clientTop;
+    if (clipX) {
+      visible.left = Math.max(visible.left, left);
+      visible.right = Math.min(visible.right, left + parent.clientWidth);
+    }
+    if (clipY) {
+      visible.top = Math.max(visible.top, top);
+      visible.bottom = Math.min(visible.bottom, top + parent.clientHeight);
+    }
+  }
+  const header = document.querySelector(".top");
+  if (header) visible.top = Math.max(visible.top, header.getBoundingClientRect().bottom);
+  const intersection = {
+    left: Math.max(rect.left, visible.left),
+    top: Math.max(rect.top, visible.top),
+    right: Math.min(rect.right, visible.right),
+    bottom: Math.min(rect.bottom, visible.bottom),
+  };
+  const size = 22;
+  if (intersection.right <= intersection.left || intersection.bottom <= intersection.top || visible.right - visible.left < size || visible.bottom - visible.top < size) return null;
+  return {
+    left: Math.min(Math.max(rect.right - 23, visible.left), visible.right - size),
+    top: Math.min(Math.max(rect.top + 4, visible.top), visible.bottom - size),
+  };
 }
 
 function decorateConversationBadges() {
   document.querySelectorAll(".conversation-marker").forEach((marker) => marker.remove());
   if (printMode) return;
   for (const element of document.querySelectorAll("[data-anchor]")) {
-    const rect = element.getBoundingClientRect();
-    if (!rect.width || !rect.height) continue;
+    const position = conversationBadgePosition(element);
+    if (!position) continue;
     const thread = threadRecords().filter((item) => threadIsOpen(item) && sameAnchor(item.anchor, anchorData(element))).at(-1);
     if (!thread) continue;
     const badge = makeButton(String(messageList(thread).length), `conversation-marker ${thread.state === "answered" ? "answered" : ""}`.trim());
     badge.setAttribute("aria-label", `Open conversation with ${messageList(thread).length} messages`);
     badge.title = `${messageList(thread).length} messages`;
-    badge.style.left = `${Math.max(4, Math.min(rect.right - 23, window.innerWidth - 30))}px`;
-    badge.style.top = `${Math.max(4, rect.top + 4)}px`;
+    badge.style.left = `${position.left}px`;
+    badge.style.top = `${position.top}px`;
     badge.anchorTarget = element;
     badge.addEventListener("click", (event) => {
       event.preventDefault();
@@ -1553,14 +1730,14 @@ function repositionConversationBadges() {
       badge.remove();
       continue;
     }
-    const rect = element.getBoundingClientRect();
-    if (!rect.width || !rect.height) {
+    const position = conversationBadgePosition(element);
+    if (!position) {
       badge.hidden = true;
       continue;
     }
     badge.hidden = false;
-    badge.style.left = `${Math.max(4, Math.min(rect.right - 23, window.innerWidth - 30))}px`;
-    badge.style.top = `${Math.max(4, rect.top + 4)}px`;
+    badge.style.left = `${position.left}px`;
+    badge.style.top = `${position.top}px`;
   }
   positionActionPopover();
 }
@@ -1595,10 +1772,7 @@ document.addEventListener("click", handleCommentClick, true);
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     if (currentPopover) closeActionPopover();
-    else if (!$("#conversations-panel").hidden) {
-      $("#conversations-panel").hidden = true;
-      $("#conversation-count").setAttribute("aria-expanded", "false");
-    }
+    else if (conversationsPanelOpen) setConversationsPanelOpen(false);
     return;
   }
   if (commentMode && !printMode && (event.key === "Enter" || event.key === " ") && event.target instanceof Element) {
@@ -1624,9 +1798,7 @@ $("#browse-mode").addEventListener("click", () => setCommentMode(false));
 $("#comment-mode").addEventListener("click", () => setCommentMode(true));
 $("#finish-comment-mode").addEventListener("click", () => setCommentMode(false));
 $("#conversation-count").addEventListener("click", () => {
-  const panel = $("#conversations-panel");
-  panel.hidden = !panel.hidden;
-  $("#conversation-count").setAttribute("aria-expanded", String(!panel.hidden));
+  setConversationsPanelOpen(!conversationsPanelOpen);
 });
 $("#close-all-conversations").addEventListener("click", (event) => closeAllConversations(event.currentTarget));
 window.addEventListener("scroll", repositionConversationBadges, true);
@@ -1697,7 +1869,65 @@ function renderSection(name, selector, renderContent) {
   $("#app").dataset.sectionErrors = String(sectionErrors);
 }
 
-function render() {
+function captureViewState() {
+  const scrollers = [...document.querySelectorAll("*")]
+    .filter((element) => element.scrollTop !== 0 || element.scrollLeft !== 0)
+    .map((element) => ({ element, top: element.scrollTop, left: element.scrollLeft }));
+  return {
+    scrollX: window.scrollX,
+    scrollY: window.scrollY,
+    scrollers,
+  };
+}
+
+function captureEditableDrafts() {
+  assertTextEntryKeys();
+  return textEntryElements()
+    .filter((field) => textEntryValue(field) !== "")
+    .map((field) => ({ key: textEntryKey(field), value: textEntryValue(field) }));
+}
+
+function restoreEditableDrafts(drafts) {
+  if (!drafts?.length) return;
+  const fields = new Map(textEntryElements().map((field) => [textEntryKey(field), field]));
+  for (const draft of drafts) {
+    const field = fields.get(draft.key);
+    if (field) setTextEntryValue(field, draft.value);
+  }
+}
+
+function restoreViewState(viewState) {
+  if (!viewState || printMode) return;
+  setConversationsPanelOpen(conversationsPanelOpen);
+  for (const saved of viewState.scrollers) {
+    if (!saved.element.isConnected) continue;
+    saved.element.scrollTop = saved.top;
+    saved.element.scrollLeft = saved.left;
+  }
+  window.scrollTo(viewState.scrollX, viewState.scrollY);
+}
+
+function refreshOpenThreadPopover() {
+  if (currentPopover?.dataset.uiConversationMode !== "thread") return;
+  const thread = threadRecords().find((item) => item.id === currentPopover.dataset.uiThreadId);
+  if (!thread) return;
+  const messages = currentPopover.querySelector(".popover-messages");
+  if (messages) {
+    messages.replaceChildren();
+    renderInlineThread(thread, messages);
+  }
+  const title = thread.anchor?.label || "Conversation";
+  currentPopover.setAttribute("aria-label", title);
+  const heading = currentPopover.querySelector(".action-popover-heading");
+  if (heading) heading.textContent = title;
+  currentPopover.threadRecord = thread;
+}
+
+function render({ preservePopover = false, drafts = null } = {}) {
+  const viewState = printMode ? null : captureViewState();
+  const previousPopoverAnchor = preservePopover ? anchorData(currentPopoverAnchor) : null;
+  if (!printMode && !preservePopover) closeActionPopover({ restoreFocus: false, applyHeld: false });
+  if (!printMode) pruneEntryRowStates();
   sectionErrors = 0;
   $("#app").dataset.sectionErrors = "0";
   renderSection("header", ".top", renderHeader);
@@ -1708,6 +1938,7 @@ function render() {
   renderSection("map", "#map-view", renderMap);
   renderSection("queue", "#queue-view", renderQueue);
   renderSection("proposed", "#proposed-view", renderProposed);
+  assertTextEntryKeys();
   $("#app").dataset.ready = "true";
   if (printMode) {
     $("#home-view").hidden = false;
@@ -1718,17 +1949,83 @@ function render() {
   else selectView(selectedView);
   if (!printMode) {
     syncAnchorTabStops();
+    restoreViewState(viewState);
+    restoreEditableDrafts(drafts);
+    if (preservePopover && currentPopover) {
+      refreshOpenThreadPopover();
+      const thread = currentPopover.dataset.uiConversationMode === "thread"
+        ? threadRecords().find((item) => item.id === currentPopover.dataset.uiThreadId)
+        : null;
+      const wantedAnchor = thread?.anchor || (() => {
+        try { return JSON.parse(currentPopover.dataset.uiAnchor || "null"); }
+        catch { return previousPopoverAnchor; }
+      })() || previousPopoverAnchor;
+      currentPopoverAnchor = findAnchorElement(wantedAnchor) || $("#conversation-count");
+      positionActionPopover();
+    }
     decorateConversationBadges();
   }
 }
 
-async function loadState() {
+function setRefreshNotice(visible) {
+  $("#refresh-notice").hidden = !visible;
+}
+
+function hasOpenWork() {
+  const isDrawn = (element) => element.isConnected && !element.hidden && element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden";
+  if ([...document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [popover]:popover-open, .decision-confirm')].some(isDrawn)) return true;
+  if ([...document.querySelectorAll(".action-error")].some((item) => isDrawn(item) && item.textContent.trim())) return true;
+  const activeElement = document.activeElement;
+  return textEntryElements().some((field) => textEntryValue(field) !== "" || field === activeElement || field.contains(activeElement));
+}
+
+function applyStatePayload(payload, { preserveOpenWork = false } = {}) {
+  const nextState = preserveNewerLocalStores(payload);
+  clearCompletedDecisionDrafts(state, nextState);
+  state = nextState;
+  $("#load-error").hidden = true;
+  render({
+    preservePopover: preserveOpenWork,
+    drafts: captureEditableDrafts(),
+  });
+}
+
+function applyHeldState({ preserveOpenWork = false } = {}) {
+  if (!heldStatePayload) return;
+  const payload = heldStatePayload;
+  heldStatePayload = null;
+  setRefreshNotice(false);
+  applyStatePayload(payload, { preserveOpenWork });
+}
+
+function maybeApplyHeldState() {
+  if (!heldStatePayload || hasOpenWork()) return;
+  applyHeldState();
+}
+
+function queueHeldStateCheck() {
+  queueMicrotask(maybeApplyHeldState);
+}
+
+document.addEventListener("input", queueHeldStateCheck);
+document.addEventListener("focusout", queueHeldStateCheck);
+
+$("#refresh-held-state").addEventListener("click", () => applyHeldState({ preserveOpenWork: true }));
+
+async function loadState({ force = false } = {}) {
+  const sequence = ++stateLoadSequence;
   const response = await fetch("/api/state", { headers: { Accept: "application/json" } });
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error || `Could not load roadmap state (${response.status}).`);
-  state = payload;
-  $("#load-error").hidden = true;
-  render();
+  if (sequence !== stateLoadSequence) return;
+  if (!force && state && hasOpenWork()) {
+    heldStatePayload = payload;
+    setRefreshNotice(true);
+    return;
+  }
+  heldStatePayload = null;
+  setRefreshNotice(false);
+  applyStatePayload(payload);
 }
 
 $("#collapse-briefing").addEventListener("click", (event) => {

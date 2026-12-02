@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { atomicWrite, outsideGit, readJson } from "./store.mjs";
+import { clockTimestamp, systemClock } from "./clock.mjs";
 
 export const THREAD_STATES = Object.freeze(["sent", "seen", "answered", "closed"]);
 export const ANCHOR_KINDS = Object.freeze([
@@ -91,18 +92,16 @@ function newId() {
   return crypto.randomBytes(16).toString("hex");
 }
 
-function timestamp() {
-  return new Date().toISOString();
-}
+function timestamp(now) { return clockTimestamp(now); }
 
 export function readThreads(directory) {
   return clone(readStore(directory));
 }
 
-export function createThread(directory, { anchor, text }, expectedRevision) {
+export function createThread(directory, { anchor, text }, expectedRevision, now = systemClock) {
   const cleanAnchor = validateAnchor(anchor);
   const message = validateMessage(text);
-  const at = timestamp();
+  const at = timestamp(now);
   const thread = {
     id: newId(),
     anchor: cleanAnchor,
@@ -118,7 +117,7 @@ export function createThread(directory, { anchor, text }, expectedRevision) {
   return { revision: result.revision, thread: clone(thread) };
 }
 
-export function addMessage(directory, threadId, { author, text }, expectedRevision) {
+export function addMessage(directory, threadId, { author, text }, expectedRevision, now = systemClock) {
   if (!["operator", "maintainer"].includes(author))
     fail("Message author must be operator or maintainer.");
   const message = validateMessage(text);
@@ -126,7 +125,7 @@ export function addMessage(directory, threadId, { author, text }, expectedRevisi
     const thread = findThread(store, threadId);
     if (thread.state === "closed" && author !== "operator")
       fail("A closed thread can only be reopened by an operator message.", 409);
-    const at = timestamp();
+    const at = timestamp(now);
     const added = { id: newId(), author, text: message, createdAt: at };
     thread.messages.push(added);
     thread.state = author === "operator" ? "sent" : "answered";
@@ -140,11 +139,11 @@ export function addMessage(directory, threadId, { author, text }, expectedRevisi
   return { revision: result.revision, thread: clone(result.thread) };
 }
 
-export function markThreadSeen(directory, threadId, expectedRevision) {
-  return markThreadsSeen(directory, [threadId], expectedRevision);
+export function markThreadSeen(directory, threadId, expectedRevision, now = systemClock) {
+  return markThreadsSeen(directory, [threadId], expectedRevision, now);
 }
 
-export function markThreadsSeen(directory, threadIds, expectedRevision) {
+export function markThreadsSeen(directory, threadIds, expectedRevision, now = systemClock) {
   if (!Array.isArray(threadIds)) fail("Thread IDs must be an array.");
   const uniqueIds = [...new Set(threadIds)];
   const result = saveChange(directory, expectedRevision, (store) => {
@@ -153,31 +152,31 @@ export function markThreadsSeen(directory, threadIds, expectedRevision) {
     if (!unseen.length) return { changed: false, thread: threads[0] || null };
     for (const thread of unseen) {
       thread.state = "seen";
-      thread.updatedAt = timestamp();
+      thread.updatedAt = timestamp(now);
     }
     return { thread: unseen[0] };
   });
   return { revision: result.revision, threads: clone(result.threads), changed: result.changed };
 }
 
-export function closeThread(directory, threadId, expectedRevision) {
+export function closeThread(directory, threadId, expectedRevision, now = systemClock) {
   const result = saveChange(directory, expectedRevision, (store) => {
     const thread = findThread(store, threadId);
     if (thread.state === "closed") return { changed: false, thread };
     thread.state = "closed";
-    thread.updatedAt = timestamp();
+    thread.updatedAt = timestamp(now);
     return { thread };
   });
   return { revision: result.revision, thread: clone(result.thread) };
 }
 
-export function closeAllThreads(directory, expectedRevision) {
+export function closeAllThreads(directory, expectedRevision, now = systemClock) {
   const result = saveChange(directory, expectedRevision, (store) => {
     const open = store.threads.filter((thread) => thread.state !== "closed");
     if (!open.length) return { changed: false };
     for (const thread of open) {
       thread.state = "closed";
-      thread.updatedAt = timestamp();
+      thread.updatedAt = timestamp(now);
     }
     return { changed: true };
   });

@@ -14,8 +14,9 @@ An unknown route returns `404`, and a known route with another method returns `4
 Invalid request bodies return `400` with a one-sentence error naming the field.
 Storage errors retain their status when provided and otherwise return `400`.
 
-`GET /api/state` returns the saved snapshot, config, briefing, notes, Queue state, acknowledgements, and conversations.
+`GET /api/state` returns the saved snapshot, config, briefing, notes, Queue state, acknowledgements, conversations, and decision requests.
 The `threads` field has `{ "threads": [...], "revision": N }`, matching the thread action responses.
+The `decisions` field has `{ "decisions": [...], "revision": N }`.
 The `unacknowledged` field has `{ "blockerFix": [...], "other": [...] }`, matching the acknowledgement action responses.
 Successful state changes announce an event so every open page reloads its saved state.
 
@@ -49,32 +50,36 @@ The success body has `{ "acknowledged": [...], "unacknowledged": { "blockerFix":
 `POST /api/acks/all` accepts an empty JSON body or `{}`.
 It returns the acknowledged ids and the remaining unacknowledged additions in the same split shape.
 
-## Decision route
+## Defer request routes
 
-`POST /api/decisions` accepts `approve`, `park`, `decline`, `bring_back`, or `defer` as its action.
-Every decision includes a positive `issue` number from the saved snapshot.
-`approve` requires a positive `milestone` number.
-`park` requires `until` to be a positive milestone number or the string `planning`.
-`defer` requires a non-empty `reason`.
-`confirm` is optional and must be a boolean when supplied.
+`POST /api/decisions` accepts only `action: "defer"` with a positive `issue` number from the saved snapshot, a non-empty `reason`, and the current decision request `revision`.
+Any other action returns `400` and tells the caller to use the conversation.
+The route validates that the issue is an unacknowledged addition whose approval is `approved` or `blocker_fix`, and refuses a read-only project with `403`.
+An ineligible issue returns `409`, and a stale revision returns `409`.
+Only one defer request in `requested` state can exist per issue.
+The route stores the request in `decisions.json` and returns `{ "decisions": [...], "revision": N, "delivery": { "delivered": true, "reason": null } }`.
+The response remains successful when notification is missing, fails, or times out, and `delivery.delivered` is false with a reason.
+The notification line is `Ready Room: new decision on "<issue title>". Run: ready-room decisions --project NAME`.
+Notification input includes no conversation message text or server credential.
+The page asks for a deferral reason, then presents one confirmation with Cancel.
+The page never calls `gh`, the write executor, or the configured snapshot refresh when recording a defer request.
 
-An absent or false `confirm` returns a plain-language preview and does not call the injected command runner.
-Only `confirm: true` executes GitHub reads and writes through the existing write executor.
-The page displays the preview as a list titled `This will change on GitHub:` and sends the confirmed request only after the operator chooses Confirm.
-A read-only project returns `403`, and an ineligible issue returns `409`.
-Partial execution returns `502` with `done`, `failed`, and `remaining` lists so the page can report what changed, what failed, and what was not attempted.
-Preview lines use sanitized issue titles from the saved snapshot.
+`POST /api/decisions/ID/withdraw` takes the current decision request revision and changes a waiting request to `withdrawn`.
+`POST /api/decisions/ID/retry` takes the current revision and sends an undelivered waiting request notification again without adding a second request.
+Both routes return the updated decisions list and revision, and a stale revision returns `409`.
+The page reports `Requested: defer. Waiting for the roadmap maintainer.` with Withdraw while a defer request waits.
+It can also show Done, Failed, and Not delivered states for that request.
 
-`approve` and `park` require an issue in the snapshot's `proposed` list.
-`decline` accepts an issue in either the `proposed` or `parked` list.
-`bring_back` requires an issue in the snapshot's `parked` list.
-`defer` requires an unacknowledged item or entry addition whose issue is approved or a blocker fix.
+Proposal outcomes are discussed in the conversation and recorded directly by the roadmap maintainer with `ready-room approve`, `ready-room park`, `ready-room decline`, or `ready-room bring-back`.
+Those commands do not call this route.
 
 ## Roles and effects
 
-The operator uses the page to browse the roadmap, comment on anchored details, reply to conversations, acknowledge additions, and decide what happens to proposals.
+The operator uses the page to read the roadmap, comment on anchored details, reply to conversations, acknowledge additions, and ask to defer an unacknowledged addition.
+The page never writes to GitHub; only the roadmap maintainer's outcome commands record proposal outcomes in GitHub.
+The roadmap maintainer reviews defer requests with `ready-room decisions --project trailhead` and carries one out with `ready-room decide ID --project trailhead`.
 The maintainer reviews operator messages with `ready-room inbox --project trailhead` and replies with `ready-room reply THREAD -`.
 The orchestrator registers work through the documented GitHub contract and command line.
 Conversation and acknowledgement routes write only to the project's local state directory.
 Notification input contains the anchor label and inbox command, never the operator message text.
-After a confirmed decision makes at least one GitHub change, the configured refresh function saves a fresh snapshot and the server announces the state change.
+Successful local changes announce an event so open pages reload their saved state.
