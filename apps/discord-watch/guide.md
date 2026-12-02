@@ -159,6 +159,8 @@ For a cross-workspace move, add `--from-workspace RETIRED_WORKSPACE_UUID` to bot
 If the surface changed too, include `--from-surface RETIRED_PANE_UUID`.
 The current exact native process and unique current CMUX projection must agree on the destination.
 If the surface is unchanged, the complete projection must show that surface only in the destination workspace.
+The preview counts exact post-cutoff inbox records that CMUX still shows on that moved surface.
+Their fingerprints are part of the approved digest, so the owner can receipt those messages even when their native metadata retains the previous workspace ID.
 If the surface changed, CMUX must also prove that the old surface is absent.
 Another enrollment on the destination or an incomplete inventory holds the operation.
 

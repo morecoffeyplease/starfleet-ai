@@ -338,6 +338,11 @@ class CustodyAdoptionTests(unittest.TestCase):
                  "projections": [{"panel_id": SURFACE, "workspace_id": workspace}]}
         self.cmux.command = mock.Mock(return_value={
             "truncated": False, "owner_availability": {"agent_sessions": "available"}, "items": [moved]})
+        message = {"id": str(uuid.uuid4()).upper(), "recipient_surface_id": SURFACE,
+                   "recipient_workspace_id": WORKSPACE, "sender_surface_id": str(uuid.uuid4()).upper(),
+                   "sender_workspace_id": str(uuid.uuid4()).upper(), "sender_name": "fixture-peer",
+                   "created_at": 120.0, "body": "synthetic pending native inbox message"}
+        self.cmux.messages = mock.Mock(return_value=[message])
         state = self.hailing / "config.json"
         before = state.read_bytes()
         with self.assertRaisesRegex(ValueError, "workspace changed"):
@@ -353,10 +358,15 @@ class CustodyAdoptionTests(unittest.TestCase):
         self.assertEqual(preview["old_owner_tuple"]["workspace"], WORKSPACE)
         self.assertEqual(preview["current_owner_tuple"]["workspace"], workspace)
         self.assertEqual(preview["current_owner_tuple"]["started_at"], self.old["started_at"])
+        self.assertEqual(preview["resource_summaries"]["hailing"]["recoverable_inbox_messages"], 1)
         applied = adoption.run(self.app, self._namespace("apply", plan_digest=preview["plan_digest"]))
         self.assertEqual(applied["state"], "complete")
         self.assertEqual(json.loads(state.read_text())["targets"], [{**self.old, "workspace": workspace}])
         self.cmux.binding.assert_called_with(mock.ANY, require_codex_caller=True)
+        monitor = hf.Monitor(self.hailing, cmux=self.cmux)
+        rebound = {**self.old, "workspace": workspace}
+        self.assertEqual(monitor.source_messages(rebound, [message, {**message, "body": "changed"}]),
+                         [message])
         with contextlib.closing(adoption._ro(self.hailing / "receipts.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM acknowledgements").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT workspace FROM timers WHERE id=?", (self.due_timer,)).fetchone()[0],

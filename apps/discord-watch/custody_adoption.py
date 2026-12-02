@@ -326,6 +326,14 @@ def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, fr
         "history_digest": history_digest, "cutoff": hailing_target["cutoff"],
         "old_target": hailing_target, "new_target": new_hailing_target,
         "summary": hailing_summary}
+    if from_workspace and current_target["surface"] == old_target["surface"]:
+        monitor = hf.Monitor(app.hailing_state, cmux=app.cmux_factory())
+        visible = monitor.cmux.messages(current_target)
+        carried = monitor.source_messages(hailing_target, visible)
+        hailing["recovered_inbox_sources"] = {
+            hf.identity(message["id"]): monitor.inbox_message_fingerprint(message) for message in carried
+        }
+        hailing_summary["recoverable_inbox_messages"] = len(hailing["recovered_inbox_sources"])
     threads = []
     if thread_ids:
         require(watch_db_path.is_file() and not watch_db_path.is_symlink(),

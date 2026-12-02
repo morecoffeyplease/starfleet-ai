@@ -1143,12 +1143,49 @@ class Monitor:
                            (outcome, int(attempted), detail[:500], session, target["started_at"], event_key))
         return self.attention_result(outcome, attempted, detail, event_key)
 
+    @staticmethod
+    def inbox_message_fingerprint(message):
+        fields = ("id", "body", "sender_surface_id", "sender_workspace_id", "sender_name",
+                  "recipient_surface_id", "recipient_workspace_id", "created_at", "in_reply_to")
+        payload = json.dumps([message.get(key) for key in fields], ensure_ascii=False,
+                             separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def recovered_inbox_sources(self, target):
+        path = self.directory / "receipts.sqlite3"
+        if not path.is_file() or path.is_symlink():
+            return {}
+        try:
+            with contextlib.closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro",
+                                                    uri=True, timeout=1)) as db:
+                rows = db.execute("SELECT plan_json,plan_digest FROM custody_adoption_operations "
+                                  "WHERE state='complete'").fetchall()
+        except (sqlite3.Error, OSError):
+            return {}
+        sources = {}
+        for payload, digest in rows:
+            if hashlib.sha256(payload.encode("utf-8")).hexdigest() != digest:
+                continue
+            plan = json.loads(payload)
+            owner = plan.get("current_owner", {})
+            if all(owner.get(key) == target[key] for key in
+                   ("harness", "session", "surface", "workspace", "started_at")):
+                sources.update(plan.get("hailing", {}).get("recovered_inbox_sources", {}))
+        return sources
+
     def source_messages(self, target, messages):
         sources = []
+        recovered = None
         for message in messages:
-            if str(message.get("recipient_surface_id") or "").upper() != target["surface"] or \
-                    str(message.get("recipient_workspace_id") or "").upper() != target["workspace"]:
+            if str(message.get("recipient_surface_id") or "").upper() != target["surface"]:
                 continue
+            moved = str(message.get("recipient_workspace_id") or "").upper() != target["workspace"]
+            if moved:
+                if recovered is None:
+                    recovered = self.recovered_inbox_sources(target)
+                fingerprint = recovered.get(str(message.get("id") or "").upper())
+                if fingerprint is None or fingerprint != self.inbox_message_fingerprint(message):
+                    continue
             # Never treat our own reminders or outbound messages as an inbound request.
             if message.get("sender_name") == "hailing-frequencies" or \
                     str(message.get("sender_surface_id") or "").upper() == target["surface"]:
@@ -1156,7 +1193,7 @@ class Monitor:
             identity(message["id"])
             created = message.get("created_at")
             require(type(created) in (int, float) and math.isfinite(created), "Malformed message timestamp")
-            if created < max(target["started_at"], target["cutoff"]):
+            if not moved and created < max(target["started_at"], target["cutoff"]):
                 continue
             sources.append(message)
         return sources
