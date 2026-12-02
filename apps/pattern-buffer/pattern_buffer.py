@@ -339,6 +339,9 @@ Ask before changing product behavior or scope.
 - Ask your parent orchestrator for more agents (incl. research and review) unless this task explicitly delegates that authority; delegation still follows current Model Preferences role choices, reviewer count and advanced-review permission.
 - Reproduce reported bugs before editing code.
 - Verify completed changes through the user's path.
+- For date, time and money assertions, derive the expected value from the fixture and governing rule, independently of the product formatter, and assert it as a literal.
+Pin the clock when the result depends on now, and choose distinct dates, months, or viewer and item time zones when they would expose an incorrect result.
+- When an end-to-end failure is a test defect, cite the applicable pattern from the repository's testing guide in the repair or add the missing guidance there.
 
 # orchestrator
 **Before resuming**
