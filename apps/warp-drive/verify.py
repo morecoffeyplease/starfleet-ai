@@ -3681,6 +3681,74 @@ def test_stopped_unknown_release(temp):
               "retry changed the release or launch history")
 
 
+def test_cross_workspace_completion_wake(temp):
+    state = temp / "cross-workspace-warp"
+    hailing = temp / "cross-workspace-hailing"
+    hailing.mkdir()
+    worktree = temp / "cross-workspace-worktree"
+    worktree.mkdir()
+    owner = {"harness": "codex", "session": uuid_text(), "surface": uuid_text(),
+             "workspace": uuid_text(), "started_at": 1.0}
+    destination = {**owner, "surface": uuid_text(), "workspace": uuid_text(), "started_at": 2.0}
+    plan = {"from_workspace": owner["workspace"], "old_owner_tuple": owner,
+            "current_owner_tuple": destination}
+    payload = json.dumps(plan, sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha256(payload.encode()).hexdigest()
+    with contextlib.closing(sqlite3.connect(hailing / "receipts.sqlite3")) as db, db:
+        db.execute("CREATE TABLE custody_adoption_operations "
+                   "(plan_json TEXT, plan_digest TEXT, apply_started_at REAL, state TEXT)")
+        db.execute("INSERT INTO custody_adoption_operations VALUES (?, ?, ?, 'complete')",
+                   (payload, digest, 12.0))
+    worktree_id = uuid_text()
+    first, second = uuid_text(), uuid_text()
+    metadata = worktree.stat()
+    with contextlib.closing(warp_drive.connect(state)) as db, warp_drive.immediate_transaction(db):
+        db.execute("INSERT INTO worktrees(id,path,device,inode,order_position,created_at) VALUES (?,?,?,?,?,?)",
+                   (worktree_id, str(worktree), metadata.st_dev, metadata.st_ino, 0, 1.0))
+        for seq, request, finished_at in [(1, first, 11.0), (2, second, 13.0)]:
+            db.execute("""INSERT INTO reservations
+                (id,request_key,content_sha256,sequence,worktree_id,repo,worktree_path,
+                 owner_harness,owner_session,owner_surface,size,family,workers,expected_runtime,
+                 command_json,state,created_at,eligible_at,outcome,exit_code,ended_at,lease_active,wake_status)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (request, request, request, seq, worktree_id, str(worktree), str(worktree),
+                 owner["harness"], owner["session"], owner["surface"], "light", "verify", 1, 60,
+                 '["python3","-c","pass"]', "finished", 1.0, 1.0, "succeeded", 0, finished_at, 0, "pending"))
+    item = {"placement": {"kind": "local"}, "freshness": {"state": "current"},
+            "agents": [{"kind": "codex", "session_id": owner["session"], "state": "idle"}],
+            "projections": [{"panel_id": destination["surface"], "workspace_id": destination["workspace"]}]}
+    inventory = {"truncated": True, "owner_availability": {"agent_sessions": "available"}, "items": [item]}
+    messages = []
+
+    def run(args, **_kwargs):
+        if args[1:3] == ["--json", "current"]:
+            return subprocess.CompletedProcess(args, 0, json.dumps(inventory), "")
+        messages.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    sender = uuid_text()
+    with patch.object(warp_drive, "hailing_state_dir", return_value=hailing), \
+            patch.object(warp_drive.subprocess, "run", side_effect=run):
+        check(not warp_drive.dispatch_pending_completions(state, [destination], "fake-cmux", sender),
+              "a truncated inventory allowed a recovered completion")
+        inventory["truncated"] = False
+        inventory["items"].append(item)
+        check(not warp_drive.dispatch_pending_completions(state, [destination], "fake-cmux", sender),
+              "a competing projection allowed a recovered completion")
+        inventory["items"].pop()
+        warp_drive.dispatch_pending_completions(state, [destination], "fake-cmux", sender)
+        warp_drive.dispatch_pending_completions(state, [destination], "fake-cmux", sender)
+    check(len(messages) == 1 and messages[0][3] == destination["surface"] and second in messages[0][4],
+          "only the future completion should use the recovered destination once")
+    with contextlib.closing(warp_drive.connect(state)) as db:
+        historical = warp_drive.current_request(db, first)
+        moved = warp_drive.current_request(db, second)
+        check(historical["wake_status"] == "pending" and moved["wake_status"] == "queued",
+              "recovery changed historical wake state or failed to queue the future completion")
+        check(moved["owner_surface"] == owner["surface"] and moved["outcome"] == "succeeded",
+              "routing changed reservation ownership or completion evidence")
+
+
 def test_transferred_completion_wake(temp):
     state = temp / "transfer-state"
     old_owner = {"harness": "codex", "session": uuid_text(), "surface": uuid_text()}
@@ -4321,6 +4389,7 @@ def main():
             test_ignored_sigchld_preserves_child_exit(temp)
             test_stopped_unknown_release(temp)
             test_transferred_completion_wake(temp)
+            test_cross_workspace_completion_wake(temp)
             test_missing_owner_completion_route_diagnostics_and_recovery(temp)
             test_completion_backlog_connection_bound(temp)
             test_notification_send_pacing(temp)
