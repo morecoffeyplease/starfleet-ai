@@ -225,3 +225,8 @@ Do not widen permissions or impersonate another session to get past a denial.
 ## Read more
 
 See the Hailing Frequencies README sections on [installation](https://github.com/morecoffeyplease/starfleet-ai/blob/main/apps/hailing-frequencies/README.md#install-without-activating), [session enrollment](https://github.com/morecoffeyplease/starfleet-ai/blob/main/apps/hailing-frequencies/README.md#enroll-exact-sessions), and [delivery safeguards](https://github.com/morecoffeyplease/starfleet-ai/blob/main/apps/hailing-frequencies/README.md#delivery-and-safeguards).
+
+## Fleet Operations disk monitoring
+
+The existing sending worker can sample one filesystem per instance and alert the exact enrolled Fleet Coordinator.
+Run `hailing-frequencies fleet-operations guide --print` for setup, threshold, health and recovery.

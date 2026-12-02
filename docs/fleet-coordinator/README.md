@@ -1,5 +1,6 @@
-# Fleet Coordinator
+# Fleet Operations
 
+Fleet Operations is the toolkit for the Fleet Coordinator role.
 A Fleet Coordinator manages work across agent lanes on behalf of the operator who owns the roadmap.
 The coordinator keeps ownership, dependencies, handoffs, and status visible.
 Lane owners are accountable for implementation, review, verification, and readiness under their existing permissions.
@@ -60,6 +61,12 @@ Read the installed files or ask the harness to list its skills to check discover
 Re-run the same installer to update the Starfleet-owned copies.
 To remove the skills, remove the installed `fleet-handoff/SKILL.md` and `fleet-status/SKILL.md` you own.
 Installation creates no session registration, hook, worker, or assignment.
+
+## Monitor Fleet disk space
+
+Use the existing [Hailing Frequencies worker](../../apps/hailing-frequencies/guide.md) and configure one monitored filesystem from the exact enrolled coordinator.
+Print the installed Fleet Operations guide with `hailing-frequencies fleet-operations guide --print`.
+The [disk monitoring guide](../../apps/hailing-frequencies/fleet-operations.md) covers the 10 GB default, instance override, worker startup, health and cleanup response.
 
 ## Operate the fleet
 

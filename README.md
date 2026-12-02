@@ -95,7 +95,7 @@ Implementers follow their parent's dispatch and task-replay instructions instead
 
 ## Fleet Coordinator
 
-Use the [Fleet Coordinator guide](docs/fleet-coordinator/README.md) when the operator assigns a session to coordinate work across lanes.
+Use the [Fleet Operations setup guide](docs/fleet-coordinator/README.md) when the operator assigns a session to coordinate work across lanes.
 Enroll the coordinator in Pattern Buffer with `--role fleet-coordinator`, then use the guide to set up its roadmap, reporting routes, and role-specific skills.
 
 ## Choose a component
