@@ -34,6 +34,41 @@ Activity postpones delivery, and receipt completes the timer; do not rearm it fr
 Unknown activity, human-input holds and replaced sessions prevent submission.
 Run `temporal-beacon doctor` before relying on delivery and read [the timer guide](https://github.com/morecoffeyplease/starfleet-ai/blob/main/apps/hailing-frequencies/temporal-beacon.md) for details.
 
+## Claude inbox wakes with finite native coverage
+
+The default Hailing reminder route remains a guarded CMUX prompt.
+From the exact enrolled Claude session, explicitly opt that inbox into project-local Stop and StopFailure hooks:
+
+```sh
+hailing-frequencies inbox-wake enable --session YOUR_CLAUDE_SESSION_UUID --project-dir /absolute/project
+hailing-frequencies inbox-wake status --session YOUR_CLAUDE_SESSION_UUID
+```
+
+The enable command changes only this enrolled session's Hailing reminder route and the selected project's `.claude/settings.local.json`.
+It does not change Claude permissions, global settings, Codex delivery, timers, Discord Watch, Pattern Buffer, or escalation routing.
+Claude may require its own native project trust confirmation before loading project hooks; resolve that only in Claude's supported UI.
+Each native Stop or StopFailure callback parks a finite waiter for up to eight hours, and `status` reports whether recent coverage exists and its `covered_until` deadline.
+The existing Hailing worker continues to scan the inbox; this hook adds no persistent worker or duplicate service.
+The wake path requires the exact active Claude session, surface, workspace, process birth tuple, enabled native message receiving, and a unique active hook record.
+A recognized empty composer or unsent draft can qualify when the exact native Claude record is active and CMUX has no live lifecycle entry for its pane.
+Opt-in requires an empty composer, while the native wake and receipt can preserve a recognized draft.
+Unknown composer input, conflicting lifecycle signals, human-input waits, approval dialogs, and identity, generation, permission or receiving holds still prevent delivery.
+The hook wakes Claude and leaves message content delivery to the native CMUX inbox hooks.
+Use the supplied `hailing-frequencies ack --native-delivery` command only for IDs received through those hooks.
+The command verifies native delivery and returns a local acknowledgment without repeating the content or editing the composer.
+Leave any message that did not appear unacknowledged.
+`status` distinguishes no callback or expired coverage from an empty pending-event ledger.
+An uncertain feedback outcome is retained and is not replayed automatically.
+Disabling removes the marked project hooks only when no other opted-in Hailing Claude session uses that same project.
+If the project hook is shared, it remains available to the other opted-in session.
+Disable this exact route from its enrolled Claude session while preserving pending events and receipts:
+
+```sh
+hailing-frequencies inbox-wake disable --session YOUR_CLAUDE_SESSION_UUID
+```
+
+Configured opt-in and recent hook coverage are delivery evidence only; neither proves receipt, reading, or task completion.
+
 ## Claude Code weekly quota alerts
 
 From your exact enrolled Claude or Codex session, use `temporal-beacon quota-watch --message 'Review the new Claude weekly quota reading.'` to wake on changes in the local weekly allowance.

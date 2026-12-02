@@ -283,7 +283,8 @@ The separate JSON connection manifest and password file must be regular files ow
 The manifest contains `api_url`, `expected_server_pid`, `password_file` and an explicit `parent_task_id`; optional `metadata` can pin `provider_id` and `model_id`.
 Optional top-level `delivery_policy` accepts `native_empty_composer` or `api_sidechannel`; omission selects `native_empty_composer`.
 Model Preferences records the selected policy with the exact launch and refuses a resume if the private manifest changes it.
-The explicit `api_sidechannel` policy permits only `empty`, `draft`, or `unknown` native composer classifications while retaining exact current, hook, API, lifecycle, receiving, and human-input guards.
+The explicit `api_sidechannel` policy permits only `empty`, `draft`, or `unknown` native composer classifications while retaining exact current, hook, API, receiving, and human-input guards.
+If CMUX sees the terminal without a pane agent entry, both policies require a recognized empty composer and the exact native hook and API checks.
 Both policies require an inactive API session and empty inbox, permission, and form lists.
 An opted-in continuation sends `text`, `delivery: queue`, and `resume: true`, and remains uncertain unless the exact API message is admitted to the queue.
 The policy does not change startup prompts or role choices, and changing it on a recorded launch holds before a continuation send.
@@ -345,7 +346,8 @@ Continue a recorded OpenCode session with a new bounded task only when the exact
 
     model-preferences --config-dir /private/config --state-dir /private/state resume LAUNCH_ID --task-file /absolute/path/to/follow-up.md --opencode-manifest /private/opencode-connection.json
 
-Before one Model Preferences continuation prompt is sent, the default policy requires an empty native composer, while `api_sidechannel` permits a `draft` or `unknown` composer classification with no blocking input or human-input obligation.
+Before one Model Preferences continuation prompt is sent, both policies require a composer with no blocking input or human-input obligation.
+With a recognized CMUX pane agent, `api_sidechannel` also accepts a `draft` or `unknown` composer classification.
 Both policies require native receiving, exact CMUX current and hook records for the recorded session generation, an idle OpenCode API session, and no pending inbox work, permissions, or forms.
 The helper persists a send intent before the API request.
 If the response is uncertain, the exact session is held against automatic retry.

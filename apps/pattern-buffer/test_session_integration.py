@@ -121,6 +121,23 @@ print(json.dumps({"event_key":sys.argv[-1],"outcome":"submitted","attempted":Tru
         self.assertEqual(repaired["enrollment_id"], binding["enrollment_id"])
         self.assertIn("ALPHA_MISSION", self.hook())
 
+    def test_fleet_reviewed_update_preserves_role_when_omitted(self):
+        self.alpha.write_text(self.context("INITIAL") + "# fleet-coordinator\nFirst fleet assignment.\n")
+        self.beta.write_text(self.context("UPDATED") + "# fleet-coordinator\nNext fleet assignment.\n")
+        enrollment = ["session-enroll", "--harness", "codex", "--session", self.session]
+        current = json.loads(self.cli(*enrollment, "--context-file", str(self.alpha),
+                                      "--role", "fleet-coordinator").stdout)
+        update = [*enrollment, "--context-file", str(self.beta), "--reviewed-update",
+                  "--evidence", "approved fleet standing context"]
+
+        original = Path(current["path"]).read_bytes()
+        self.cli(*update, "--role", "orchestrator", success=False)
+        self.assertEqual(Path(current["path"]).read_bytes(), original)
+        updated = json.loads(self.cli(*update).stdout)
+        self.assertEqual(updated["role"], "fleet-coordinator")
+        self.assertEqual(updated["enrollment_id"], current["enrollment_id"])
+        self.assertIn("Next fleet assignment.", self.hook())
+
     def test_explicit_handoff_retires_old_binding_and_preserves_enrollment(self):
         binding = self.enroll()
         self.cli("enrollment-release", "--harness", "codex", "--session", self.session,

@@ -1,0 +1,58 @@
+{
+  "revision": 0,
+  "threads": [
+    {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "anchor": {
+        "kind": "item",
+        "issue": 2004,
+        "entry": null,
+        "label": "Route handoff wording"
+      },
+      "messages": [
+        {
+          "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "author": "operator",
+          "text": "The handoff needs a shorter sign.",
+          "createdAt": "2026-12-01T12:00:00.000Z"
+        },
+        {
+          "id": "cccccccccccccccccccccccccccccccc",
+          "author": "maintainer",
+          "text": "Please keep the sign under two lines.",
+          "createdAt": "2026-12-01T12:30:00.000Z"
+        }
+      ],
+      "state": "answered",
+      "createdAt": "2026-12-01T12:00:00.000Z",
+      "updatedAt": "2026-12-01T12:30:00.000Z"
+    },
+    {
+      "id": "dddddddddddddddddddddddddddddddd",
+      "anchor": {
+        "kind": "proposal",
+        "issue": 4001,
+        "entry": null,
+        "label": "Printed route card"
+      },
+      "proposerName": "Trailhead Field Team",
+      "messages": [
+        {
+          "id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "author": "operator",
+          "text": "Could we offer a printed route card for visitors?",
+          "createdAt": "2026-12-01T11:00:00.000Z"
+        },
+        {
+          "id": "ffffffffffffffffffffffffffffffff",
+          "author": "operator",
+          "text": "It should work for people without a phone.",
+          "createdAt": "2026-12-01T11:05:00.000Z"
+        }
+      ],
+      "state": "sent",
+      "createdAt": "2026-12-01T11:00:00.000Z",
+      "updatedAt": "2026-12-01T11:05:00.000Z"
+    }
+  ]
+}

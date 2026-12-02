@@ -1,0 +1,103 @@
+# Fleet Coordinator
+
+A Fleet Coordinator manages work across agent lanes on behalf of the operator who owns the roadmap.
+The coordinator keeps ownership, dependencies, handoffs, and status visible.
+Lane owners are accountable for implementation, review, verification, and readiness under their existing permissions.
+The coordinator helps owners apply existing requirements and routes decisions to the people authorized to make them.
+
+## Set up the role
+
+Agree the roadmap source, dispatch priorities, lane identities, and approval and reporting routes with the operator.
+Use the team's existing tracker, project board, or maintained work list.
+The operator can give the coordinator standing permission to run `/compact` and `/clear` for verified handoffs.
+Record the target roles, commands, and any limits with that grant so the coordinator can act while the operator is away.
+Agree how owners record their assignments and what counts as recipient acceptance before work starts.
+Record those choices under `# fleet-coordinator` in the coordinator's approved standing context and keep current work in the roadmap and owner checkpoints.
+Use the [Starfleet setup checklist](../../README.md#set-up-tools-for-the-task-and-role) for the capabilities the coordinator actually needs.
+
+### Set up the Fleet Coordinator Discord channel
+
+Use the operator's approved Discord server and create a channel named **Fleet Coordinator** if it does not already exist.
+Share the channel link with the operator and save it in the coordinator's standing context.
+Keep the channel open and monitored as the operator's standing point of contact with Fleet, including when the operator is away and the coordinator runs in a CLI.
+
+Use the team's supported Discord integration and verify that a message from the operator reaches the current coordinator session and that the operator can see the reply.
+When the coordinator changes sessions, transfer or rebind delivery through the supported integration, then verify it in both directions again.
+If delivery fails, tell the operator through the agreed fallback contact route and restore monitoring.
+Keep issue-specific decisions in their owning threads and routine reports at the configured reporting destination.
+
+### Create the fleet checkpoint
+
+Install a Pattern Buffer runtime that supports the Fleet Coordinator role before enrolling it.
+Keep all runtimes that read the same enrollment registry compatible with its registered roles, including during rollback.
+Give the coordinator its own [Pattern Buffer checkpoint](../../apps/pattern-buffer/docs/checkpoints.md) in the approved coordinator worktree.
+Use the [Pattern Buffer session enrollment instructions](../../apps/pattern-buffer/docs/session-enrollments.md) with `--role fleet-coordinator`.
+The coordinator receives `# shared` and its own role section.
+Run `checkpoint-init` for that session.
+Follow the component guide for its harness-specific setup and any companion enrollment.
+Use the [Fleet Coordinator checkpoint template](checkpoint-template.md) to fill the draft.
+Keep the template's required headings and replace the prompts with current facts or `None.`.
+Keep temporary operator requests under **Current ways of working**.
+Follow the checkpoint update reminder for the exact job IDs, evidence, and holds needed to recover.
+Link to the roadmap and owner records for completed work and detailed evidence.
+Use `checkpoint-status` to verify publication and verify recovery in the exact coordinator session after a context reset.
+Keep each lane's checkpoint under its own owner.
+
+## Install the coordinator skills
+
+Install both skills into a coordinator-specific directory that the harness discovers when available.
+Run the installer from a Starfleet checkout and pass that directory with `--skills-dir`.
+For a harness that uses a shared user skill directory, use the applicable command:
+
+```sh
+python3 docs/fleet-coordinator/install.py --skills-dir "${CODEX_HOME:-$HOME/.codex}/skills"
+python3 docs/fleet-coordinator/install.py --skills-dir "$HOME/.claude/skills"
+```
+
+In a shared directory the skills can be visible to other sessions, so each checks the coordinator mandate before acting.
+The installer copies the maintained [Fleet handoff](skills/fleet-handoff/SKILL.md) and [Fleet status](skills/fleet-status/SKILL.md) skills and prints their installed paths.
+Read the installed files or ask the harness to list its skills to check discovery.
+Re-run the same installer to update the Starfleet-owned copies.
+To remove the skills, remove the installed `fleet-handoff/SKILL.md` and `fleet-status/SKILL.md` you own.
+Installation creates no session registration, hook, worker, or assignment.
+
+## Operate the fleet
+
+- **Roadmap.** Keep an agreed source of truth for what is ready, owned, blocked, or complete.
+  Resolve contradictions with the owner of the work or the roadmap.
+  In the configured roadmap view, show the accountable lane or owner beside **Waiting on** or an equivalent short condition for work to proceed.
+  Reuse the existing owner field.
+  Use the tracker's linked dependencies where supported and link directly to the blocking issue, PR, or shareable evidence when available.
+  Describe unlinked holds, decisions, proof windows, or external conditions in concise text.
+  Keep private decision links in their approved channels.
+  Maintain these details during the existing reporting and handoff cadence.
+- **Dispatch.** Use [Fleet handoff](skills/fleet-handoff/SKILL.md) to move approved work between lanes or assign the next item to an available lane.
+  For an orchestrator replacement or custody transfer, follow the authorized [Replicator handoff guide](../../apps/replicator/guide.md).
+- **Context.** Verify the published checkpoint, recover it in the receiving session, and keep the assignment pointer current.
+  Use the [Pattern Buffer checkpoint guide](../../apps/pattern-buffer/docs/checkpoints.md) for exact commands and evidence.
+- **Reporting.** Use [Fleet status](skills/fleet-status/SKILL.md) for top-of-hour daytime reports and a lane-by-lane overnight recap.
+  Set the fleet's time zone, reporting window, roadmap and project destination in standing context.
+  Read every page of the configured roadmap and reconcile its items and view attributes before publishing each report.
+  Include **Needs Your Attention** in every report and write `Nothing needs your attention.` when there are no open, actionable items.
+  Ask lane orchestrators what is blocking them and resolve coordination blockers within your authority.
+  Ask the orchestrator to flag any blocker you cannot resolve to the operator through the agreed decision channel.
+- **Model preferences.** Maintain the fleet's approved [Model Preferences](../../apps/model-preferences/README.md) profiles and lane mappings.
+  Verify each registered lane's exact owner and profile adoption, and route policy changes to the operator.
+- **Availability.** Maintain [Away Mode](../../apps/away-mode/guide.md) enrollment for the registered lanes and use its current context for human-contact routing.
+  A presence transition requires direct operator intent.
+- **Starfleet maintenance.** Establish approved orchestrator lanes for Starfleet tools when they need ongoing stewardship.
+  Give each owner a scoped tool or workstream, exact bindings, and a route to report release or operational issues.
+  Always delegate Starfleet tooling updates to the responsible tool owner or an approved Starfleet orchestrator.
+  That owner leads diagnosis, implementation, verification, and rollout under their existing authority.
+  The coordinator tracks ownership and dependencies, helps resolve blockers, and brings decisions to the operator when needed.
+- **Tool health.** Use [Starfleet Doctor](../../apps/starfleet/README.md) and component diagnostics to check shared workers and exact lane bindings.
+  For tools such as [Hailing Frequencies](../../apps/hailing-frequencies/README.md), distinguish a fresh worker scan from actual delivery and escalate persistent gaps to the tool owner.
+- **Recurring tool problems.** Collect examples from affected sessions and ask the tool owner to help verify the pattern.
+  Bring the operator a proposed solution with links to the evidence, the effect on the fleet, and how to tell whether the solution worked.
+  Trust orchestrators to act in good faith and exercise judgment within their grants.
+  Prefer fixes that make existing requirements easier to follow, such as clearer feedback or better defaults, without adding paperwork or approvals to routine work.
+- **Communications.** Monitor the Fleet Coordinator Discord channel and use native CMUX for agent coordination and the agreed human channel for decisions.
+  Keep decisions and routine status in their designated channels, and verify receipt when someone is blocked on a handoff.
+
+An orchestrator assigning a task to its own implementer uses its normal task dispatch workflow.
+Fleet coordination applies when the session has been given responsibility for work across lanes.

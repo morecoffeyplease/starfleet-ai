@@ -1,0 +1,1317 @@
+{
+  "project": "Trailhead",
+  "takenAt": "2026-12-01T22:00:00.000Z",
+  "issues": [
+    {
+      "number": 1,
+      "title": "Trailhead entry gate",
+      "url": "https://github.com/example-org/trailhead/issues/1",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "## Done means\nThe sample route meets its published goal.\n\n## Belongs here\nWork required to publish the sample route.\n\n## Does not belong\nUnrelated route experiments.\n\n## Lane\nRelease path",
+      "labels": [
+        "ready-room:milestone",
+        "ready-room:gate"
+      ],
+      "parent": null,
+      "subIssues": [
+        18
+      ],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [
+        {
+          "body": "ready-room: baseline 12 entries on 2026-11-20",
+          "createdAt": "2026-11-20T12:00:00.000Z",
+          "authorAssociation": "MEMBER"
+        }
+      ],
+      "crossReferences": []
+    },
+    {
+      "number": 2,
+      "title": "Trailhead route gate",
+      "url": "https://github.com/example-org/trailhead/issues/2",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "## Done means\nThe sample route meets its published goal.\n\n## Belongs here\nWork required to publish the sample route.\n\n## Does not belong\nUnrelated route experiments.\n\n## Lane\nRelease path",
+      "labels": [
+        "ready-room:milestone",
+        "ready-room:gate"
+      ],
+      "parent": null,
+      "subIssues": [
+        19,
+        20
+      ],
+      "blockedBy": [
+        {
+          "number": 1,
+          "state": "OPEN"
+        }
+      ],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 3,
+      "title": "Trailhead review gate",
+      "url": "https://github.com/example-org/trailhead/issues/3",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "## Done means\nThe sample route meets its published goal.\n\n## Belongs here\nWork required to publish the sample route.\n\n## Does not belong\nUnrelated route experiments.\n\n## Lane\nCore",
+      "labels": [
+        "ready-room:milestone",
+        "ready-room:gate"
+      ],
+      "parent": null,
+      "subIssues": [
+        21,
+        22,
+        23,
+        29,
+        30
+      ],
+      "blockedBy": [
+        {
+          "number": 2,
+          "state": "OPEN"
+        }
+      ],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 4,
+      "title": "Trailhead launch gate",
+      "url": "https://github.com/example-org/trailhead/issues/4",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "## Done means\nThe sample route meets its published goal.\n\n## Belongs here\nWork required to publish the sample route.\n\n## Does not belong\nUnrelated route experiments.\n\n## Lane\nCore",
+      "labels": [
+        "ready-room:milestone",
+        "ready-room:gate"
+      ],
+      "parent": null,
+      "subIssues": [
+        24,
+        25,
+        26,
+        27,
+        28,
+        41,
+        42,
+        43,
+        44,
+        45
+      ],
+      "blockedBy": [
+        {
+          "number": 3,
+          "state": "OPEN"
+        }
+      ],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 5,
+      "title": "Trailhead finish gate",
+      "url": "https://github.com/example-org/trailhead/issues/5",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "## Done means\nThe sample route meets its published goal.\n\n## Belongs here\nWork required to publish the sample route.\n\n## Does not belong\nUnrelated route experiments.\n\n## Lane\nRelease path",
+      "labels": [
+        "ready-room:milestone",
+        "ready-room:gate"
+      ],
+      "parent": null,
+      "subIssues": [
+        32
+      ],
+      "blockedBy": [
+        {
+          "number": 4,
+          "state": "OPEN"
+        },
+        {
+          "number": 6,
+          "state": "OPEN"
+        }
+      ],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 6,
+      "title": "Trailhead joining workstream",
+      "url": "https://github.com/example-org/trailhead/issues/6",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "## Done means\nThe sample route meets its published goal.\n\n## Belongs here\nWork required to publish the sample route.\n\n## Does not belong\nUnrelated route experiments.\n\n## Lane\nRelease path\n\n## Starts around\n#2",
+      "labels": [
+        "ready-room:milestone",
+        "ready-room:workstream"
+      ],
+      "parent": null,
+      "subIssues": [
+        39
+      ],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 7,
+      "title": "Trailhead quiet workstream",
+      "url": "https://github.com/example-org/trailhead/issues/7",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "## Done means\nThe sample route meets its published goal.\n\n## Belongs here\nWork required to publish the sample route.\n\n## Does not belong\nUnrelated route experiments.\n\n## Lane\nQuiet lane\n\n## Starts around\n#1",
+      "labels": [
+        "ready-room:milestone",
+        "ready-room:workstream"
+      ],
+      "parent": null,
+      "subIssues": [
+        34,
+        37,
+        38
+      ],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 8,
+      "title": "Trailhead stretch route",
+      "url": "https://github.com/example-org/trailhead/issues/8",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "## Done means\nThe sample route meets its published goal.\n\n## Belongs here\nWork required to publish the sample route.\n\n## Does not belong\nUnrelated route experiments.\n\n## Lane\nStretch\n\n## Starts around\n#3",
+      "labels": [
+        "ready-room:milestone",
+        "ready-room:stretch"
+      ],
+      "parent": null,
+      "subIssues": [
+        40
+      ],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 18,
+      "title": "Verify the sample route",
+      "url": "https://github.com/example-org/trailhead/issues/18",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T16:00:00.000Z",
+      "body": "A sixteen-entry implementation sample.\n- [ ] 1. Draft the initial route\n- [x] 2. Confirm the sample destination\n- [ ] 3. Build the route outline\n- [ ] 4. Review the route outline\n- [ ] 5. Land the route outline\n- [ ] 6. Merge the alternate route\n- [ ] 7. Merge the preview route\n- [ ] 8. Merge the final route\n- [ ] 9. Resolve the route dependency (blocked by PR #901 on release/alpha)\n- [ ] 10. Confirm the stable route (blocked by PR #902 on release/beta)\n- [x] 11. Record the sample route\n- [ ] 12. Reconcile both route changes\n- [ ] 13. Land the queued route update\n- [ ] 14. Publish the route preview\n- [ ] 15. Confirm the route handoff\n- [ ] 16. Validate the route checklist\n- [ ] ~~Dropped route experiment~~",
+      "labels": [
+        "ready-room:approved"
+      ],
+      "parent": {
+        "number": 1
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": [
+        103,
+        104,
+        105,
+        106,
+        107,
+        108,
+        902,
+        112,
+        113,
+        114,
+        115,
+        116,
+        130
+      ]
+    },
+    {
+      "number": 19,
+      "title": "Prepare the route decision",
+      "url": "https://github.com/example-org/trailhead/issues/19",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "",
+      "labels": [
+        "ready-room:approved"
+      ],
+      "parent": {
+        "number": 2
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": [
+        120
+      ]
+    },
+    {
+      "number": 20,
+      "title": "Repair the sample checklist",
+      "url": "https://github.com/example-org/trailhead/issues/20",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "- [ ] 1. First checklist repair\n- [ ] 1. Duplicate checklist repair\n- [ ] Unnumbered checklist repair",
+      "labels": [],
+      "parent": {
+        "number": 2
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": [
+        121
+      ]
+    },
+    {
+      "number": 21,
+      "title": "Split route follow-up",
+      "url": "https://github.com/example-org/trailhead/issues/21",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "- [x] 13. Confirm the first split item\n- [x] 14. Confirm the second split item",
+      "labels": [
+        "ready-room:approved"
+      ],
+      "parent": {
+        "number": 3
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [
+        {
+          "body": "ready-room: split from #18, entries 13, 14",
+          "createdAt": "2026-12-01T19:00:00.000Z",
+          "authorAssociation": "MEMBER"
+        }
+      ],
+      "crossReferences": [
+        132,
+        133
+      ]
+    },
+    {
+      "number": 22,
+      "title": "Split route without entries",
+      "url": "https://github.com/example-org/trailhead/issues/22",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "",
+      "labels": [],
+      "parent": {
+        "number": 3
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [
+        {
+          "body": "ready-room: split from #18, entries",
+          "createdAt": "2026-12-01T19:00:00.000Z",
+          "authorAssociation": "MEMBER"
+        }
+      ],
+      "crossReferences": []
+    },
+    {
+      "number": 23,
+      "title": "Investigate a sample route",
+      "url": "https://github.com/example-org/trailhead/issues/23",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "",
+      "labels": [
+        "ready-room:investigate-only"
+      ],
+      "parent": {
+        "number": 3
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 24,
+      "title": "Repair a blocking sample route",
+      "url": "https://github.com/example-org/trailhead/issues/24",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "",
+      "labels": [
+        "ready-room:blocker-fix"
+      ],
+      "parent": {
+        "number": 4
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 25,
+      "title": "Propose a route improvement",
+      "url": "https://github.com/example-org/trailhead/issues/25",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "",
+      "labels": [
+        "ready-room:proposed"
+      ],
+      "parent": {
+        "number": 4
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 26,
+      "title": "Park a route improvement",
+      "url": "https://github.com/example-org/trailhead/issues/26",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "",
+      "labels": [
+        "ready-room:parked"
+      ],
+      "parent": {
+        "number": 4
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [
+        {
+          "body": "ready-room: parked until planning",
+          "createdAt": "2026-12-01T20:00:00.000Z",
+          "authorAssociation": "MEMBER"
+        }
+      ],
+      "crossReferences": []
+    },
+    {
+      "number": 27,
+      "title": "Decline an unrelated route",
+      "url": "https://github.com/example-org/trailhead/issues/27",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "",
+      "labels": [
+        "ready-room:declined"
+      ],
+      "parent": {
+        "number": 4
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 28,
+      "title": "Unconfirmed route candidate",
+      "url": "https://github.com/example-org/trailhead/issues/28",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "",
+      "labels": [],
+      "parent": {
+        "number": 4
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 29,
+      "title": "Cycle route north",
+      "url": "https://github.com/example-org/trailhead/issues/29",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "",
+      "labels": [
+        "ready-room:declined"
+      ],
+      "parent": {
+        "number": 3
+      },
+      "subIssues": [],
+      "blockedBy": [
+        {
+          "number": 30,
+          "state": "OPEN"
+        }
+      ],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 30,
+      "title": "Cycle route south",
+      "url": "https://github.com/example-org/trailhead/issues/30",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "",
+      "labels": [
+        "ready-room:declined"
+      ],
+      "parent": {
+        "number": 3
+      },
+      "subIssues": [],
+      "blockedBy": [
+        {
+          "number": 29,
+          "state": "OPEN"
+        }
+      ],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 32,
+      "title": "Park until a closed gate",
+      "url": "https://github.com/example-org/trailhead/issues/32",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "",
+      "labels": [
+        "ready-room:parked"
+      ],
+      "parent": {
+        "number": 5
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [
+        {
+          "body": "ready-room: parked until milestone #92",
+          "createdAt": "2026-12-01T20:30:00.000Z",
+          "authorAssociation": "MEMBER"
+        }
+      ],
+      "crossReferences": []
+    },
+    {
+      "number": 34,
+      "title": "Trailhead information only #34",
+      "url": "https://github.com/example-org/trailhead/issues/34",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "",
+      "labels": [],
+      "parent": {
+        "number": 7
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 37,
+      "title": "Prepare the Trailhead map",
+      "url": "https://github.com/example-org/trailhead/issues/37",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:45:00.000Z",
+      "body": "",
+      "labels": [
+        "ready-room:approved"
+      ],
+      "parent": {
+        "number": 7
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 38,
+      "title": "Complete the sample checklist",
+      "url": "https://github.com/example-org/trailhead/issues/38",
+      "state": "CLOSED",
+      "closedAt": "2026-12-01T22:00:00.000Z",
+      "updatedAt": "2026-12-01T21:50:00.000Z",
+      "body": "",
+      "labels": [
+        "ready-room:approved"
+      ],
+      "parent": {
+        "number": 7
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 91,
+      "title": "Trailhead milestone missing a plan",
+      "url": "https://github.com/example-org/trailhead/issues/91",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "",
+      "labels": [
+        "ready-room:milestone"
+      ],
+      "parent": null,
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 92,
+      "title": "Trailhead archived gate",
+      "url": "https://github.com/example-org/trailhead/issues/92",
+      "state": "CLOSED",
+      "closedAt": "2026-12-01T22:00:00.000Z",
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "## Done means\nThe sample route meets its published goal.\n\n## Belongs here\nWork required to publish the sample route.\n\n## Does not belong\nUnrelated route experiments.\n\n## Lane\nStretch",
+      "labels": [
+        "ready-room:milestone",
+        "ready-room:gate"
+      ],
+      "parent": null,
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 39,
+      "title": "Complete the joining workstream sample",
+      "url": "https://github.com/example-org/trailhead/issues/39",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "",
+      "labels": [
+        "ready-room:declined"
+      ],
+      "parent": {
+        "number": 6
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 40,
+      "title": "Complete the stretch route sample",
+      "url": "https://github.com/example-org/trailhead/issues/40",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "",
+      "labels": [
+        "ready-room:declined"
+      ],
+      "parent": {
+        "number": 8
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 41,
+      "title": "Sample route bottleneck",
+      "url": "https://github.com/example-org/trailhead/issues/41",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "",
+      "labels": [
+        "ready-room:declined"
+      ],
+      "parent": {
+        "number": 4
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 42,
+      "title": "Route dependent west",
+      "url": "https://github.com/example-org/trailhead/issues/42",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "",
+      "labels": [
+        "ready-room:declined"
+      ],
+      "parent": {
+        "number": 4
+      },
+      "subIssues": [],
+      "blockedBy": [
+        {
+          "number": 41,
+          "state": "OPEN"
+        }
+      ],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 43,
+      "title": "Route dependent east",
+      "url": "https://github.com/example-org/trailhead/issues/43",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "",
+      "labels": [
+        "ready-room:declined"
+      ],
+      "parent": {
+        "number": 4
+      },
+      "subIssues": [],
+      "blockedBy": [
+        {
+          "number": 41,
+          "state": "OPEN"
+        }
+      ],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 44,
+      "title": "Blocked sample route handoff",
+      "url": "https://github.com/example-org/trailhead/issues/44",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "- [ ] 1. Wait for the sample dependency (blocked by #45)",
+      "labels": [
+        "ready-room:declined"
+      ],
+      "parent": {
+        "number": 4
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    },
+    {
+      "number": 45,
+      "title": "Sample route dependency",
+      "url": "https://github.com/example-org/trailhead/issues/45",
+      "state": "OPEN",
+      "closedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "",
+      "labels": [
+        "ready-room:declined"
+      ],
+      "parent": {
+        "number": 4
+      },
+      "subIssues": [],
+      "blockedBy": [],
+      "blocking": [],
+      "comments": [],
+      "crossReferences": []
+    }
+  ],
+  "pullRequests": [
+    {
+      "number": 103,
+      "title": "Build the route outline",
+      "url": "https://github.com/example-org/trailhead/pull/103",
+      "state": "OPEN",
+      "isDraft": true,
+      "isInMergeQueue": false,
+      "baseRefName": "main",
+      "mergedAt": null,
+      "updatedAt": "2026-12-01T16:00:00.000Z",
+      "body": "Part of #18: items 3",
+      "reviews": {
+        "totalCount": 0
+      },
+      "comments": [],
+      "timelineItems": [],
+      "reviewRequests": {
+        "totalCount": 1,
+        "nodes": [
+          {
+            "id": "review-request-trailhead-103"
+          }
+        ]
+      },
+      "authorAssociation": "MEMBER"
+    },
+    {
+      "number": 104,
+      "title": "Review the route outline",
+      "url": "https://github.com/example-org/trailhead/pull/104",
+      "state": "OPEN",
+      "isDraft": true,
+      "isInMergeQueue": false,
+      "baseRefName": "main",
+      "mergedAt": null,
+      "updatedAt": "2026-12-01T16:00:00.000Z",
+      "body": "Part of #18: items 4",
+      "reviews": {
+        "totalCount": 0
+      },
+      "comments": [
+        {
+          "body": "**Round 2 of 3**\nPlease review this sample.",
+          "createdAt": "2026-12-01T20:00:00.000Z",
+          "authorAssociation": "MEMBER"
+        }
+      ],
+      "timelineItems": [],
+      "reviewRequests": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "authorAssociation": "MEMBER"
+    },
+    {
+      "number": 105,
+      "title": "Land the route outline",
+      "url": "https://github.com/example-org/trailhead/pull/105",
+      "state": "OPEN",
+      "isDraft": false,
+      "isInMergeQueue": false,
+      "baseRefName": "main",
+      "mergedAt": null,
+      "updatedAt": "2026-12-01T16:00:00.000Z",
+      "body": "Part of #18: items 5",
+      "reviews": {
+        "totalCount": 0
+      },
+      "comments": [],
+      "timelineItems": [],
+      "reviewRequests": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "authorAssociation": "MEMBER"
+    },
+    {
+      "number": 106,
+      "title": "Merge the alternate route",
+      "url": "https://github.com/example-org/trailhead/pull/106",
+      "state": "MERGED",
+      "isDraft": false,
+      "isInMergeQueue": false,
+      "baseRefName": "experiment",
+      "mergedAt": "2026-11-30T18:00:00.000Z",
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "Part of #18: items 6",
+      "reviews": {
+        "totalCount": 0
+      },
+      "comments": [],
+      "timelineItems": [],
+      "reviewRequests": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "authorAssociation": "MEMBER"
+    },
+    {
+      "number": 107,
+      "title": "Merge the preview route",
+      "url": "https://github.com/example-org/trailhead/pull/107",
+      "state": "MERGED",
+      "isDraft": false,
+      "isInMergeQueue": false,
+      "baseRefName": "rc/preview",
+      "mergedAt": "2026-11-30T19:00:00.000Z",
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "Part of #18: items 7",
+      "reviews": {
+        "totalCount": 0
+      },
+      "comments": [],
+      "timelineItems": [],
+      "reviewRequests": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "authorAssociation": "MEMBER"
+    },
+    {
+      "number": 108,
+      "title": "Merge the final route",
+      "url": "https://github.com/example-org/trailhead/pull/108",
+      "state": "MERGED",
+      "isDraft": false,
+      "isInMergeQueue": false,
+      "baseRefName": "main",
+      "mergedAt": "2026-12-01T18:00:00.000Z",
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "Part of #18: items 8",
+      "reviews": {
+        "totalCount": 0
+      },
+      "comments": [],
+      "timelineItems": [],
+      "reviewRequests": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "authorAssociation": "MEMBER"
+    },
+    {
+      "number": 901,
+      "title": "Unmerged branch blocker",
+      "url": "https://github.com/example-org/trailhead/pull/901",
+      "state": "OPEN",
+      "isDraft": true,
+      "isInMergeQueue": false,
+      "baseRefName": "main",
+      "mergedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "A blocker fixture.",
+      "reviews": {
+        "totalCount": 0
+      },
+      "comments": [],
+      "timelineItems": [],
+      "reviewRequests": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "authorAssociation": "MEMBER"
+    },
+    {
+      "number": 902,
+      "title": "Merged branch blocker",
+      "url": "https://github.com/example-org/trailhead/pull/902",
+      "state": "MERGED",
+      "isDraft": false,
+      "isInMergeQueue": false,
+      "baseRefName": "release/beta",
+      "mergedAt": "2026-11-30T22:00:00.000Z",
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "Part of #18: items 10",
+      "reviews": {
+        "totalCount": 0
+      },
+      "comments": [],
+      "timelineItems": [],
+      "reviewRequests": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "authorAssociation": "MEMBER"
+    },
+    {
+      "number": 112,
+      "title": "First change for one entry",
+      "url": "https://github.com/example-org/trailhead/pull/112",
+      "state": "MERGED",
+      "isDraft": false,
+      "isInMergeQueue": false,
+      "baseRefName": "main",
+      "mergedAt": "2026-11-30T20:00:00.000Z",
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "Part of #18: items 12",
+      "reviews": {
+        "totalCount": 0
+      },
+      "comments": [],
+      "timelineItems": [],
+      "reviewRequests": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "authorAssociation": "MEMBER"
+    },
+    {
+      "number": 113,
+      "title": "Open change for one entry",
+      "url": "https://github.com/example-org/trailhead/pull/113",
+      "state": "OPEN",
+      "isDraft": true,
+      "isInMergeQueue": false,
+      "baseRefName": "main",
+      "mergedAt": null,
+      "updatedAt": "2026-12-01T16:00:00.000Z",
+      "body": "Part of #18: items 12",
+      "reviews": {
+        "totalCount": 0
+      },
+      "comments": [],
+      "timelineItems": [],
+      "reviewRequests": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "authorAssociation": "MEMBER"
+    },
+    {
+      "number": 114,
+      "title": "Queued route update",
+      "url": "https://github.com/example-org/trailhead/pull/114",
+      "state": "OPEN",
+      "isDraft": true,
+      "isInMergeQueue": true,
+      "baseRefName": "main",
+      "mergedAt": null,
+      "updatedAt": "2026-12-01T16:00:00.000Z",
+      "body": "Part of #18: items 13",
+      "reviews": {
+        "totalCount": 0
+      },
+      "comments": [],
+      "timelineItems": [
+        {
+          "__typename": "AddedToMergeQueueEvent"
+        },
+        {
+          "__typename": "AddedToMergeQueueEvent"
+        },
+        {
+          "__typename": "AddedToMergeQueueEvent"
+        },
+        {
+          "__typename": "AddedToMergeQueueEvent"
+        },
+        {
+          "__typename": "AddedToMergeQueueEvent"
+        }
+      ],
+      "reviewRequests": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "authorAssociation": "MEMBER"
+    },
+    {
+      "number": 115,
+      "title": "Publish the route preview",
+      "url": "https://github.com/example-org/trailhead/pull/115",
+      "state": "MERGED",
+      "isDraft": false,
+      "isInMergeQueue": false,
+      "baseRefName": "rc/preview",
+      "mergedAt": "2026-12-01T19:00:00.000Z",
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "Part of #18: items 14",
+      "reviews": {
+        "totalCount": 0
+      },
+      "comments": [],
+      "timelineItems": [],
+      "reviewRequests": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "authorAssociation": "MEMBER"
+    },
+    {
+      "number": 116,
+      "title": "Validate the route checklist",
+      "url": "https://github.com/example-org/trailhead/pull/116",
+      "state": "OPEN",
+      "isDraft": true,
+      "isInMergeQueue": false,
+      "baseRefName": "main",
+      "mergedAt": null,
+      "updatedAt": "2026-12-01T16:00:00.000Z",
+      "body": "Part of #18: items 16",
+      "reviews": {
+        "totalCount": 0
+      },
+      "comments": [
+        {
+          "body": "Round two of three",
+          "createdAt": "2026-12-01T20:30:00.000Z",
+          "authorAssociation": "MEMBER"
+        }
+      ],
+      "timelineItems": [],
+      "reviewRequests": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "authorAssociation": "MEMBER"
+    },
+    {
+      "number": 120,
+      "title": "Close the route decision",
+      "url": "https://github.com/example-org/trailhead/pull/120",
+      "state": "MERGED",
+      "isDraft": false,
+      "isInMergeQueue": false,
+      "baseRefName": "main",
+      "mergedAt": "2026-12-01T21:00:00.000Z",
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "Closes #19",
+      "reviews": {
+        "totalCount": 0
+      },
+      "comments": [],
+      "timelineItems": [],
+      "reviewRequests": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "authorAssociation": "MEMBER"
+    },
+    {
+      "number": 121,
+      "title": "Unattributed checklist repair",
+      "url": "https://github.com/example-org/trailhead/pull/121",
+      "state": "OPEN",
+      "isDraft": true,
+      "isInMergeQueue": false,
+      "baseRefName": "main",
+      "mergedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "Part of #20",
+      "reviews": {
+        "totalCount": 0
+      },
+      "comments": [],
+      "timelineItems": [],
+      "reviewRequests": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "authorAssociation": "MEMBER"
+    },
+    {
+      "number": 130,
+      "title": "Cross-referenced route change",
+      "url": "https://github.com/example-org/trailhead/pull/130",
+      "state": "OPEN",
+      "isDraft": true,
+      "isInMergeQueue": false,
+      "baseRefName": "main",
+      "mergedAt": null,
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "A cross-reference is not attribution.",
+      "reviews": {
+        "totalCount": 0
+      },
+      "comments": [],
+      "timelineItems": [],
+      "reviewRequests": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "authorAssociation": "MEMBER"
+    },
+    {
+      "number": 132,
+      "title": "First split route change",
+      "url": "https://github.com/example-org/trailhead/pull/132",
+      "state": "MERGED",
+      "isDraft": false,
+      "isInMergeQueue": false,
+      "baseRefName": "main",
+      "mergedAt": "2026-12-01T19:30:00.000Z",
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "Part of #21: items 13",
+      "reviews": {
+        "totalCount": 0
+      },
+      "comments": [],
+      "timelineItems": [],
+      "reviewRequests": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "authorAssociation": "MEMBER"
+    },
+    {
+      "number": 133,
+      "title": "Second split route change",
+      "url": "https://github.com/example-org/trailhead/pull/133",
+      "state": "MERGED",
+      "isDraft": false,
+      "isInMergeQueue": false,
+      "baseRefName": "main",
+      "mergedAt": "2026-12-01T19:40:00.000Z",
+      "updatedAt": "2026-12-01T21:00:00.000Z",
+      "body": "Part of #21: items 14",
+      "reviews": {
+        "totalCount": 0
+      },
+      "comments": [],
+      "timelineItems": [],
+      "reviewRequests": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "authorAssociation": "MEMBER"
+    }
+  ],
+  "lanesByIssue": {
+    "18": "Release path",
+    "19": "Release path",
+    "20": "Release path",
+    "21": "Core",
+    "22": "Core",
+    "23": "Core",
+    "24": "Core",
+    "25": "Core",
+    "26": "Core",
+    "27": "Core",
+    "28": "Core",
+    "29": "Core",
+    "30": "Core",
+    "32": "Release path",
+    "34": "Quiet lane",
+    "37": "Quiet lane",
+    "38": "Quiet lane",
+    "39": "Release path",
+    "40": "Stretch",
+    "44": "Core",
+    "45": "Core"
+  },
+  "asks": [
+    {
+      "id": "trailhead-ask-1",
+      "title": "Decision for #19 in trailhead",
+      "url": "https://example.invalid/asks/1",
+      "urgency": "normal",
+      "openedAt": "2026-12-01T20:00:00.000Z",
+      "messages": [
+        {
+          "author": "Operator contact",
+          "role": "maintainer",
+          "body": "Choose a route.\nA. North route\nB) South route\nWhich route should the sample use?"
+        },
+        {
+          "author": "Maintainer",
+          "role": "maintainer",
+          "body": "This is still awaiting a decision."
+        }
+      ]
+    },
+    {
+      "id": "trailhead-ask-2",
+      "title": "Decision for #999 in trailhead",
+      "url": "https://example.invalid/asks/2",
+      "urgency": "urgent",
+      "openedAt": "2026-12-01T20:15:00.000Z",
+      "messages": [
+        {
+          "author": "Maintainer",
+          "role": "maintainer",
+          "body": "Please choose a direction.\nC. East\nD) West\nWhich direction should we use?"
+        },
+        {
+          "author": "Maintainer",
+          "role": "maintainer",
+          "body": "Still waiting."
+        }
+      ]
+    },
+    {
+      "id": "trailhead-ask-3",
+      "title": "Trailhead information for #34",
+      "url": "https://example.invalid/asks/3",
+      "urgency": "fyi",
+      "openedAt": "2026-12-01T20:20:00.000Z",
+      "messages": [
+        {
+          "author": "Maintainer",
+          "role": "maintainer",
+          "body": "FYI, the example is ready."
+        }
+      ]
+    }
+  ],
+  "notes": {
+    "18": {
+      "next": "Inspect the next queued route change."
+    },
+    "19": {
+      "next": "Record the operator decision."
+    }
+  },
+  "changes": {
+    "since": "",
+    "entriesDone": [],
+    "stageMoves": [],
+    "added": [],
+    "removed": [],
+    "splits": []
+  }
+}

@@ -1,0 +1,1789 @@
+{
+  "version": 1,
+  "takenAt": "2026-12-01T22:00:00.000Z",
+  "project": "Trailhead",
+  "milestones": [
+    {
+      "number": 1,
+      "title": "Trailhead entry gate",
+      "url": "https://github.com/example-org/trailhead/issues/1",
+      "kind": "gate",
+      "lane": "Release path",
+      "closed": false,
+      "charter": {
+        "doneMeans": "The sample route meets its published goal.",
+        "belongs": "Work required to publish the sample route.",
+        "doesNotBelong": "Unrelated route experiments.",
+        "unlockedBy": ""
+      },
+      "waitsOn": [],
+      "holdsChain": true,
+      "pill": "In progress",
+      "counts": {
+        "not_started": 3,
+        "building": 3,
+        "review": 1,
+        "landing": 2,
+        "merged_other": 2,
+        "on_integration": 2,
+        "on_main": 3
+      },
+      "total": 16,
+      "baseline": 12,
+      "growth": 4,
+      "column": 0,
+      "span": [
+        0,
+        0
+      ],
+      "items": [
+        18
+      ]
+    },
+    {
+      "number": 2,
+      "title": "Trailhead route gate",
+      "url": "https://github.com/example-org/trailhead/issues/2",
+      "kind": "gate",
+      "lane": "Release path",
+      "closed": false,
+      "charter": {
+        "doneMeans": "The sample route meets its published goal.",
+        "belongs": "Work required to publish the sample route.",
+        "doesNotBelong": "Unrelated route experiments.",
+        "unlockedBy": ""
+      },
+      "waitsOn": [
+        1
+      ],
+      "holdsChain": false,
+      "pill": "Not started",
+      "counts": {
+        "not_started": 2,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 1
+      },
+      "total": 3,
+      "baseline": 0,
+      "growth": 3,
+      "column": 1,
+      "span": [
+        1,
+        1
+      ],
+      "items": [
+        19,
+        20
+      ]
+    },
+    {
+      "number": 3,
+      "title": "Trailhead review gate",
+      "url": "https://github.com/example-org/trailhead/issues/3",
+      "kind": "gate",
+      "lane": "Core",
+      "closed": false,
+      "charter": {
+        "doneMeans": "The sample route meets its published goal.",
+        "belongs": "Work required to publish the sample route.",
+        "doesNotBelong": "Unrelated route experiments.",
+        "unlockedBy": ""
+      },
+      "waitsOn": [
+        2
+      ],
+      "holdsChain": false,
+      "pill": "Not started",
+      "counts": {
+        "not_started": 4,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 2
+      },
+      "total": 6,
+      "baseline": 0,
+      "growth": 6,
+      "column": 2,
+      "span": [
+        2,
+        2
+      ],
+      "items": [
+        21,
+        22,
+        23,
+        29,
+        30
+      ]
+    },
+    {
+      "number": 4,
+      "title": "Trailhead launch gate",
+      "url": "https://github.com/example-org/trailhead/issues/4",
+      "kind": "gate",
+      "lane": "Core",
+      "closed": false,
+      "charter": {
+        "doneMeans": "The sample route meets its published goal.",
+        "belongs": "Work required to publish the sample route.",
+        "doesNotBelong": "Unrelated route experiments.",
+        "unlockedBy": ""
+      },
+      "waitsOn": [
+        3
+      ],
+      "holdsChain": false,
+      "pill": "Not started",
+      "counts": {
+        "not_started": 10,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 10,
+      "baseline": 0,
+      "growth": 10,
+      "column": 3,
+      "span": [
+        3,
+        3
+      ],
+      "items": [
+        24,
+        25,
+        26,
+        27,
+        28,
+        41,
+        42,
+        43,
+        44,
+        45
+      ]
+    },
+    {
+      "number": 5,
+      "title": "Trailhead finish gate",
+      "url": "https://github.com/example-org/trailhead/issues/5",
+      "kind": "gate",
+      "lane": "Release path",
+      "closed": false,
+      "charter": {
+        "doneMeans": "The sample route meets its published goal.",
+        "belongs": "Work required to publish the sample route.",
+        "doesNotBelong": "Unrelated route experiments.",
+        "unlockedBy": ""
+      },
+      "waitsOn": [
+        4,
+        6
+      ],
+      "holdsChain": false,
+      "pill": "Not started",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "baseline": 0,
+      "growth": 1,
+      "column": 4,
+      "span": [
+        4,
+        4
+      ],
+      "items": [
+        32
+      ]
+    },
+    {
+      "number": 6,
+      "title": "Trailhead joining workstream",
+      "url": "https://github.com/example-org/trailhead/issues/6",
+      "kind": "workstream",
+      "lane": "Release path",
+      "closed": false,
+      "charter": {
+        "doneMeans": "The sample route meets its published goal.",
+        "belongs": "Work required to publish the sample route.",
+        "doesNotBelong": "Unrelated route experiments.",
+        "unlockedBy": ""
+      },
+      "waitsOn": [],
+      "holdsChain": true,
+      "pill": "Not started",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "baseline": 0,
+      "growth": 1,
+      "column": 1,
+      "span": [
+        1,
+        3
+      ],
+      "items": [
+        39
+      ]
+    },
+    {
+      "number": 7,
+      "title": "Trailhead quiet workstream",
+      "url": "https://github.com/example-org/trailhead/issues/7",
+      "kind": "workstream",
+      "lane": "Quiet lane",
+      "closed": false,
+      "charter": {
+        "doneMeans": "The sample route meets its published goal.",
+        "belongs": "Work required to publish the sample route.",
+        "doesNotBelong": "Unrelated route experiments.",
+        "unlockedBy": ""
+      },
+      "waitsOn": [],
+      "holdsChain": false,
+      "pill": "Not started",
+      "counts": {
+        "not_started": 3,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 3,
+      "baseline": 0,
+      "growth": 3,
+      "column": 0,
+      "span": [
+        0,
+        4
+      ],
+      "items": [
+        34,
+        37,
+        38
+      ]
+    },
+    {
+      "number": 8,
+      "title": "Trailhead stretch route",
+      "url": "https://github.com/example-org/trailhead/issues/8",
+      "kind": "stretch",
+      "lane": "Stretch",
+      "closed": false,
+      "charter": {
+        "doneMeans": "The sample route meets its published goal.",
+        "belongs": "Work required to publish the sample route.",
+        "doesNotBelong": "Unrelated route experiments.",
+        "unlockedBy": ""
+      },
+      "waitsOn": [],
+      "holdsChain": false,
+      "pill": "Not started",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "baseline": 0,
+      "growth": 1,
+      "column": 2,
+      "span": [
+        2,
+        4
+      ],
+      "items": [
+        40
+      ]
+    },
+    {
+      "number": 91,
+      "title": "Trailhead milestone missing a plan",
+      "url": "https://github.com/example-org/trailhead/issues/91",
+      "kind": "gate",
+      "lane": "",
+      "closed": false,
+      "charter": {
+        "doneMeans": "",
+        "belongs": "",
+        "doesNotBelong": "",
+        "unlockedBy": ""
+      },
+      "waitsOn": [],
+      "holdsChain": false,
+      "pill": "Not started",
+      "counts": {
+        "not_started": 0,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 0,
+      "baseline": 0,
+      "growth": 0,
+      "column": 0,
+      "span": [
+        0,
+        0
+      ],
+      "items": []
+    },
+    {
+      "number": 92,
+      "title": "Trailhead archived gate",
+      "url": "https://github.com/example-org/trailhead/issues/92",
+      "kind": "gate",
+      "lane": "Stretch",
+      "closed": true,
+      "charter": {
+        "doneMeans": "The sample route meets its published goal.",
+        "belongs": "Work required to publish the sample route.",
+        "doesNotBelong": "Unrelated route experiments.",
+        "unlockedBy": ""
+      },
+      "waitsOn": [],
+      "holdsChain": false,
+      "pill": "Done",
+      "counts": {
+        "not_started": 0,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 0,
+      "baseline": 0,
+      "growth": 0,
+      "column": 0,
+      "span": [
+        0,
+        0
+      ],
+      "items": []
+    }
+  ],
+  "items": [
+    {
+      "number": 18,
+      "title": "Verify the sample route",
+      "url": "https://github.com/example-org/trailhead/issues/18",
+      "milestone": 1,
+      "parent": 1,
+      "lane": "Release path",
+      "assigned": true,
+      "approval": "approved",
+      "pill": "Landing",
+      "counts": {
+        "not_started": 3,
+        "building": 3,
+        "review": 1,
+        "landing": 2,
+        "merged_other": 2,
+        "on_integration": 2,
+        "on_main": 3
+      },
+      "total": 16,
+      "blockers": [
+        {
+          "kind": "pr",
+          "number": 901,
+          "branch": "release/alpha",
+          "satisfied": false
+        }
+      ],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 1,
+          "text": "Draft the initial route",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        },
+        {
+          "id": 2,
+          "text": "Confirm the sample destination",
+          "stage": "on_main",
+          "unverified": true,
+          "blocker": null,
+          "prs": []
+        },
+        {
+          "id": 3,
+          "text": "Build the route outline",
+          "stage": "building",
+          "unverified": false,
+          "blocker": null,
+          "prs": [
+            103
+          ]
+        },
+        {
+          "id": 4,
+          "text": "Review the route outline",
+          "stage": "review",
+          "round": 2,
+          "of": 3,
+          "unverified": false,
+          "blocker": null,
+          "prs": [
+            104
+          ]
+        },
+        {
+          "id": 5,
+          "text": "Land the route outline",
+          "stage": "landing",
+          "unverified": false,
+          "blocker": null,
+          "prs": [
+            105
+          ]
+        },
+        {
+          "id": 6,
+          "text": "Merge the alternate route",
+          "stage": "merged_other",
+          "unverified": false,
+          "blocker": null,
+          "prs": [
+            106
+          ]
+        },
+        {
+          "id": 7,
+          "text": "Merge the preview route",
+          "stage": "on_integration",
+          "unverified": false,
+          "blocker": null,
+          "prs": [
+            107
+          ]
+        },
+        {
+          "id": 8,
+          "text": "Merge the final route",
+          "stage": "on_main",
+          "unverified": false,
+          "blocker": null,
+          "prs": [
+            108
+          ]
+        },
+        {
+          "id": 9,
+          "text": "Resolve the route dependency",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": {
+            "kind": "pr",
+            "number": 901,
+            "branch": "release/alpha",
+            "satisfied": false
+          },
+          "prs": []
+        },
+        {
+          "id": 10,
+          "text": "Confirm the stable route",
+          "stage": "merged_other",
+          "unverified": false,
+          "blocker": {
+            "kind": "pr",
+            "number": 902,
+            "branch": "release/beta",
+            "satisfied": true
+          },
+          "prs": [
+            902
+          ]
+        },
+        {
+          "id": 11,
+          "text": "Record the sample route",
+          "stage": "on_main",
+          "unverified": true,
+          "blocker": null,
+          "prs": []
+        },
+        {
+          "id": 12,
+          "text": "Reconcile both route changes",
+          "stage": "building",
+          "unverified": false,
+          "blocker": null,
+          "prs": [
+            112,
+            113
+          ]
+        },
+        {
+          "id": 13,
+          "text": "Land the queued route update",
+          "stage": "landing",
+          "unverified": false,
+          "blocker": null,
+          "prs": [
+            114
+          ]
+        },
+        {
+          "id": 14,
+          "text": "Publish the route preview",
+          "stage": "on_integration",
+          "unverified": false,
+          "blocker": null,
+          "prs": [
+            115
+          ]
+        },
+        {
+          "id": 15,
+          "text": "Confirm the route handoff",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        },
+        {
+          "id": 16,
+          "text": "Validate the route checklist",
+          "stage": "building",
+          "unverified": false,
+          "blocker": null,
+          "prs": [
+            116
+          ]
+        }
+      ]
+    },
+    {
+      "number": 19,
+      "title": "Prepare the route decision",
+      "url": "https://github.com/example-org/trailhead/issues/19",
+      "milestone": 2,
+      "parent": 2,
+      "lane": "Release path",
+      "assigned": true,
+      "approval": "approved",
+      "pill": "Done",
+      "counts": {
+        "not_started": 0,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 1
+      },
+      "total": 1,
+      "blockers": [],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 0,
+          "text": "Prepare the route decision",
+          "stage": "on_main",
+          "unverified": false,
+          "blocker": null,
+          "prs": [
+            120
+          ]
+        }
+      ]
+    },
+    {
+      "number": 20,
+      "title": "Repair the sample checklist",
+      "url": "https://github.com/example-org/trailhead/issues/20",
+      "milestone": 2,
+      "parent": 2,
+      "lane": "Release path",
+      "assigned": true,
+      "approval": "unconfirmed",
+      "pill": "To do",
+      "counts": {
+        "not_started": 2,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 2,
+      "blockers": [],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 1,
+          "text": "First checklist repair",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        },
+        {
+          "id": 1,
+          "text": "Duplicate checklist repair",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 21,
+      "title": "Split route follow-up",
+      "url": "https://github.com/example-org/trailhead/issues/21",
+      "milestone": 3,
+      "parent": 3,
+      "lane": "Core",
+      "assigned": true,
+      "approval": "approved",
+      "pill": "Done",
+      "counts": {
+        "not_started": 0,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 2
+      },
+      "total": 2,
+      "blockers": [],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 13,
+          "text": "Confirm the first split item",
+          "stage": "on_main",
+          "unverified": false,
+          "blocker": null,
+          "prs": [
+            132
+          ]
+        },
+        {
+          "id": 14,
+          "text": "Confirm the second split item",
+          "stage": "on_main",
+          "unverified": false,
+          "blocker": null,
+          "prs": [
+            133
+          ]
+        }
+      ]
+    },
+    {
+      "number": 22,
+      "title": "Split route without entries",
+      "url": "https://github.com/example-org/trailhead/issues/22",
+      "milestone": 3,
+      "parent": 3,
+      "lane": "Core",
+      "assigned": true,
+      "approval": "unconfirmed",
+      "pill": "To do",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 0,
+          "text": "Split route without entries",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 23,
+      "title": "Investigate a sample route",
+      "url": "https://github.com/example-org/trailhead/issues/23",
+      "milestone": 3,
+      "parent": 3,
+      "lane": "Core",
+      "assigned": true,
+      "approval": "investigate_only",
+      "pill": "To do",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 0,
+          "text": "Investigate a sample route",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 24,
+      "title": "Repair a blocking sample route",
+      "url": "https://github.com/example-org/trailhead/issues/24",
+      "milestone": 4,
+      "parent": 4,
+      "lane": "Core",
+      "assigned": true,
+      "approval": "blocker_fix",
+      "pill": "To do",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 0,
+          "text": "Repair a blocking sample route",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 25,
+      "title": "Propose a route improvement",
+      "url": "https://github.com/example-org/trailhead/issues/25",
+      "milestone": 4,
+      "parent": 4,
+      "lane": "Core",
+      "assigned": true,
+      "approval": "proposed",
+      "pill": "To do",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 0,
+          "text": "Propose a route improvement",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 26,
+      "title": "Park a route improvement",
+      "url": "https://github.com/example-org/trailhead/issues/26",
+      "milestone": 4,
+      "parent": 4,
+      "lane": "Core",
+      "assigned": true,
+      "approval": "parked",
+      "pill": "To do",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 0,
+          "text": "Park a route improvement",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 27,
+      "title": "Decline an unrelated route",
+      "url": "https://github.com/example-org/trailhead/issues/27",
+      "milestone": 4,
+      "parent": 4,
+      "lane": "Core",
+      "assigned": true,
+      "approval": "declined",
+      "pill": "To do",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 0,
+          "text": "Decline an unrelated route",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 28,
+      "title": "Unconfirmed route candidate",
+      "url": "https://github.com/example-org/trailhead/issues/28",
+      "milestone": 4,
+      "parent": 4,
+      "lane": "Core",
+      "assigned": true,
+      "approval": "unconfirmed",
+      "pill": "To do",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 0,
+          "text": "Unconfirmed route candidate",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 29,
+      "title": "Cycle route north",
+      "url": "https://github.com/example-org/trailhead/issues/29",
+      "milestone": 3,
+      "parent": 3,
+      "lane": "Core",
+      "assigned": true,
+      "approval": "declined",
+      "pill": "Blocked",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [
+        {
+          "kind": "issue",
+          "number": 30,
+          "satisfied": false
+        }
+      ],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 0,
+          "text": "Cycle route north",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 30,
+      "title": "Cycle route south",
+      "url": "https://github.com/example-org/trailhead/issues/30",
+      "milestone": 3,
+      "parent": 3,
+      "lane": "Core",
+      "assigned": true,
+      "approval": "declined",
+      "pill": "Blocked",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [
+        {
+          "kind": "issue",
+          "number": 29,
+          "satisfied": false
+        }
+      ],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 0,
+          "text": "Cycle route south",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 32,
+      "title": "Park until a closed gate",
+      "url": "https://github.com/example-org/trailhead/issues/32",
+      "milestone": 5,
+      "parent": 5,
+      "lane": "Release path",
+      "assigned": true,
+      "approval": "parked",
+      "pill": "To do",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 0,
+          "text": "Park until a closed gate",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 34,
+      "title": "Trailhead information only #34",
+      "url": "https://github.com/example-org/trailhead/issues/34",
+      "milestone": 7,
+      "parent": 7,
+      "lane": "Quiet lane",
+      "assigned": true,
+      "approval": "unconfirmed",
+      "pill": "To do",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 0,
+          "text": "Trailhead information only #34",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 37,
+      "title": "Prepare the Trailhead map",
+      "url": "https://github.com/example-org/trailhead/issues/37",
+      "milestone": 7,
+      "parent": 7,
+      "lane": "Quiet lane",
+      "assigned": true,
+      "approval": "approved",
+      "pill": "To do",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 0,
+          "text": "Prepare the Trailhead map",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 38,
+      "title": "Complete the sample checklist",
+      "url": "https://github.com/example-org/trailhead/issues/38",
+      "milestone": 7,
+      "parent": 7,
+      "lane": "Quiet lane",
+      "assigned": true,
+      "approval": "approved",
+      "pill": "Done",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [],
+      "closedAt": "2026-12-01T22:00:00.000Z",
+      "entries": [
+        {
+          "id": 0,
+          "text": "Complete the sample checklist",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 39,
+      "title": "Complete the joining workstream sample",
+      "url": "https://github.com/example-org/trailhead/issues/39",
+      "milestone": 6,
+      "parent": 6,
+      "lane": "Release path",
+      "assigned": true,
+      "approval": "declined",
+      "pill": "To do",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 0,
+          "text": "Complete the joining workstream sample",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 40,
+      "title": "Complete the stretch route sample",
+      "url": "https://github.com/example-org/trailhead/issues/40",
+      "milestone": 8,
+      "parent": 8,
+      "lane": "Stretch",
+      "assigned": true,
+      "approval": "declined",
+      "pill": "To do",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 0,
+          "text": "Complete the stretch route sample",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 41,
+      "title": "Sample route bottleneck",
+      "url": "https://github.com/example-org/trailhead/issues/41",
+      "milestone": 4,
+      "parent": 4,
+      "lane": "Core",
+      "assigned": false,
+      "approval": "declined",
+      "pill": "To do",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 0,
+          "text": "Sample route bottleneck",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 42,
+      "title": "Route dependent west",
+      "url": "https://github.com/example-org/trailhead/issues/42",
+      "milestone": 4,
+      "parent": 4,
+      "lane": "Core",
+      "assigned": false,
+      "approval": "declined",
+      "pill": "Blocked",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [
+        {
+          "kind": "issue",
+          "number": 41,
+          "satisfied": false
+        }
+      ],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 0,
+          "text": "Route dependent west",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 43,
+      "title": "Route dependent east",
+      "url": "https://github.com/example-org/trailhead/issues/43",
+      "milestone": 4,
+      "parent": 4,
+      "lane": "Core",
+      "assigned": false,
+      "approval": "declined",
+      "pill": "Blocked",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [
+        {
+          "kind": "issue",
+          "number": 41,
+          "satisfied": false
+        }
+      ],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 0,
+          "text": "Route dependent east",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 44,
+      "title": "Blocked sample route handoff",
+      "url": "https://github.com/example-org/trailhead/issues/44",
+      "milestone": 4,
+      "parent": 4,
+      "lane": "Core",
+      "assigned": true,
+      "approval": "declined",
+      "pill": "Blocked",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [
+        {
+          "kind": "issue",
+          "number": 45,
+          "branch": null,
+          "satisfied": false
+        }
+      ],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 1,
+          "text": "Wait for the sample dependency",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": {
+            "kind": "issue",
+            "number": 45,
+            "branch": null,
+            "satisfied": false
+          },
+          "prs": []
+        }
+      ]
+    },
+    {
+      "number": 45,
+      "title": "Sample route dependency",
+      "url": "https://github.com/example-org/trailhead/issues/45",
+      "milestone": 4,
+      "parent": 4,
+      "lane": "Core",
+      "assigned": true,
+      "approval": "declined",
+      "pill": "To do",
+      "counts": {
+        "not_started": 1,
+        "building": 0,
+        "review": 0,
+        "landing": 0,
+        "merged_other": 0,
+        "on_integration": 0,
+        "on_main": 0
+      },
+      "total": 1,
+      "blockers": [],
+      "closedAt": null,
+      "entries": [
+        {
+          "id": 0,
+          "text": "Sample route dependency",
+          "stage": "not_started",
+          "unverified": false,
+          "blocker": null,
+          "prs": []
+        }
+      ]
+    }
+  ],
+  "prs": [
+    {
+      "number": 103,
+      "title": "Build the route outline",
+      "url": "https://github.com/example-org/trailhead/pull/103",
+      "stage": "building",
+      "base": "main",
+      "updatedAt": "2026-12-01T16:00:00.000Z"
+    },
+    {
+      "number": 104,
+      "title": "Review the route outline",
+      "url": "https://github.com/example-org/trailhead/pull/104",
+      "stage": "review",
+      "base": "main",
+      "updatedAt": "2026-12-01T16:00:00.000Z",
+      "round": 2,
+      "of": 3
+    },
+    {
+      "number": 105,
+      "title": "Land the route outline",
+      "url": "https://github.com/example-org/trailhead/pull/105",
+      "stage": "landing",
+      "base": "main",
+      "updatedAt": "2026-12-01T16:00:00.000Z"
+    },
+    {
+      "number": 106,
+      "title": "Merge the alternate route",
+      "url": "https://github.com/example-org/trailhead/pull/106",
+      "stage": "merged_other",
+      "base": "experiment",
+      "updatedAt": "2026-12-01T21:00:00.000Z"
+    },
+    {
+      "number": 107,
+      "title": "Merge the preview route",
+      "url": "https://github.com/example-org/trailhead/pull/107",
+      "stage": "on_integration",
+      "base": "rc/preview",
+      "updatedAt": "2026-12-01T21:00:00.000Z"
+    },
+    {
+      "number": 108,
+      "title": "Merge the final route",
+      "url": "https://github.com/example-org/trailhead/pull/108",
+      "stage": "on_main",
+      "base": "main",
+      "updatedAt": "2026-12-01T21:00:00.000Z"
+    },
+    {
+      "number": 901,
+      "title": "Unmerged branch blocker",
+      "url": "https://github.com/example-org/trailhead/pull/901",
+      "stage": "building",
+      "base": "main",
+      "updatedAt": "2026-12-01T21:00:00.000Z"
+    },
+    {
+      "number": 902,
+      "title": "Merged branch blocker",
+      "url": "https://github.com/example-org/trailhead/pull/902",
+      "stage": "merged_other",
+      "base": "release/beta",
+      "updatedAt": "2026-12-01T21:00:00.000Z"
+    },
+    {
+      "number": 112,
+      "title": "First change for one entry",
+      "url": "https://github.com/example-org/trailhead/pull/112",
+      "stage": "on_main",
+      "base": "main",
+      "updatedAt": "2026-12-01T21:00:00.000Z"
+    },
+    {
+      "number": 113,
+      "title": "Open change for one entry",
+      "url": "https://github.com/example-org/trailhead/pull/113",
+      "stage": "building",
+      "base": "main",
+      "updatedAt": "2026-12-01T16:00:00.000Z"
+    },
+    {
+      "number": 114,
+      "title": "Queued route update",
+      "url": "https://github.com/example-org/trailhead/pull/114",
+      "stage": "landing",
+      "base": "main",
+      "updatedAt": "2026-12-01T16:00:00.000Z"
+    },
+    {
+      "number": 115,
+      "title": "Publish the route preview",
+      "url": "https://github.com/example-org/trailhead/pull/115",
+      "stage": "on_integration",
+      "base": "rc/preview",
+      "updatedAt": "2026-12-01T21:00:00.000Z"
+    },
+    {
+      "number": 116,
+      "title": "Validate the route checklist",
+      "url": "https://github.com/example-org/trailhead/pull/116",
+      "stage": "building",
+      "base": "main",
+      "updatedAt": "2026-12-01T16:00:00.000Z"
+    },
+    {
+      "number": 120,
+      "title": "Close the route decision",
+      "url": "https://github.com/example-org/trailhead/pull/120",
+      "stage": "on_main",
+      "base": "main",
+      "updatedAt": "2026-12-01T21:00:00.000Z"
+    },
+    {
+      "number": 121,
+      "title": "Unattributed checklist repair",
+      "url": "https://github.com/example-org/trailhead/pull/121",
+      "stage": "building",
+      "base": "main",
+      "updatedAt": "2026-12-01T21:00:00.000Z"
+    },
+    {
+      "number": 130,
+      "title": "Cross-referenced route change",
+      "url": "https://github.com/example-org/trailhead/pull/130",
+      "stage": "building",
+      "base": "main",
+      "updatedAt": "2026-12-01T21:00:00.000Z"
+    },
+    {
+      "number": 132,
+      "title": "First split route change",
+      "url": "https://github.com/example-org/trailhead/pull/132",
+      "stage": "on_main",
+      "base": "main",
+      "updatedAt": "2026-12-01T21:00:00.000Z"
+    },
+    {
+      "number": 133,
+      "title": "Second split route change",
+      "url": "https://github.com/example-org/trailhead/pull/133",
+      "stage": "on_main",
+      "base": "main",
+      "updatedAt": "2026-12-01T21:00:00.000Z"
+    }
+  ],
+  "asks": [
+    {
+      "id": "trailhead-ask-1",
+      "title": "Decision for #19 in trailhead",
+      "url": "https://example.invalid/asks/1",
+      "urgency": "normal",
+      "awaiting": true,
+      "openedAt": "2026-12-01T20:00:00.000Z",
+      "issue": 19,
+      "question": "Which route should the sample use?",
+      "options": [
+        "A. North route",
+        "B) South route"
+      ]
+    },
+    {
+      "id": "trailhead-ask-2",
+      "title": "Decision for #999 in trailhead",
+      "url": "https://example.invalid/asks/2",
+      "urgency": "urgent",
+      "awaiting": true,
+      "openedAt": "2026-12-01T20:15:00.000Z",
+      "issue": null,
+      "question": "Which direction should we use?",
+      "options": [
+        "C. East",
+        "D) West"
+      ]
+    },
+    {
+      "id": "trailhead-ask-3",
+      "title": "Trailhead information for #34",
+      "url": "https://example.invalid/asks/3",
+      "urgency": "fyi",
+      "awaiting": false,
+      "openedAt": "2026-12-01T20:20:00.000Z",
+      "issue": 34,
+      "question": "FYI, the example is ready.",
+      "options": []
+    }
+  ],
+  "lanes": [
+    {
+      "name": "Release path",
+      "pill": "Active",
+      "item": 18
+    },
+    {
+      "name": "Core",
+      "pill": "Quiet",
+      "item": 21
+    },
+    {
+      "name": "Quiet lane",
+      "pill": "Quiet",
+      "item": 34
+    },
+    {
+      "name": "Stretch",
+      "pill": "Quiet",
+      "item": 40
+    }
+  ],
+  "watch": {
+    "stuck": [
+      {
+        "number": 18,
+        "title": "Verify the sample route",
+        "pr": 114,
+        "label": "5 merge queue attempts",
+        "nextStep": "Inspect the next queued route change."
+      }
+    ],
+    "bottleneck": [
+      {
+        "number": 41,
+        "title": "Sample route bottleneck",
+        "waitsOnCount": 2,
+        "nextStep": ""
+      }
+    ],
+    "quiet": [
+      {
+        "number": 18,
+        "title": "Verify the sample route",
+        "label": "No visible activity",
+        "nextStep": "Inspect the next queued route change."
+      }
+    ],
+    "idleLane": [
+      {
+        "name": "Quiet lane",
+        "number": 37,
+        "title": "Prepare the Trailhead map",
+        "nextStep": ""
+      }
+    ],
+    "offStrategy": []
+  },
+  "queue": {
+    "todo": [
+      {
+        "number": 37,
+        "reason": "New, not yet placed",
+        "proposed": true,
+        "moved": false
+      }
+    ],
+    "inProgress": [
+      18
+    ],
+    "done": [
+      38
+    ]
+  },
+  "strategy": null,
+  "proposed": [
+    25
+  ],
+  "parked": [
+    {
+      "number": 26,
+      "until": "planning"
+    },
+    {
+      "number": 32,
+      "until": "milestone #92"
+    }
+  ],
+  "changes": {
+    "since": "",
+    "entriesDone": [],
+    "stageMoves": [],
+    "added": [],
+    "removed": [],
+    "splits": []
+  },
+  "gaps": [
+    {
+      "code": "ROUND_COMMENT_MALFORMED",
+      "ref": "PR #116",
+      "message": "A fix-round comment does not match the configured pattern."
+    },
+    {
+      "code": "PR_UNATTRIBUTED",
+      "ref": "PR #121",
+      "message": "This item has numbered entries, so the pull request needs an item list."
+    },
+    {
+      "code": "PR_UNATTRIBUTED",
+      "ref": "PR #130",
+      "message": "A linked pull request has no item attribution line."
+    },
+    {
+      "code": "ASK_NO_ISSUE",
+      "ref": "ask trailhead-ask-2",
+      "message": "An awaiting ask does not match a roadmap issue."
+    },
+    {
+      "code": "ENTRY_UNNUMBERED",
+      "ref": "issue #18",
+      "message": "A checkbox entry needs a number and a period."
+    },
+    {
+      "code": "ENTRY_DUPLICATE_ID",
+      "ref": "issue #20",
+      "message": "Entry 1 is repeated."
+    },
+    {
+      "code": "ENTRY_UNNUMBERED",
+      "ref": "issue #20",
+      "message": "A checkbox entry needs a number and a period."
+    },
+    {
+      "code": "ITEM_UNCONFIRMED",
+      "ref": "issue #20",
+      "message": "The item has no roadmap approval label or marker."
+    },
+    {
+      "code": "ITEM_UNCONFIRMED",
+      "ref": "issue #22",
+      "message": "The item has no roadmap approval label or marker."
+    },
+    {
+      "code": "SPLIT_TOOK_NO_ENTRIES",
+      "ref": "issue #22",
+      "message": "The split marker does not name any entry IDs."
+    },
+    {
+      "code": "ITEM_UNCONFIRMED",
+      "ref": "issue #28",
+      "message": "The item has no roadmap approval label or marker."
+    },
+    {
+      "code": "ITEM_UNCONFIRMED",
+      "ref": "issue #34",
+      "message": "The item has no roadmap approval label or marker."
+    },
+    {
+      "code": "DEPENDENCY_CYCLE",
+      "ref": "#29 -> #30 -> #29",
+      "message": "An item dependency cycle was found; the cycle is not followed."
+    },
+    {
+      "code": "MILESTONE_NO_KIND",
+      "ref": "milestone #91",
+      "message": "Choose exactly one milestone kind label."
+    },
+    {
+      "code": "MILESTONE_CHARTER_EMPTY",
+      "ref": "milestone #91",
+      "message": "Fill in Done means, Belongs here, and Does not belong."
+    },
+    {
+      "code": "MILESTONE_NO_LANE",
+      "ref": "milestone #91",
+      "message": "Add one lane name under ## Lane."
+    },
+    {
+      "code": "MILESTONE_NO_ITEMS",
+      "ref": "milestone #91",
+      "message": "An open milestone needs at least one roadmap item."
+    },
+    {
+      "code": "STRATEGY_MISSING",
+      "ref": "prioritization strategy",
+      "message": "Set a prioritization strategy for this project."
+    }
+  ]
+}
