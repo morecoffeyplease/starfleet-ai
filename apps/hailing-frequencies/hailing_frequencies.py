@@ -97,6 +97,28 @@ def session_identity(value, harness=None):
     return identity(value)
 
 
+def _require_native_codex_caller(record, hook_sessions):
+    """Require the nearest native harness ancestor to match CMUX's exact record."""
+    from claude_inbox_wake import CLAUDE_PROCESS_COMMANDS, _process_reader, _unique_hook_process
+
+    registered = _unique_hook_process(record, hook_sessions)
+    read_process = _process_reader()
+    pid = os.getppid()
+    for _ in range(16):
+        if pid <= 1:
+            break
+        process = read_process(pid)
+        if process is None:
+            break
+        parent, command, seconds, microseconds = process
+        if command == b"codex" or command in CLAUDE_PROCESS_COMMANDS:
+            require(command == b"codex" and (pid, seconds, microseconds) == registered,
+                    "Native Codex caller process differs from the exact enrolled hook")
+            return
+        pid = parent
+    raise ValueError("Native Codex caller process is unavailable")
+
+
 def _read_private_file(path, label, limit):
     require(isinstance(path, str) and Path(path).is_absolute(), f"{label} path must be absolute")
     candidate = Path(path)
@@ -399,7 +421,7 @@ class Cmux:
         require(len(matches) == 1, "Exact session activity is unavailable or ambiguous")
         return {"state": matches[0].get("state"), "last_activity_at": matches[0].get("last_activity_at")}
 
-    def binding(self, target, *, readiness_policy=None):
+    def binding(self, target, *, readiness_policy=None, require_codex_caller=False):
         """Validate the live owner and selected native input-readiness policy."""
         readiness_policy = self.readiness_policy_for(target, readiness_policy)
         require(readiness_policy in CMUX_READINESS_POLICIES, "Unknown CMUX readiness policy")
@@ -447,6 +469,8 @@ class Cmux:
         started = record.get("startedAt")
         require(isinstance(started, (int, float)) and math.isfinite(started), "Missing session start evidence")
         require(started == target["started_at"], "Session generation changed")
+        if require_codex_caller:
+            _require_native_codex_caller(record, store["sessions"])
         if readiness_policy != DISCORD_REPLY_READINESS:
             guard = self.rpc("surface.input_state", surface_id=target["surface"])
             require(isinstance(guard, dict), "Native input state is unavailable")
@@ -1165,11 +1189,14 @@ class Monitor:
         require(os.environ.get("CMUX_SURFACE_ID") and
                 identity(os.environ["CMUX_SURFACE_ID"]) == target["surface"],
                 "Run transport change from the exact enrolled CMUX surface")
-        require(os.environ.get("CMUX_WORKSPACE_ID") and
-                identity(os.environ["CMUX_WORKSPACE_ID"]) == target["workspace"],
-                "Run transport change from the exact enrolled CMUX workspace")
-
-        self.cmux.binding(target, readiness_policy=NATIVE_PROMPT_READINESS)
+        workspace_hint = os.environ.get("CMUX_WORKSPACE_ID")
+        require(workspace_hint, "Run transport change from the exact enrolled CMUX workspace")
+        stale_workspace_hint = identity(workspace_hint) != target["workspace"]
+        if stale_workspace_hint:
+            require(target["harness"] == "codex", "Run transport change from the exact enrolled CMUX workspace")
+            self.cmux.binding(target, readiness_policy=NATIVE_PROMPT_READINESS, require_codex_caller=True)
+        else:
+            self.cmux.binding(target, readiness_policy=NATIVE_PROMPT_READINESS)
         if transport == CODEX_QUEUE_TRANSPORT:
             self.cmux.codex_queue_available()
         previous = target.get("delivery_transport", "cmux")
