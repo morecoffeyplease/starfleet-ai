@@ -356,11 +356,18 @@ class Cmux:
         return requested
 
     @staticmethod
-    def codex_queue_available(executable="codex"):
+    def _run_codex_queue(executable, args, timeout):
+        # A queue client does not start an agent session. Stock CMUX can otherwise
+        # inject session-launch arguments that Codex queue rejects.
+        env = dict(os.environ, CMUX_CODEX_HOOKS_DISABLED="1")
+        return subprocess.run([executable, "queue", *args], env=env, capture_output=True,
+                              text=True, timeout=timeout)
+
+    @classmethod
+    def codex_queue_available(cls, executable="codex"):
         """Confirm the installed Codex CLI advertises the exact native queue command."""
         try:
-            result = subprocess.run([executable, "queue", "--help"], capture_output=True,
-                                    text=True, timeout=5)
+            result = cls._run_codex_queue(executable, ["--help"], timeout=5)
         except (OSError, subprocess.SubprocessError):
             raise ValueError("Codex native queue command is unavailable") from None
         require(result.returncode == 0 and "Usage: codex queue" in result.stdout and
@@ -368,14 +375,13 @@ class Cmux:
                 "Installed Codex CLI does not advertise the supported native queue command")
         return True
 
-    @staticmethod
-    def codex_queue(target, text, executable="codex"):
+    @classmethod
+    def codex_queue(cls, target, text, executable="codex"):
         """Queue an exact Codex thread message and require exact-thread admission evidence."""
         require(target.get("harness") == "codex", "Codex native queue requires a Codex target")
         try:
-            result = subprocess.run([executable, "queue", "--thread", target["session"],
-                                     "--message", text], capture_output=True,
-                                    text=True, timeout=15)
+            result = cls._run_codex_queue(executable, ["--thread", target["session"],
+                                                     "--message", text], timeout=15)
         except (OSError, subprocess.SubprocessError):
             raise ValueError("Codex native queue outcome is uncertain") from None
         if result.returncode != 0:

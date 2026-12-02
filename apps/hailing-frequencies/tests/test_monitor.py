@@ -1470,17 +1470,20 @@ class BindingTests(unittest.TestCase):
         self.save()
         started = []
 
-        def run(args, **_kwargs):
+        def run(args, *, env, **_kwargs):
+            self.assertEqual(env["CMUX_CODEX_HOOKS_DISABLED"], "1")
             if args == ["codex", "queue", "--help"]:
                 return subprocess.CompletedProcess(args, 0,
                     "Usage: codex queue --thread UUID --message TEXT", "")
             return subprocess.CompletedProcess(args, 0,
                 f"Queued message {uid()} for thread {uid()}.", "")
 
-        with patch.object(hf.subprocess, "run", side_effect=run):
+        with patch.dict(hf.os.environ, {"CMUX_CODEX_HOOKS_DISABLED": "0"}), \
+                patch.object(hf.subprocess, "run", side_effect=run):
             with self.assertRaisesRegex(ValueError, "different thread"):
                 self.cmux.submit(self.t, "one native event",
                                  on_transport_start=lambda: started.append(True))
+            self.assertEqual(hf.os.environ["CMUX_CODEX_HOOKS_DISABLED"], "0")
         self.assertEqual(started, [True])
         self.assertFalse(any(args[0] == "paste" for args in self.calls))
 
