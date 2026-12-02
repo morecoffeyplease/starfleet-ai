@@ -31,6 +31,26 @@ The `readOnly` setting refuses defer requests and GitHub write commands.
 
 ## Maintainer
 
+### When the operator acts on the page
+
+The page never writes to GitHub, so each operator action below waits for the roadmap maintainer.
+A notification names the command to run first; the examples use the Trailhead project.
+
+| The operator does this | The maintainer receives | The maintainer does this |
+| --- | --- | --- |
+| Starts a conversation or replies, anywhere on the page | `Ready Room: new comment on "...". Run: ready-room inbox --project trailhead` | Run `ready-room inbox --project trailhead`, then answer in the same thread with `ready-room reply THREAD -`. |
+| Asks in a comment to reorder the Queue | The same comment notification | Run `ready-room queue move ISSUE (--before ISSUE \| --after ISSUE \| --first \| --last) --reason TEXT --project trailhead`, then reply with what changed. |
+| Agrees an outcome for a proposed or parked item in its thread | The same comment notification | Run one of `ready-room approve ISSUE --milestone N`, `ready-room park ISSUE --until N\|planning`, `ready-room decline ISSUE`, or `ready-room bring-back ISSUE`, each with `--project trailhead`; place approved work with `ready-room queue move`; reply with what was recorded. |
+| Presses `Defer it` and confirms | `Ready Room: new decision on "...". Run: ready-room decisions --project trailhead` | Run `ready-room decisions --project trailhead`, tell the lane doing that work to stop, then run `ready-room decide ID --project trailhead`. If it should not be deferred, run `ready-room decide ID --project trailhead --fail REASON` so the page shows why. |
+| Presses `Withdraw` on a waiting defer request | Nothing | Nothing; the request no longer appears in `ready-room decisions`. |
+| Presses `Acknowledge` or `Acknowledge all` | Nothing | Nothing; this only clears the new marker for the operator. |
+| Presses `Send again` on an undelivered message | The original notification again | Handle it as a new comment; no duplicate message is added. |
+
+Record an outcome only after the operator has agreed to it in the thread.
+Before the first real use of each command that changes GitHub, run it with `--dry-run`, read the listed changes, then run it on one issue before any batch.
+After a command changes GitHub, run `ready-room snapshot --project trailhead` so the page shows the new state.
+If the maintainer is not running when the operator acts, nothing is lost: comments stay `Sent` and defer requests stay `Requested` until the inbox and decisions commands are run.
+
 Initialize or inspect Trailhead with `ready-room init --project trailhead --repo example-org/trailhead` and `ready-room doctor --project trailhead`.
 Refresh and validate the local roadmap with `ready-room snapshot --project trailhead` and `ready-room check --project trailhead`.
 Save next-step context with `ready-room note ISSUE --project trailhead --next TEXT [--blocked TEXT]`.
