@@ -179,5 +179,8 @@ See the [page actions reference](docs/page-actions.md) for routes, request and r
 Run `ready-room pdf --project trailhead` to export the saved briefing, Map, Queue, and Proposed views to one PDF.
 The command uses the saved snapshot and local state without contacting GitHub or refreshing the roadmap.
 The browser waits for the print page to finish drawing and the command checks the PDF title before keeping the export.
-The Map expands to the printable content width, proposals without an opening message omit an empty body, and the default file name uses the configured time zone or local time when none is set.
+Every view uses the same print scale, and each page is sized to its view with a shared 10 mm margin.
+Wide Maps use wider pages, and tall views continue on pages of the same width between cards or rows without shrinking content.
+Pages stay under 199 inches in either direction, and proposals without an opening message omit an empty body.
+The default file name uses the configured time zone or local time when none is set.
 The PDF contains private roadmap information and should be handled accordingly.

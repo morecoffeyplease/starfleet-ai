@@ -2,12 +2,21 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { inflateSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { resolveBrowser } from "../lib/pdf.mjs";
 import { startServer } from "../lib/server.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixture = path.join(here, "fixtures");
+const browserCandidates = [process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE, chromium.executablePath(), resolveBrowser()?.path].filter(Boolean);
+const browserExecutable = browserCandidates.find((candidate) => fs.existsSync(candidate));
+if (!browserExecutable) {
+  console.log("SKIP browser checks, including real PDF export: Chromium is unavailable; set PLAYWRIGHT_CHROMIUM_EXECUTABLE or install Playwright Chromium.");
+  process.exit(0);
+}
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-browser-"));
 const sourceNames = ["config", "snapshot", "briefing", "notes", "queue", "acks", "threads"];
 let app;
@@ -35,6 +44,59 @@ function makeRealSnapshotState(name) {
 function check(condition, message) {
   assert.ok(condition, message);
   console.log(`PASS ${message}`);
+}
+
+function readPdfPages(file) {
+  const source = fs.readFileSync(file).toString("latin1");
+  const objects = new Map();
+  const starts = [...source.matchAll(/(?:^|\n)(\d+)\s+\d+\s+obj\b/g)];
+  for (const start of starts) {
+    const objectStart = start.index + start[0].lastIndexOf(start[1]);
+    const bodyStart = objectStart + start[0].slice(start[0].lastIndexOf(start[1])).length;
+    const end = source.indexOf("endobj", bodyStart);
+    if (end >= 0) objects.set(Number(start[1]), source.slice(bodyStart, end));
+  }
+  const root = source.match(/\/Root\s+(\d+)\s+\d+\s+R/);
+  assert.ok(root, "the PDF catalog is present");
+  const pages = [];
+  const readPageTree = (number, inheritedBox = null) => {
+    const body = objects.get(Number(number));
+    assert.ok(body, `PDF object ${number} is present`);
+    const boxMatch = body.match(/\/MediaBox\s*\[\s*(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s*\]/);
+    const box = boxMatch ? boxMatch.slice(1).map(Number) : inheritedBox;
+    if (/\/Type\s*\/Page\b/.test(body)) {
+      const contentMatch = body.match(/\/Contents\s*(\[[^\]]*\]|\d+\s+\d+\s+R)/);
+      const contentRefs = contentMatch ? [...contentMatch[1].matchAll(/(\d+)\s+\d+\s+R/g)].map((match) => Number(match[1])) : [];
+      const hasText = contentRefs.some((contentNumber) => {
+        const content = objects.get(contentNumber);
+        if (!content) return false;
+        const streamStart = content.indexOf("stream");
+        const streamEnd = content.lastIndexOf("endstream");
+        if (streamStart < 0 || streamEnd < streamStart) return false;
+        let start = streamStart + "stream".length;
+        if (content[start] === "\r") start += 1;
+        if (content[start] === "\n") start += 1;
+        let end = streamEnd;
+        if (content[end - 1] === "\n") end -= 1;
+        if (content[end - 1] === "\r") end -= 1;
+        const bytes = Buffer.from(content.slice(start, end), "latin1");
+        const decoded = /\/FlateDecode\b/.test(content.slice(0, streamStart)) ? inflateSync(bytes).toString("latin1") : bytes.toString("latin1");
+        return /\b(?:Tj|TJ)\b/.test(decoded);
+      });
+      assert.ok(box, `PDF page object ${number} has a media box`);
+      pages.push({ width: box[2] - box[0], height: box[3] - box[1], hasText });
+      return;
+    }
+    const kids = body.match(/\/Kids\s*\[([^\]]*)\]/);
+    if (kids) {
+      for (const child of kids[1].matchAll(/(\d+)\s+\d+\s+R/g)) readPageTree(Number(child[1]), box);
+    }
+  };
+  const catalog = objects.get(Number(root[1]));
+  const pageTree = catalog?.match(/\/Pages\s+(\d+)\s+\d+\s+R/);
+  assert.ok(pageTree, "the PDF page tree is present");
+  readPageTree(Number(pageTree[1]));
+  return pages;
 }
 
 async function assertCommentComposer(page, target, label, expectedView) {
@@ -160,7 +222,7 @@ try {
   });
   browser = await chromium.launch({
     headless: true,
-    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined,
+    executablePath: browserExecutable,
   });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   const page = await context.newPage();
@@ -810,20 +872,67 @@ try {
   printUrl.searchParams.set("print", "1");
   await printPage.goto(printUrl.toString());
   await printPage.locator('#app[data-ready="true"]').waitFor();
+  await printPage.emulateMedia({ media: "print" });
   assert.equal(await printPage.locator("#app").getAttribute("data-section-errors"), "0");
   assert.equal(await printPage.title(), "Ready Room roadmap");
   for (const selector of ["#briefing", "#map-view", "#queue-view", "#proposed-view"])
     assert.equal(await printPage.locator(selector).isVisible(), true, `${selector} should be visible in print mode`);
   assert.deepEqual(printRequests.filter((route) => route === "/api/state" || route === "/api/events"), []);
-  const printMapFits = await printPage.evaluate(() => {
-    const map = document.querySelector("#map-canvas").getBoundingClientRect();
-    const target = Number(document.querySelector("#map-canvas").dataset.printTargetWidth);
-    return Math.abs(map.width - target) / target <= 0.02;
+  const printMeasurements = await printPage.evaluate(() => {
+    const viewSelectors = ["#briefing", "#map-view", "#queue-view", "#proposed-view"];
+    const fontSelectors = [
+      "#attention-cards .attention-card h3",
+      "#map-view .gate-card h3",
+      "#queue-view .issue-title",
+      "#proposed-view .proposal-summary b",
+    ];
+    const views = viewSelectors.map((selector) => {
+      const view = document.querySelector(selector);
+      const contentWidth = Number(view.dataset.printContentWidthPx);
+      const pageWidth = Number(view.dataset.printPageWidthPx);
+      const pageHeight = Number(view.dataset.printPageHeightPx);
+      return { selector, scrollWidth: view.scrollWidth, contentWidth, pageWidth, pageHeight };
+    });
+    const fonts = fontSelectors.map((selector) => {
+      const element = document.querySelector(selector);
+      return element ? getComputedStyle(element).fontSize : null;
+    });
+    const scaled = [...document.querySelectorAll("*")].filter((element) => {
+      const style = getComputedStyle(element);
+      return style.transform !== "none" || Number(style.zoom) !== 1;
+    }).map((element) => element.tagName.toLowerCase() + (element.id ? `#${element.id}` : ""));
+    return { views, fonts, scaled, mapContinuations: document.querySelectorAll(".map-print-continuation").length };
   });
-  assert.equal(printMapFits, true);
+  assert.deepEqual(printMeasurements.scaled, [], "print mode applies no transform or zoom");
+  assert.deepEqual(printMeasurements.fonts, ["14px", "14px", "14px", "14px"], "matching card titles use the same font size in every view");
+  for (const view of printMeasurements.views) {
+    assert.ok(view.scrollWidth + 48 <= view.contentWidth + 1, `${view.selector} content fits within its page width`);
+    assert.ok(view.pageWidth <= 200 * 96 && view.pageHeight <= 200 * 96, `${view.selector} page stays below 200 inches`);
+  }
   assert.equal(await printPage.locator('#proposed-items [data-proposed-item="4002"] .proposal-body').count(), 0);
   assert.deepEqual(printErrors, []);
-  check(true, "print mode draws inline without API requests, fills the printable map width, omits an empty proposal body, and sets the export title");
+  check(true, "print mode keeps one scale, fits every view width, omits an empty proposal body, and sets the export title");
+
+  const exportRoot = path.join(root, "pdf-export-state");
+  const exportState = path.join(exportRoot, "trailhead");
+  fs.mkdirSync(exportState, { recursive: true });
+  for (const item of sourceNames) {
+    const destination = path.join(exportState, item === "config" ? "config.json" : item === "snapshot" ? "snapshot.json" : `${item}.json`);
+    fs.copyFileSync(path.join(fixture, `page.${item}.json`), destination);
+  }
+  const exportPath = path.join(root, "sample.pdf");
+  const exportResult = spawnSync(process.execPath, [
+    path.join(here, "../bin/ready-room.mjs"), "pdf", "--project", "trailhead", "--state", exportRoot,
+    "--out", exportPath, "--browser", browserExecutable,
+  ], { cwd: path.join(here, ".."), encoding: "utf8" });
+  assert.equal(exportResult.status, 0, `ready-room pdf exports the sample fixture: ${exportResult.stderr}`);
+  const pdfPages = readPdfPages(exportPath);
+  assert.equal(pdfPages.length, 4 + printMeasurements.mapContinuations, "the sample PDF has one page per view plus each Map continuation");
+  assert.ok(pdfPages.every((page) => page.hasText), "every exported PDF page contains printed text");
+  assert.ok(pdfPages.every((page) => page.width <= 200 * 72 && page.height <= 200 * 72), "every exported PDF page stays below 200 inches");
+  assert.ok(pdfPages[1].width > pdfPages[0].width && pdfPages[1].width > pdfPages[2].width && pdfPages[1].width > pdfPages[3].width, "the wider Map uses a wider PDF page");
+  assert.ok(new Set(pdfPages.map((page) => `${page.width.toFixed(2)}x${page.height.toFixed(2)}`)).size > 1, "PDF page sizes vary with view content");
+  check(true, `real PDF export has ${pdfPages.length} nonblank pages with per-view sizes: ${pdfPages.map((page) => `${page.width.toFixed(2)} x ${page.height.toFixed(2)} pt`).join(", ")}`);
   await printPage.close();
 
   await page.close();
@@ -836,7 +945,7 @@ try {
   app = await startServer({ stateDirectory: realDirectory, port: 0 });
   browser = await chromium.launch({
     headless: true,
-    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined,
+    executablePath: browserExecutable,
   });
   const realPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const realErrors = [];
@@ -877,7 +986,7 @@ try {
   app = nullApp;
   browser = await chromium.launch({
     headless: true,
-    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined,
+    executablePath: browserExecutable,
   });
   const nullPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const nullErrors = [];
@@ -907,7 +1016,7 @@ try {
   emptyApp = await startServer({ stateDirectory: emptyDirectory, port: 0 });
   browser = await chromium.launch({
     headless: true,
-    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined,
+    executablePath: browserExecutable,
   });
   const emptyPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await emptyPage.goto(emptyApp.url);
