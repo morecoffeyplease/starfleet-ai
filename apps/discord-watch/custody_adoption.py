@@ -78,7 +78,7 @@ def _owner_digest(target):
     return _digest(target)
 
 
-def _verify_retired_pane(cmux, old_surface, target):
+def _require_missing_pane(cmux, old_surface):
     try:
         cmux.rpc("surface.input_state", surface_id=old_surface)
     except ValueError as error:
@@ -87,10 +87,12 @@ def _verify_retired_pane(cmux, old_surface, target):
     else:
         raise ValueError("The named old pane still exists")
 
+
+def _verify_unique_projection(cmux, target):
     current = cmux.command("current", "--limit", "200")
     require(not current.get("truncated", True)
             and current.get("owner_availability", {}).get("agent_sessions") == "available",
-            "Complete CMUX session inventory is required for retired-pane adoption")
+            "Complete CMUX session inventory is required for attachment recovery")
     locations = [
         (hf.identity(projection["panel_id"]), hf.identity(projection["workspace_id"]),
          item.get("freshness", {}).get("state"))
@@ -105,7 +107,7 @@ def _verify_retired_pane(cmux, old_surface, target):
             "CMUX reports a missing, stale or competing live owner")
 
 
-def _hook_current(app, old_target, from_surface=None):
+def _hook_current(app, old_target, from_surface=None, from_workspace=None):
     harness = app._launch_kind()
     require(harness == old_target["harness"], "Current harness differs from the registered owner")
     env_key = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID",
@@ -116,8 +118,8 @@ def _hook_current(app, old_target, from_surface=None):
     surface_raw = os.environ.get("CMUX_SURFACE_ID")
     workspace_raw = os.environ.get("CMUX_WORKSPACE_ID")
     require(surface_raw and workspace_raw, "Current surface and workspace identities are required")
-    surface, workspace = hf.identity(surface_raw), hf.identity(workspace_raw)
-    require((harness, session, from_surface or surface, workspace) ==
+    surface, workspace_hint = hf.identity(surface_raw), hf.identity(workspace_raw)
+    require((harness, session, from_surface or surface, from_workspace or workspace_hint) ==
             (old_target["harness"], old_target["session"], old_target["surface"],
              old_target["workspace"]),
             "Current caller is outside the exact registered harness/session/surface/workspace")
@@ -138,13 +140,21 @@ def _hook_current(app, old_target, from_surface=None):
     require(isinstance(record, dict), "Exact current native session is absent from its hook store")
     hook_surface = record.get("surfaceId")
     hook_workspace = record.get("workspaceId")
+    workspace = workspace_hint
+    if from_workspace is not None:
+        require(harness in ("claude", "codex") and isinstance(hook_workspace, str),
+                "Cross-workspace recovery requires an exact native Claude or Codex owner")
+        workspace = hf.identity(hook_workspace)
+        require(workspace != from_workspace, "Current and previous CMUX workspaces must differ")
+        require(workspace_hint == workspace or (harness == "codex" and workspace_hint == from_workspace),
+                "Caller workspace hint is outside the recovered workspace pair")
     require(isinstance(hook_surface, str) and isinstance(hook_workspace, str) and
             hook_surface.upper() == surface and hook_workspace.upper() == workspace,
             "Current native hook surface or workspace changed")
     started_at = record.get("startedAt")
     require(type(started_at) in (int, float) and math.isfinite(started_at) and started_at >= 0,
             "Current native generation is unavailable")
-    require(started_at != old_target["started_at"],
+    require(from_workspace is not None or started_at != old_target["started_at"],
             "Current owner still matches the enrolled generation; use the ordinary exact-owner path")
     cwd = record.get("cwd") or record.get("workingDirectory")
     require(isinstance(cwd, str) and cwd, "Current canonical worktree is unavailable")
@@ -153,22 +163,30 @@ def _hook_current(app, old_target, from_surface=None):
     except (OSError, RuntimeError):
         raise ValueError("Current canonical worktree is unavailable") from None
     target = dict(old_target)
-    target.update(surface=surface, started_at=started_at)
+    target.update(surface=surface, workspace=workspace, started_at=started_at)
     target = app.binding_snapshot(target)
     if harness == "opencode":
         cmux.owner_identity_binding(target)
         require(str(Path(target["worktree_directory"]).expanduser().resolve(strict=True)) == worktree,
                 "Current OpenCode worktree differs from its exact enrolled binding")
+    elif from_workspace is not None and harness == "codex":
+        cmux.binding(target, require_codex_caller=True)
     else:
         cmux.binding(target)
+        if from_workspace is not None:
+            from claude_inbox_wake import _require_native_caller
+
+            _require_native_caller(record, records)
     if from_surface is not None:
-        _verify_retired_pane(cmux, from_surface, target)
+        _require_missing_pane(cmux, from_surface)
+    if from_surface is not None or from_workspace is not None:
+        _verify_unique_projection(cmux, target)
     temporal_beacon.TemporalBeacon(hf.Monitor(app.hailing_state, cmux=cmux))._verify_expected_worktree(
         target, worktree)
     return target, worktree
 
 
-def _find_target(app, from_surface=None):
+def _find_target(app, from_surface=None, from_workspace=None):
     config_path = app.hailing_state / "config.json"
     _private_file(config_path, "Hailing Frequencies config")
     try:
@@ -188,7 +206,7 @@ def _find_target(app, from_surface=None):
     workspace = hf.identity(os.environ.get("CMUX_WORKSPACE_ID", ""))
     matches = [target for target in config["targets"]
                if (target["harness"], target["session"], target["surface"], target["workspace"]) ==
-               (harness, session, from_surface or surface, workspace)]
+               (harness, session, from_surface or surface, from_workspace or workspace)]
     require(len(matches) == 1, "The exact current workspace has no unique Hailing Frequencies registration")
     hailing_target = dict(matches[0])
     if from_surface is not None:
@@ -196,9 +214,7 @@ def _find_target(app, from_surface=None):
                         for target in config["targets"]),
                 "The receiving pane already has a different Hailing Frequencies registration")
     old_target = app.binding_snapshot(hailing_target)
-    current_target, worktree = _hook_current(app, old_target, from_surface)
-    require(current_target["started_at"] != old_target["started_at"],
-            "A custody adoption requires a changed native generation")
+    current_target, worktree = _hook_current(app, old_target, from_surface, from_workspace)
     return config_path, config_bytes, config, hailing_target, old_target, current_target, worktree
 
 
@@ -271,9 +287,10 @@ def _timer_preserved_digest(snapshot):
     return _digest(value)
 
 
-def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, from_surface=None):
+def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, from_surface=None,
+                from_workspace=None):
     config_path, config_bytes, config, hailing_target, old_target, current_target, worktree = _find_target(
-        app, from_surface)
+        app, from_surface, from_workspace)
     hailing_db_path = app.hailing_state / "receipts.sqlite3"
     watch_db_path = app.directory / "discord-watch.sqlite3"
     require(hailing_db_path.is_file() and not hailing_db_path.is_symlink(),
@@ -295,6 +312,7 @@ def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, fr
     for index, target in enumerate(new_config["targets"]):
         if target.get("session") == old_target["session"] and target.get("harness") == old_target["harness"]:
             new_config["targets"][index].update(surface=current_target["surface"],
+                                                workspace=current_target["workspace"],
                                                 started_at=current_target["started_at"])
             new_hailing_target = dict(new_config["targets"][index])
             break
@@ -374,7 +392,8 @@ def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, fr
                                                                         for row in snapshot["occurrences"]),
                                            "latest_occurrence": (snapshot["occurrences"][-1]["id"]
                                                                  if snapshot["occurrences"] else None)}})
-    require(threads or timers, "Select at least one exact Discord Watch thread or Temporal Beacon timer")
+    require(threads or timers or from_workspace,
+            "Select at least one exact Discord Watch thread or Temporal Beacon timer")
     old_worktree = "not_recorded_by_hf_or_dw"
     if old_target["harness"] == "opencode":
         try:
@@ -386,6 +405,7 @@ def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, fr
             "continuity": "not_established",
             "approval_reference": approval_reference,
             **({"from_surface": from_surface} if from_surface is not None else {}),
+            **({"from_workspace": from_workspace} if from_workspace is not None else {}),
             "old_owner": old_target, "current_owner": current_target,
             "old_owner_tuple": _target_tuple(old_target, old_worktree),
             "current_owner_tuple": _target_tuple(current_target, worktree),
@@ -393,7 +413,8 @@ def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, fr
             "preserved": ["original Hailing Frequencies cutoff and receipt history",
                           "Discord messages, attachments, cursors, catch-up, groups and attempts",
                           "Temporal timer and occurrence identifiers, cadence, continuation, deadlines and status"],
-            "limitations": ["old and current generations are distinct custody identities",
+            "limitations": [("old and current attachments are distinct custody bindings" if from_workspace
+                             else "old and current generations are distinct custody identities"),
                             "historical process continuity is unavailable and is not claimed",
                             "approval reference is cooperative audit evidence, not authenticated proof"]}
 
@@ -443,7 +464,8 @@ def _check_digest(expected, supplied):
 
 
 def _owner_acceptance(app, plan):
-    current_target, worktree = _hook_current(app, plan["old_owner"], plan.get("from_surface"))
+    current_target, worktree = _hook_current(app, plan["old_owner"], plan.get("from_surface"),
+                                            plan.get("from_workspace"))
     require(current_target == plan["current_owner"] and worktree == plan["current_owner_tuple"]["worktree"],
             "Current receiving owner differs from the immutable adoption plan")
     return {"owner": current_target, "worktree": worktree,
@@ -640,6 +662,7 @@ def _apply_hailing(app, plan, digest, accepted_owner):
         for target in config["targets"]:
             if target.get("session") == plan["old_owner"]["session"] and target.get("harness") == plan["old_owner"]["harness"]:
                 target.update(surface=plan["current_owner"]["surface"],
+                              workspace=plan["current_owner"]["workspace"],
                               started_at=plan["current_owner"]["started_at"])
                 break
         rendered = (json.dumps(config, indent=2) + "\n").encode("utf-8")
@@ -800,7 +823,8 @@ def _apply_operation(app, operation_id, plan_digest):
             candidate = _build_plan(app, operation_id,
                                     [row["thread_id"] for row in plan["discord_threads"]],
                                     [row["timer_id"] for row in plan["temporal_timers"]],
-                                    plan["approval_reference"], plan.get("from_surface"))
+                                    plan["approval_reference"], plan.get("from_surface"),
+                                    plan.get("from_workspace"))
             require(_digest(candidate) == digest,
                     "Selected state changed after acceptance; adoption was not started")
         _ensure_operation_holds(app, plan, digest)
@@ -810,7 +834,8 @@ def _apply_operation(app, operation_id, plan_digest):
                 candidate = _build_plan(app, operation_id,
                                         [row["thread_id"] for row in plan["discord_threads"]],
                                         [row["timer_id"] for row in plan["temporal_timers"]],
-                                        plan["approval_reference"], plan.get("from_surface"))
+                                        plan["approval_reference"], plan.get("from_surface"),
+                                        plan.get("from_workspace"))
                 require(_digest(candidate) == digest,
                         "Selected state changed before the first adoption commit")
             _apply_hailing(app, plan, digest, accepted_owner)
@@ -857,7 +882,8 @@ def run(app, args):
         operation_id, threads, timers, reference = _normalize_inputs(
             args.operation_id, args.thread, args.timer_id, args.approval_reference)
         from_surface = hf.identity(args.from_surface) if args.from_surface is not None else None
-        plan = _build_plan(app, operation_id, threads, timers, reference, from_surface)
+        from_workspace = hf.identity(args.from_workspace) if args.from_workspace is not None else None
+        plan = _build_plan(app, operation_id, threads, timers, reference, from_surface, from_workspace)
         digest = _digest(plan)
         return {"operation_id": operation_id, "plan_digest": digest,
                 "state": "preview_only", "continuity": "not_established",
@@ -882,7 +908,8 @@ def run(app, args):
             args.operation_id, args.thread, args.timer_id, args.approval_reference)
         require(args.plan_digest, "Exact preview plan digest is required")
         from_surface = hf.identity(args.from_surface) if args.from_surface is not None else None
-        plan = _build_plan(app, operation_id, threads, timers, reference, from_surface)
+        from_workspace = hf.identity(args.from_workspace) if args.from_workspace is not None else None
+        plan = _build_plan(app, operation_id, threads, timers, reference, from_surface, from_workspace)
         digest = _digest(plan)
         _check_digest(digest, args.plan_digest)
         _record_operation(app, plan, digest, reference)

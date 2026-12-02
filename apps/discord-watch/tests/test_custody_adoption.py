@@ -166,7 +166,7 @@ class CustodyAdoptionTests(unittest.TestCase):
         defaults = {"adoption_action": action, "operation_id": OPERATION,
                     "thread": [THREAD], "timer_id": [self.due_timer, self.uncertain_timer],
                     "approval_reference": "private-fixture-approval-reference",
-                    "plan_digest": None, "from_surface": None}
+                    "plan_digest": None, "from_surface": None, "from_workspace": None}
         defaults.update(values)
         return type("Args", (), defaults)()
 
@@ -325,6 +325,45 @@ class CustodyAdoptionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "could not verify"):
             adoption.run(self.app, preview_args)
         self.assertEqual(state.read_bytes(), old_config)
+
+    def test_same_process_workspace_move_preserves_selected_custody(self):
+        workspace = str(uuid.uuid4()).upper()
+        hook = self.hailing / "codex-hook-sessions.json"
+        store = json.loads(hook.read_text())
+        store["sessions"][SESSION].update(workspaceId=workspace, startedAt=self.old["started_at"])
+        hf.atomic_json(hook, store)
+        self.cmux.binding = mock.Mock()
+        moved = {"placement": {"kind": "local"}, "freshness": {"state": "current"},
+                 "agents": [{"kind": "codex", "session_id": SESSION, "state": "idle"}],
+                 "projections": [{"panel_id": SURFACE, "workspace_id": workspace}]}
+        self.cmux.command = mock.Mock(return_value={
+            "truncated": False, "owner_availability": {"agent_sessions": "available"}, "items": [moved]})
+        state = self.hailing / "config.json"
+        before = state.read_bytes()
+        with self.assertRaisesRegex(ValueError, "workspace changed"):
+            self._preview()
+        preview_args = self._namespace("preview", from_workspace=WORKSPACE)
+        self.cmux.command.return_value["items"].append({
+            **moved, "projections": [{"panel_id": SURFACE, "workspace_id": WORKSPACE}]})
+        with self.assertRaisesRegex(ValueError, "competing live owner"):
+            adoption.run(self.app, preview_args)
+        self.assertEqual(state.read_bytes(), before)
+        self.cmux.command.return_value["items"].pop()
+        preview, _, _ = self._prepare_and_accept(from_workspace=WORKSPACE)
+        self.assertEqual(preview["old_owner_tuple"]["workspace"], WORKSPACE)
+        self.assertEqual(preview["current_owner_tuple"]["workspace"], workspace)
+        self.assertEqual(preview["current_owner_tuple"]["started_at"], self.old["started_at"])
+        applied = adoption.run(self.app, self._namespace("apply", plan_digest=preview["plan_digest"]))
+        self.assertEqual(applied["state"], "complete")
+        self.assertEqual(json.loads(state.read_text())["targets"], [{**self.old, "workspace": workspace}])
+        self.cmux.binding.assert_called_with(mock.ANY, require_codex_caller=True)
+        with contextlib.closing(adoption._ro(self.hailing / "receipts.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM acknowledgements").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT workspace FROM timers WHERE id=?", (self.due_timer,)).fetchone()[0],
+                             workspace)
+        with contextlib.closing(adoption._ro(self.watch_state / "discord-watch.sqlite3")) as db:
+            owner = db.execute("SELECT owner_json FROM threads WHERE thread_id=?", (THREAD,)).fetchone()[0]
+            self.assertEqual(json.loads(owner)["workspace"], workspace)
 
     def test_retired_pane_refuses_an_ambiguous_live_owner_and_unsafe_input(self):
         self._move_to_new_pane()

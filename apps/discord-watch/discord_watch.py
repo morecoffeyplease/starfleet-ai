@@ -3216,6 +3216,7 @@ def parser():
         child.add_argument("--thread", action="append", default=[])
         child.add_argument("--timer-id", action="append", default=[])
         child.add_argument("--from-surface", help="Review the exact retired pane in the caller's workspace")
+        child.add_argument("--from-workspace", help="Review the exact previous workspace attachment")
         child.add_argument("--approval-reference", required=True,
                            help="Cooperative audit reference; this is not authenticated proof")
         if action == "prepare":
