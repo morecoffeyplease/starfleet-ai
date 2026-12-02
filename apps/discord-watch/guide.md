@@ -162,6 +162,8 @@ If the surface is unchanged, the complete projection must show that surface only
 The preview counts exact post-cutoff inbox records that CMUX still shows on that moved surface.
 Their fingerprints are part of the approved digest, so the owner can receipt those messages even when their native metadata retains the previous workspace ID.
 If the surface changed, CMUX must also prove that the old surface is absent.
+For a retired surface, the stock global inbox must cover the old cutoff.
+Prepare persists the approved exact records privately so they can still be receipted if CMUX's global inbox later rolls past them.
 Another enrollment on the destination or an incomplete inventory holds the operation.
 
 The preview reads state and the current exact native binding without creating locks, writing state, polling Discord, or sending input.

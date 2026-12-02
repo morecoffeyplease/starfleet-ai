@@ -375,6 +375,44 @@ class CustodyAdoptionTests(unittest.TestCase):
             owner = db.execute("SELECT owner_json FROM threads WHERE thread_id=?", (THREAD,)).fetchone()[0]
             self.assertEqual(json.loads(owner)["workspace"], workspace)
 
+    def test_cross_workspace_retired_inbox_is_copied_only_with_cutoff_coverage(self):
+        self._move_to_new_pane()
+        workspace = str(uuid.uuid4()).upper()
+        hook = self.hailing / "codex-hook-sessions.json"
+        store = json.loads(hook.read_text())
+        store["sessions"][SESSION]["workspaceId"] = workspace
+        hf.atomic_json(hook, store)
+        self.cmux.command.return_value["items"][0]["projections"][0]["workspace_id"] = workspace
+        message = {"id": str(uuid.uuid4()).upper(), "recipient_surface_id": SURFACE,
+                   "recipient_workspace_id": WORKSPACE, "sender_surface_id": str(uuid.uuid4()).upper(),
+                   "sender_workspace_id": str(uuid.uuid4()).upper(), "sender_name": "fixture-peer",
+                   "created_at": 150.0, "body": "queued to the retired pane"}
+        unrelated = {**message, "id": str(uuid.uuid4()).upper(),
+                     "recipient_surface_id": str(uuid.uuid4()).upper(), "created_at": 99.0}
+        inbox = [message]
+
+        def rpc(method, **_kwargs):
+            if method == "surface.input_state":
+                raise ValueError("Error: not_found: Surface not found")
+            self.assertEqual(method, "agent.message.list")
+            return {"messages": inbox}
+
+        self.cmux.rpc.side_effect = rpc
+        scope = {"from_surface": SURFACE, "from_workspace": WORKSPACE}
+        with mock.patch.object(hf, "SCAN_LIMIT", 1):
+            with self.assertRaisesRegex(ValueError, "does not cover.*cutoff"):
+                adoption.run(self.app, self._namespace("preview", **scope))
+        inbox.append(unrelated)
+        with mock.patch.object(hf, "SCAN_LIMIT", 2):
+            preview, _, _ = self._prepare_and_accept(**scope)
+            self.assertEqual(preview["resource_summaries"]["hailing"]["recoverable_inbox_messages"], 1)
+            adoption.run(self.app, self._namespace("apply", plan_digest=preview["plan_digest"]))
+        inbox.clear()
+        monitor = hf.Monitor(self.hailing, cmux=self.cmux)
+        rebound = hf.Monitor(self.hailing).config()["targets"][0]
+        self.assertEqual(rebound["cutoff"], self.old["cutoff"])
+        self.assertEqual(monitor.source_messages(rebound, []), [message])
+
     def test_retired_pane_refuses_an_ambiguous_live_owner_and_unsafe_input(self):
         self._move_to_new_pane()
         preview_args = self._namespace("preview", from_surface=SURFACE)

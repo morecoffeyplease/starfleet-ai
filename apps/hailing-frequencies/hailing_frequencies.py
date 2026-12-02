@@ -834,6 +834,10 @@ class Monitor:
         db.execute("CREATE TABLE IF NOT EXISTS custody_adoption_operations (operation_id TEXT PRIMARY KEY, plan_json TEXT NOT NULL, plan_digest TEXT NOT NULL, approval_reference TEXT NOT NULL, state TEXT NOT NULL, accepted_owner_json TEXT, accepted_at REAL, apply_started_at REAL, last_error TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS custody_adoption_holds (operation_id TEXT NOT NULL, resource_kind TEXT NOT NULL, resource_id TEXT NOT NULL, plan_digest TEXT NOT NULL, PRIMARY KEY(operation_id,resource_kind,resource_id))")
         db.execute("CREATE TABLE IF NOT EXISTS custody_adoption_events (operation_id TEXT NOT NULL, resource_kind TEXT NOT NULL, resource_id TEXT NOT NULL, plan_digest TEXT NOT NULL, old_owner_digest TEXT NOT NULL, new_owner_digest TEXT NOT NULL, before_digest TEXT NOT NULL, after_preserved_digest TEXT NOT NULL, committed_at REAL NOT NULL, PRIMARY KEY(operation_id,resource_kind,resource_id))")
+        db.execute("CREATE TABLE IF NOT EXISTS custody_adoption_inbox (operation_id TEXT NOT NULL, "
+                   "session TEXT NOT NULL, message_id TEXT NOT NULL, payload_json TEXT NOT NULL, "
+                   "PRIMARY KEY(operation_id,message_id))")
+        db.execute("CREATE INDEX IF NOT EXISTS custody_adoption_inbox_session ON custody_adoption_inbox(session)")
         db.commit()
         return db
 
@@ -1158,33 +1162,37 @@ class Monitor:
         try:
             with contextlib.closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro",
                                                     uri=True, timeout=1)) as db:
-                rows = db.execute("SELECT plan_json,plan_digest FROM custody_adoption_operations "
-                                  "WHERE state='complete'").fetchall()
+                rows = db.execute("SELECT o.plan_json,o.plan_digest,i.message_id,i.payload_json "
+                                  "FROM custody_adoption_inbox i JOIN custody_adoption_operations o "
+                                  "USING(operation_id) WHERE i.session=? AND o.state='complete'",
+                                  (target["session"],)).fetchall()
         except (sqlite3.Error, OSError):
             return {}
         sources = {}
-        for payload, digest in rows:
+        for payload, digest, message_id, message_json in rows:
             if hashlib.sha256(payload.encode("utf-8")).hexdigest() != digest:
                 continue
             plan = json.loads(payload)
             owner = plan.get("current_owner", {})
-            if all(owner.get(key) == target[key] for key in
-                   ("harness", "session", "surface", "workspace", "started_at")):
-                sources.update(plan.get("hailing", {}).get("recovered_inbox_sources", {}))
+            if not all(owner.get(key) == target[key] for key in
+                       ("harness", "session", "surface", "workspace", "started_at")):
+                continue
+            expected = plan.get("hailing", {}).get("recovered_inbox_sources", {}).get(message_id)
+            message = json.loads(message_json)
+            if expected and self.inbox_message_fingerprint(message) == expected:
+                sources[message_id] = message
         return sources
 
     def source_messages(self, target, messages):
         sources = []
-        recovered = None
-        for message in messages:
-            if str(message.get("recipient_surface_id") or "").upper() != target["surface"]:
-                continue
-            moved = str(message.get("recipient_workspace_id") or "").upper() != target["workspace"]
+        recovered = self.recovered_inbox_sources(target)
+        seen = {str(message.get("id") or "").upper() for message in messages}
+        for message in [*messages, *(item for key, item in recovered.items() if key not in seen)]:
+            moved = (str(message.get("recipient_surface_id") or "").upper() != target["surface"] or
+                     str(message.get("recipient_workspace_id") or "").upper() != target["workspace"])
             if moved:
-                if recovered is None:
-                    recovered = self.recovered_inbox_sources(target)
-                fingerprint = recovered.get(str(message.get("id") or "").upper())
-                if fingerprint is None or fingerprint != self.inbox_message_fingerprint(message):
+                recorded = recovered.get(str(message.get("id") or "").upper())
+                if recorded is None or self.inbox_message_fingerprint(recorded) != self.inbox_message_fingerprint(message):
                     continue
             # Never treat our own reminders or outbound messages as an inbound request.
             if message.get("sender_name") == "hailing-frequencies" or \

@@ -287,8 +287,25 @@ def _timer_preserved_digest(snapshot):
     return _digest(value)
 
 
+def _recovered_inbox_messages(monitor, previous, current):
+    if current["surface"] == previous["surface"]:
+        visible = monitor.cmux.messages(current)
+    else:
+        # The stock CMUX global view retains records after the addressed pane closes.
+        visible = monitor.cmux.rpc("agent.message.list", limit=hf.SCAN_LIMIT)["messages"]
+        require(isinstance(visible, list), "CMUX global inbox is unavailable")
+        timestamps = [message.get("created_at") for message in visible]
+        require(all(type(value) in (int, float) and math.isfinite(value) for value in timestamps)
+                and timestamps == sorted(timestamps, reverse=True),
+                "CMUX global inbox has inconsistent time order")
+        boundary = max(previous["cutoff"], previous["started_at"])
+        require(len(visible) < hf.SCAN_LIMIT or timestamps[-1] < boundary,
+                "The CMUX global inbox does not cover the old owner's cutoff")
+    return monitor.source_messages(previous, visible)
+
+
 def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, from_surface=None,
-                from_workspace=None):
+                from_workspace=None, inbox_payloads=None):
     config_path, config_bytes, config, hailing_target, old_target, current_target, worktree = _find_target(
         app, from_surface, from_workspace)
     hailing_db_path = app.hailing_state / "receipts.sqlite3"
@@ -326,14 +343,17 @@ def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, fr
         "history_digest": history_digest, "cutoff": hailing_target["cutoff"],
         "old_target": hailing_target, "new_target": new_hailing_target,
         "summary": hailing_summary}
-    if from_workspace and current_target["surface"] == old_target["surface"]:
+    if from_workspace:
         monitor = hf.Monitor(app.hailing_state, cmux=app.cmux_factory())
-        visible = monitor.cmux.messages(current_target)
-        carried = monitor.source_messages(hailing_target, visible)
+        carried = _recovered_inbox_messages(monitor, hailing_target, current_target)
         hailing["recovered_inbox_sources"] = {
             hf.identity(message["id"]): monitor.inbox_message_fingerprint(message) for message in carried
         }
+        require(len(hailing["recovered_inbox_sources"]) == len(carried),
+                "The exact native inbox contains a duplicate message ID")
         hailing_summary["recoverable_inbox_messages"] = len(hailing["recovered_inbox_sources"])
+        if inbox_payloads is not None:
+            inbox_payloads.extend(carried)
     threads = []
     if thread_ids:
         require(watch_db_path.is_file() and not watch_db_path.is_symlink(),
@@ -486,7 +506,7 @@ def _assert_accepted_owner(app, plan, accepted_owner):
             "Current owner changed after accepting the adoption plan")
 
 
-def _record_operation(app, plan, plan_digest, approval_reference):
+def _record_operation(app, plan, plan_digest, approval_reference, inbox_payloads):
     monitor = hf.Monitor(app.hailing_state)
     with contextlib.closing(monitor.database()) as db:
         db.execute("BEGIN IMMEDIATE")
@@ -503,6 +523,10 @@ def _record_operation(app, plan, plan_digest, approval_reference):
                        "approval_reference,state,created_at,updated_at) VALUES(?,?,?,?,'prepared',?,?)",
                        (plan["operation_id"], _canonical(plan), plan_digest,
                         approval_reference, now, now))
+        db.executemany("INSERT OR IGNORE INTO custody_adoption_inbox(operation_id,session,message_id,payload_json) "
+                       "VALUES (?,?,?,?)", [(plan["operation_id"], plan["old_owner"]["session"],
+                                             hf.identity(message["id"]), _canonical(message))
+                                            for message in inbox_payloads])
         db.commit()
 
 
@@ -917,10 +941,12 @@ def run(app, args):
         require(args.plan_digest, "Exact preview plan digest is required")
         from_surface = hf.identity(args.from_surface) if args.from_surface is not None else None
         from_workspace = hf.identity(args.from_workspace) if args.from_workspace is not None else None
-        plan = _build_plan(app, operation_id, threads, timers, reference, from_surface, from_workspace)
+        inbox_payloads = []
+        plan = _build_plan(app, operation_id, threads, timers, reference, from_surface, from_workspace,
+                           inbox_payloads)
         digest = _digest(plan)
         _check_digest(digest, args.plan_digest)
-        _record_operation(app, plan, digest, reference)
+        _record_operation(app, plan, digest, reference, inbox_payloads)
         return {"operation_id": operation_id, "plan_digest": digest,
                 "state": "prepared", "approval_reference_sha256": _file_digest(reference.encode("utf-8")),
                 "continuity": "not_established"}
