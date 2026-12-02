@@ -179,6 +179,8 @@ If they disagree or process evidence is missing, resolve the binding using the s
 Only that enrolled Codex target changes; Claude and OpenCode targets cannot use this transport.
 After opt-in, Hailing Frequencies reminders, Temporal Beacon timers, and `attention-once` use the native Codex queue for this session.
 Known `empty` or `draft` composer states can receive a queued attention request, while `unknown`, permission, approval, human-input, missing-owner, and changed-generation states remain held.
+CMUX marks a known draft as blocked for typing.
+The native queue leaves the composer alone and can deliver in that state when CMUX confirms there is no human-input obligation.
 The Codex CLI's exact-thread queue confirmation is admission evidence only; it does not prove that Codex received, read, or acted on the message.
 The durable event receipt still prevents an uncertain queue result from being replayed automatically.
 

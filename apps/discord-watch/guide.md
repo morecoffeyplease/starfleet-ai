@@ -54,7 +54,8 @@ Use `--harness codex` and the exact `CODEX_THREAD_ID` for a Codex recipient.
 OpenCode registration, `managed`, `close`, and `receive` verify the exact Hailing Frequencies owner identity without checking composer readiness.
 Claude and Codex owner commands and Discord reply wakes check the exact live surface, session, workspace, hook generation, and all three native receiving settings.
 On the default CMUX route, Discord reply wakes and exact-owner `receive` commands do not read `surface.input_state`, so draft and unknown composer states do not hold them.
-An explicitly opted-in Codex native queue route also checks `surface.input_state` and accepts only known `empty` or `draft` states with no blocking or human-input obligation.
+An explicitly opted-in Codex native queue route also checks `surface.input_state` and accepts a known `empty` or `draft` state with no human-input obligation.
+The queue can deliver while a known draft blocks terminal typing because it leaves the composer alone.
 Default Hailing Frequencies CMUX prompts require an empty composer; the exact-session Codex queue opt-in described in the Hailing Frequencies guide permits a known draft while preserving other holds.
 The default `native_empty_composer` policy requires an explicitly empty composer with no human-input obligation.
 For OpenCode only, an explicitly selected `api_sidechannel` policy may also accept `draft` or `unknown` classifications when there is no blocking input or human-input obligation and all other native, API, lifecycle, receiving, and owner guards pass.
