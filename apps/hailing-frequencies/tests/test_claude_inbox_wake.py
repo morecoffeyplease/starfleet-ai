@@ -349,6 +349,66 @@ class ClaudeInboxWakeTests(unittest.TestCase):
                 "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "other-hook"}]}]
             })
 
+    def test_enable_refreshes_only_a_retired_process_for_the_exact_owner(self):
+        project = self.root / "project"
+        project.mkdir()
+        project = project.resolve()
+        self.target["claude_inbox_wake"]["project_root"] = str(project)
+        self.target["claude_inbox_wake_project"] = str(project)
+        hf.atomic_json(self.app.directory / "config.json", self.config)
+        hook_dir = self.root / "cmux-hooks"
+        hook_dir.mkdir()
+        self.host.hook_directory = hook_dir
+        session = self.target["session"]
+        record = {
+            "surfaceId": self.target["surface"], "workspaceId": self.target["workspace"],
+            "startedAt": self.target["started_at"], "pid": 5432,
+            "pidStartSeconds": 200, "pidStartMicroseconds": 34, "cwd": str(project),
+        }
+        store = {
+            "sessions": {session: record},
+            "activeSessionsBySurface": {self.target["surface"]: {"sessionId": session}},
+        }
+        (hook_dir / "claude-hook-sessions.json").write_text(json.dumps(store))
+        (hook_dir / "claude-hook-sessions.json").chmod(0o600)
+        environ = {
+            "CMUX_AGENT_LAUNCH_KIND": "claude", "CLAUDE_CODE_SESSION_ID": session,
+            "CMUX_SURFACE_ID": self.target["surface"], "CMUX_WORKSPACE_ID": self.target["workspace"],
+        }
+        processes = {4321: (1, b"claude", 100, 12), 5432: (1, b"claude", 200, 34),
+                     7000: (5432, b"python", 200, 35)}
+        installation = install.install(self.root / "runtime", self.root / "bin")
+        with patch.dict(os.environ, environ), patch("claude_inbox_wake.os.getppid", return_value=7000), \
+                patch.object(self.app, "installed_launcher", return_value=installation["command"]):
+            with self.assertRaisesRegex(ValueError, "still live"):
+                wake.set_enabled(self.app, session, True, project_root=project, reader=processes.get)
+            processes.pop(4321)
+            with self.assertRaisesRegex(ValueError, "Claude process generation changed"):
+                wake.set_enabled(self.app, session, False, reader=processes.get)
+            with patch.dict(os.environ, {"CMUX_SURFACE_ID": uid()}):
+                with self.assertRaisesRegex(ValueError, "CMUX_SURFACE_ID"):
+                    wake.set_enabled(self.app, session, True, project_root=project, reader=processes.get)
+            message = self.make_message()
+            self.host.rows = [message]
+            self.app.scan(send=True, only_sessions=[session])
+            with self.assertRaisesRegex(ValueError, "unresolved Claude inbox wake events"):
+                wake.set_enabled(self.app, session, True, project_root=project, reader=processes.get)
+            self.assertEqual(self.app.config(), self.config)
+            with closing(self.app.database()) as db:
+                db.execute("UPDATE claude_inbox_wake_events SET status='signaled'")
+                db.commit()
+            result = wake.set_enabled(self.app, session, True, project_root=project, reader=processes.get)
+
+        self.assertTrue(result["native_consent_required"])
+        self.assertIsNone(result["covered_until"])
+        expected_target = copy.deepcopy(self.target)
+        expected_target["claude_inbox_wake"].update(
+            pid=5432, pid_start_seconds=200, pid_start_microseconds=34)
+        self.assertEqual(self.app.config()["targets"], [expected_target])
+        with closing(self.app.database()) as db:
+            self.assertEqual(db.execute("SELECT pid,status FROM claude_inbox_wake_events").fetchall(),
+                             [(4321, "signaled")])
+
     def test_installer_packages_the_finite_hook_runtime_module(self):
         result = install.install(self.root / "runtime", self.root / "bin")
         installed_module = Path(result["runtime"]) / "claude_inbox_wake.py"

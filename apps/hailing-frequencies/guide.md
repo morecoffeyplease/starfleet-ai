@@ -47,6 +47,8 @@ hailing-frequencies inbox-wake status --session YOUR_CLAUDE_SESSION_UUID
 The enable command changes only this enrolled session's Hailing reminder route and the selected project's `.claude/settings.local.json`.
 It does not change Claude permissions, global settings, Codex delivery, timers, Discord Watch, Pattern Buffer, or escalation routing.
 Claude may require its own native project trust confirmation before loading project hooks; resolve that only in Claude's supported UI.
+After a restart, recover the exact Hailing enrollment first, then rerun this enable command from the current Claude owner in the same project to refresh the saved process.
+The old process must have ended and unresolved inbox wake events must be reconciled before that refresh.
 Each native Stop or StopFailure callback parks a finite waiter for up to eight hours, and `status` reports whether recent coverage exists and its `covered_until` deadline.
 The existing Hailing worker continues to scan the inbox; this hook adds no persistent worker or duplicate service.
 The wake path requires the exact active Claude session, surface, workspace, process birth tuple, enabled native message receiving, and a unique active hook record.
