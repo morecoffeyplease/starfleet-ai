@@ -66,21 +66,38 @@ query ReadyRoomPullRequest($owner: String!, $name: String!, $number: Int!, $comm
 
 export const QUERY_PROJECT_ITEMS = `
 query ReadyRoomProjectItems($owner: String!, $number: Int!, $after: String) {
-  organization(login: $owner) {
-    projectV2(number: $number) {
-      items(first: 100, after: $after) {
-        nodes {
-          id
-          content { ... on Issue { number } }
-          fieldValues(first: 100) {
-            nodes {
-              ... on ProjectV2ItemFieldSingleSelectValue { name field { ... on ProjectV2SingleSelectField { name } } }
-              ... on ProjectV2ItemFieldTextValue { text field { ... on ProjectV2Field { name } } }
+  repositoryOwner(login: $owner) {
+    __typename
+    ... on ProjectV2Owner {
+      projectV2(number: $number) {
+        fields(first: 100) { nodes { ... on ProjectV2Field { id name } ... on ProjectV2SingleSelectField { id name } } pageInfo { hasNextPage endCursor } }
+        items(first: 100, after: $after) {
+          nodes {
+            id
+            content { ... on Issue { number } }
+            fieldValues(first: 100) {
+              nodes {
+                ... on ProjectV2ItemFieldSingleSelectValue { name field { ... on ProjectV2SingleSelectField { id name } } }
+                ... on ProjectV2ItemFieldTextValue { text field { ... on ProjectV2Field { id name } } }
+                ... on ProjectV2ItemFieldNumberValue { number field { ... on ProjectV2Field { id name } } }
+              }
+              pageInfo { hasNextPage endCursor }
             }
-            pageInfo { hasNextPage endCursor }
           }
+          pageInfo { hasNextPage endCursor }
         }
-        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}`;
+
+export const QUERY_PROJECT_FIELDS = `
+query ReadyRoomProjectFields($owner: String!, $number: Int!, $after: String) {
+  repositoryOwner(login: $owner) {
+    __typename
+    ... on ProjectV2Owner {
+      projectV2(number: $number) {
+        fields(first: 100, after: $after) { nodes { ... on ProjectV2Field { id name } ... on ProjectV2SingleSelectField { id name } } pageInfo { hasNextPage endCursor } }
       }
     }
   }
@@ -92,8 +109,9 @@ query ReadyRoomProjectItemFields($id: ID!, $after: String) {
     ... on ProjectV2Item {
       fieldValues(first: 100, after: $after) {
         nodes {
-          ... on ProjectV2ItemFieldSingleSelectValue { name field { ... on ProjectV2SingleSelectField { name } } }
-          ... on ProjectV2ItemFieldTextValue { text field { ... on ProjectV2Field { name } } }
+          ... on ProjectV2ItemFieldSingleSelectValue { name field { ... on ProjectV2SingleSelectField { id name } } }
+          ... on ProjectV2ItemFieldTextValue { text field { ... on ProjectV2Field { id name } } }
+          ... on ProjectV2ItemFieldNumberValue { number field { ... on ProjectV2Field { id name } } }
         }
         pageInfo { hasNextPage endCursor }
       }
@@ -252,35 +270,146 @@ async function readPullRequest(run, pullRequest, repo) {
   throw new Error(`QUERY_PULL_REQUEST exceeded the pagination safety limit for PR #${pullRequest.number}.`);
 }
 
-async function readProjectLanes(run, lanes) {
-  if (lanes?.source === "none") return {};
-  if (lanes?.source !== "project_field" || !lanes.owner || !Number.isInteger(lanes.number) || !lanes.field)
-    throw new Error("Lane source needs owner, project number, and field when source is project_field.");
-  // GitHub's project field value shape is still an integration assumption; failures name the query for correction.
-  const items = await readTopConnection(run, "QUERY_PROJECT_ITEMS", QUERY_PROJECT_ITEMS,
-    ["organization", "projectV2", "items"], { number: lanes.number }, `${lanes.owner}/project-placeholder`);
-  const laneByIssue = {};
-  for (const item of items) {
-    if (!Number.isInteger(item.content?.number)) continue;
-    const values = [...(item.fieldValues?.nodes || [])];
-    let after = item.fieldValues?.pageInfo?.hasNextPage ? item.fieldValues.pageInfo.endCursor : null;
-    for (let page = 0; after && page < 10000; page++) {
-      const data = await request(run, "QUERY_PROJECT_ITEM_FIELDS", QUERY_PROJECT_ITEM_FIELDS, { id: item.id, after }, `${lanes.owner}/project-placeholder`);
-      const connection = data?.node?.fieldValues;
-      if (!connection || !connection.pageInfo) throw new Error("QUERY_PROJECT_ITEM_FIELDS returned an invalid fieldValues connection.");
-      values.push(...(connection.nodes || []));
-      const next = connection.pageInfo.hasNextPage ? connection.pageInfo.endCursor : null;
-      if (connection.pageInfo.hasNextPage && (!next || next === after)) throw new Error("QUERY_PROJECT_ITEM_FIELDS could not advance its fieldValues cursor.");
-      after = next;
-    }
-    const field = values.find((value) => value.field?.name === lanes.field);
-    const lane = field?.name ?? field?.text;
-    if (typeof lane === "string" && lane.trim()) laneByIssue[item.content.number] = lane.trim();
-  }
-  return laneByIssue;
+function projectFromData(data, board, queryName) {
+  const owner = data?.repositoryOwner;
+  if (!owner) throw new Error(`${queryName} could not find GitHub owner "${board.owner}".`);
+  if (!owner.projectV2) throw new Error(`${queryName} could not find project board #${board.number} under owner "${board.owner}".`);
+  return owner.projectV2;
 }
 
-export async function readProject(config, run) {
+function boardIdentity(board) {
+  return `${board.owner}:${board.number}`;
+}
+
+function fieldValue(value) {
+  if (Object.hasOwn(value || {}, "number")) return typeof value.number === "number" ? value.number : null;
+  if (Object.hasOwn(value || {}, "text")) return typeof value.text === "string" ? value.text : null;
+  if (Object.hasOwn(value || {}, "name")) return typeof value.name === "string" ? value.name : null;
+  return null;
+}
+
+async function readBoard(run, board, rememberedFieldIds = {}) {
+  if (!board?.owner || !Number.isInteger(board.number) || !board.fields)
+    throw new Error("Project board needs an owner, project number, and fields configuration.");
+  const repo = `${board.owner}/project-placeholder`;
+  const identity = boardIdentity(board);
+  const values = [];
+  const fields = [];
+  let after = null;
+  let project = null;
+  for (let page = 0; page < 10000; page++) {
+    const data = await request(run, "QUERY_PROJECT_ITEMS", QUERY_PROJECT_ITEMS, { number: board.number, after }, repo);
+    project = projectFromData(data, board, "QUERY_PROJECT_ITEMS");
+    if (!Array.isArray(project.items?.nodes) || !project.items?.pageInfo)
+      throw new Error("QUERY_PROJECT_ITEMS returned an invalid items connection.");
+    values.push(...project.items.nodes);
+    if (fields.length === 0) fields.push(...(project.fields?.nodes || []));
+    if (project.items.pageInfo.hasNextPage) {
+      const next = project.items.pageInfo.endCursor;
+      if (!next || next === after) throw new Error("QUERY_PROJECT_ITEMS could not advance its items cursor.");
+      after = next;
+    } else break;
+    if (page === 9999) throw new Error("QUERY_PROJECT_ITEMS exceeded the pagination safety limit.");
+  }
+  let fieldsAfter = project?.fields?.pageInfo?.hasNextPage ? project.fields.pageInfo.endCursor : null;
+  for (let page = 0; fieldsAfter && page < 10000; page++) {
+    const data = await request(run, "QUERY_PROJECT_FIELDS", QUERY_PROJECT_FIELDS, { number: board.number, after: fieldsAfter }, repo);
+    const connection = projectFromData(data, board, "QUERY_PROJECT_FIELDS").fields;
+    if (!connection || !connection.pageInfo) throw new Error("QUERY_PROJECT_FIELDS returned an invalid fields connection.");
+    fields.push(...(connection.nodes || []));
+    const next = connection.pageInfo.hasNextPage ? connection.pageInfo.endCursor : null;
+    if (connection.pageInfo.hasNextPage && (!next || next === fieldsAfter)) throw new Error("QUERY_PROJECT_FIELDS could not advance its fields cursor.");
+    fieldsAfter = next;
+  }
+  const definitions = fields.filter((field) => field?.id && field?.name);
+  const fieldById = new Map(definitions.map((field) => [field.id, field]));
+  const configured = Object.entries(board.fields).flatMap(([role, nameOrNames]) =>
+    role === "extra" ? (nameOrNames || []).map((name) => [`extra:${name}`, name]) : nameOrNames ? [[role, nameOrNames]] : []);
+  const resolved = {};
+  const rememberedIds = {};
+  const fieldProblems = [];
+  for (const [role, name] of configured) {
+    const remembered = rememberedFieldIds?.[role];
+    const rememberedField = remembered ? fieldById.get(remembered) : null;
+    if (rememberedField && rememberedField.name !== name) {
+      rememberedIds[role] = remembered;
+      fieldProblems.push({ code: "BOARD_FIELD_RENAMED", role, board: identity, ref: `board field ${name}`, message: `The configured board field ${name} was renamed to ${rememberedField.name}.` });
+      continue;
+    }
+    const field = rememberedField || definitions.find((candidate) => candidate.name === name);
+    if (!field) {
+      fieldProblems.push({ code: "BOARD_FIELD_MISSING", role, board: identity, ref: `board field ${name}`, message: `The configured board field ${name} does not exist.` });
+      continue;
+    }
+    resolved[role] = field.id;
+  }
+  const fieldIds = { ...resolved, ...rememberedIds };
+  const boardByIssue = {};
+  for (const item of values) {
+    if (!Number.isInteger(item.content?.number)) continue;
+    const itemValues = [...(item.fieldValues?.nodes || [])];
+    let itemAfter = item.fieldValues?.pageInfo?.hasNextPage ? item.fieldValues.pageInfo.endCursor : null;
+    for (let page = 0; itemAfter && page < 10000; page++) {
+      const data = await request(run, "QUERY_PROJECT_ITEM_FIELDS", QUERY_PROJECT_ITEM_FIELDS, { id: item.id, after: itemAfter }, repo);
+      const connection = data?.node?.fieldValues;
+      if (!connection || !connection.pageInfo) throw new Error("QUERY_PROJECT_ITEM_FIELDS returned an invalid fieldValues connection.");
+      itemValues.push(...(connection.nodes || []));
+      const next = connection.pageInfo.hasNextPage ? connection.pageInfo.endCursor : null;
+      if (connection.pageInfo.hasNextPage && (!next || next === itemAfter)) throw new Error("QUERY_PROJECT_ITEM_FIELDS could not advance its fieldValues cursor.");
+      itemAfter = next;
+    }
+    const byFieldId = new Map(itemValues.filter((value) => value.field?.id).map((value) => [value.field.id, value]));
+    const result = {};
+    for (const role of ["lane", "dispatch", "waitingOn", "priority"]) {
+      const id = resolved[role];
+      if (id && byFieldId.has(id)) result[role] = fieldValue(byFieldId.get(id));
+    }
+    const extra = [];
+    for (const name of board.fields.extra || []) {
+      const id = resolved[`extra:${name}`];
+      if (!id || !byFieldId.has(id)) continue;
+      const value = fieldValue(byFieldId.get(id));
+      if (value !== null && value !== "") extra.push({ name, value });
+    }
+    result.boardFields = extra;
+    boardByIssue[item.content.number] = result;
+  }
+  return { fieldIds, fieldProblems, boardByIssue, identity };
+}
+
+async function readProjectBoards(run, config, rememberedFieldIds = {}) {
+  const laneConfig = config.lanes?.source === "project_field"
+    ? { owner: config.lanes.owner, number: config.lanes.number, fields: { lane: config.lanes.field } }
+    : null;
+  const configuredBoard = config.projectBoard || null;
+  const boards = [];
+  if (configuredBoard) {
+    const fields = { ...(configuredBoard.fields || {}) };
+    if (!fields.lane && laneConfig && laneConfig.owner === configuredBoard.owner && laneConfig.number === configuredBoard.number)
+      fields.lane = laneConfig.fields.lane;
+    boards.push({ ...configuredBoard, fields });
+    if (laneConfig && (laneConfig.owner !== configuredBoard.owner || laneConfig.number !== configuredBoard.number)) boards.push(laneConfig);
+  } else if (laneConfig) boards.push(laneConfig);
+  const boardByIssue = {};
+  const boardFieldIds = {};
+  const boardFieldProblems = [];
+  const lanesByIssue = {};
+  let primaryBoard = null;
+  for (const [index, board] of boards.entries()) {
+    const identity = boardIdentity(board);
+    const result = await readBoard(run, board, rememberedFieldIds?.[identity] || (index === 0 ? rememberedFieldIds : {}));
+    boardFieldIds[identity] = result.fieldIds;
+    boardFieldProblems.push(...result.fieldProblems);
+    for (const [number, record] of Object.entries(result.boardByIssue)) {
+      boardByIssue[number] = { ...(boardByIssue[number] || {}), ...record, boardFields: [...(boardByIssue[number]?.boardFields || []), ...(record.boardFields || [])] };
+      if (typeof record.lane === "string" && record.lane.trim()) lanesByIssue[number] = record.lane.trim();
+    }
+    if (index === 0) primaryBoard = { owner: board.owner, number: board.number, fieldIds: result.fieldIds };
+  }
+  return { boardByIssue, boardFieldIds, boardFieldProblems, lanesByIssue, primaryBoard };
+}
+
+export async function readProject(config, run, options = {}) {
   if (typeof run !== "function") throw new TypeError("readProject requires an injected gh run function.");
   if (!config?.repo) throw new Error("Project configuration needs repo OWNER/REPOSITORY.");
   const labelNames = readyRoomLabelNames(config);
@@ -313,6 +442,16 @@ export async function readProject(config, run) {
   const detailedPullRequests = [];
   for (const number of pullRequestNumbers)
     detailedPullRequests.push(await readPullRequest(run, { number }, config.repo));
-  const lanesByIssue = await readProjectLanes(run, config.lanes);
-  return { issues: detailedIssues, pullRequests: detailedPullRequests, lanesByIssue, asks: [] };
+  const board = await readProjectBoards(run, config, options.boardFieldIds || {});
+  return { issues: detailedIssues, pullRequests: detailedPullRequests, ...board, asks: [] };
+}
+
+export function readFailureDetails(error) {
+  const message = String(error?.message || error || "GitHub read failed.");
+  const query = message.match(/\b(QUERY_[A-Z_]+)\b/)?.[1] || "UNKNOWN_READ";
+  let source = "local read";
+  if (["QUERY_REPOSITORY_ISSUES", "QUERY_ISSUE"].includes(query)) source = "issues";
+  else if (query === "QUERY_PULL_REQUEST") source = "pull requests";
+  else if (query.startsWith("QUERY_PROJECT_")) source = "board";
+  return { source, query, message };
 }

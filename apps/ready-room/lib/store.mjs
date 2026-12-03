@@ -85,6 +85,28 @@ export function validateConfig(config) {
     return { valid: false, message: "timeZone must be a non-empty time zone string when configured." };
   if (!config.lanes.source || !["none", "project_field"].includes(config.lanes.source))
     return { valid: false, message: "lanes.source must be none or project_field." };
+  if (config.projectBoard !== undefined) {
+    const board = config.projectBoard;
+    if (!board || typeof board !== "object" || Array.isArray(board) || typeof board.owner !== "string" || !board.owner.trim() || !Number.isInteger(board.number) || board.number < 1)
+      return { valid: false, message: "projectBoard needs an owner and positive project number." };
+    if (board.fields !== undefined && (!board.fields || typeof board.fields !== "object" || Array.isArray(board.fields)))
+      return { valid: false, message: "projectBoard.fields must be an object." };
+    const fields = board.fields || {};
+    for (const role of ["lane", "dispatch", "waitingOn", "priority"]) {
+      if (fields[role] !== undefined && (typeof fields[role] !== "string" || !fields[role].trim()))
+        return { valid: false, message: `projectBoard.fields.${role} must be a non-empty field name.` };
+    }
+    if (fields.extra !== undefined && (!Array.isArray(fields.extra) || fields.extra.some((field) => typeof field !== "string" || !field.trim())))
+      return { valid: false, message: "projectBoard.fields.extra must be a list of non-empty field names." };
+    if (board.dispatchOptions !== undefined) {
+      if (!board.dispatchOptions || typeof board.dispatchOptions !== "object" || Array.isArray(board.dispatchOptions))
+        return { valid: false, message: "projectBoard.dispatchOptions must be an object." };
+      for (const meaning of ["ready", "owned", "waiting", "decision", "tracker"]) {
+        if (board.dispatchOptions[meaning] !== undefined && (typeof board.dispatchOptions[meaning] !== "string" || !board.dispatchOptions[meaning].trim()))
+          return { valid: false, message: `projectBoard.dispatchOptions.${meaning} must be a non-empty option name.` };
+      }
+    }
+  }
   if (!config.reviewRule || !["comment_prefix", "github_review"].includes(config.reviewRule.type))
     return { valid: false, message: "reviewRule.type must be comment_prefix or github_review." };
   if (config.pdf !== undefined && (!config.pdf || typeof config.pdf !== "object" || Array.isArray(config.pdf)))
@@ -119,4 +141,15 @@ export function saveSnapshot(directory, snapshot) {
   const previous = path.join(directory, "snapshot.prev.json");
   if (fs.existsSync(current)) atomicWrite(previous, fs.readFileSync(current));
   atomicWrite(current, JSON.stringify(snapshot, null, 2) + "\n");
+}
+
+export function saveSnapshotFailure(directory, failure, at = new Date().toISOString()) {
+  outsideGit(directory);
+  atomicWrite(path.join(directory, "snapshot.failure.json"), JSON.stringify({ attemptedAt: at, ...failure }, null, 2) + "\n");
+}
+
+export function clearSnapshotFailure(directory) {
+  const file = path.join(directory, "snapshot.failure.json");
+  try { fs.unlinkSync(file); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
 }

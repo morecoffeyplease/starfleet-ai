@@ -31,6 +31,7 @@
           <span>Roadmap updated.</span>
           <button id="refresh-held-state" class="button primary" type="button">Refresh</button>
         </div>
+        <div id="snapshot-failure" class="snapshot-failure" role="status" aria-live="polite" hidden></div>
         <div id="load-error" class="load-error" role="alert" hidden></div>
         <section id="briefing" class="panel briefing">
           <div id="briefing-error" class="section-error" role="alert" hidden></div>
@@ -83,6 +84,7 @@
               <table class="queue-table">
                 <thead><tr><th scope="col">Status</th><th scope="col">Issue</th><th scope="col">Milestone</th><th scope="col">Progress</th><th scope="col">Details</th></tr></thead>
                 <tbody id="queue-todo" data-section="todo"></tbody>
+                <tbody id="queue-unranked" data-section="unranked"></tbody>
                 <tbody id="queue-progress" data-section="in-progress"></tbody>
                 <tbody id="queue-done" data-section="done"></tbody>
               </table>

@@ -21,6 +21,52 @@ function addGapOnce(gaps, code, ref, message) {
   if (!gaps.some((gap) => gap.code === code && gap.ref === ref)) addGap(gaps, code, ref, message);
 }
 
+const DEFAULT_DISPATCH_OPTIONS = Object.freeze({
+  ready: "Ready", owned: "Owned", waiting: "Waiting", decision: "Decision", tracker: "Tracker",
+});
+
+export function dispatchMeaning(value, projectBoard = {}) {
+  if (typeof value !== "string" || !value.trim()) return "unclassified";
+  const options = { ...DEFAULT_DISPATCH_OPTIONS, ...(projectBoard.dispatchOptions || {}) };
+  const match = Object.entries(options).find(([, option]) => option === value.trim());
+  return match?.[0] || "unclassified";
+}
+
+export function isQueueEligible(item) {
+  return item.approval === "approved" && !item.done && !item.entries.some((entry) => OPEN_STAGES.has(entry.stage));
+}
+
+export function isPriorityRequired(item, dispatchConfigured = false) {
+  if (String(item.state || "OPEN").toUpperCase() !== "OPEN" || item.approval !== "approved" || item.done || item.dispatch === "tracker") return false;
+  return !dispatchConfigured || item.dispatch === "ready" || item.dispatch === "owned";
+}
+
+export function comparePriority(left, right) {
+  const leftRank = typeof left.priority === "number" ? left.priority : Number.POSITIVE_INFINITY;
+  const rightRank = typeof right.priority === "number" ? right.priority : Number.POSITIVE_INFINITY;
+  return leftRank - rightRank || left.number - right.number;
+}
+
+export function orderByPriority(items, priorityConfigured = true) {
+  return [...items].sort(priorityConfigured ? comparePriority : (left, right) => left.number - right.number);
+}
+
+export function isOfferable(item, dispatchConfigured = false) {
+  if (!isQueueEligible(item) || item.approval === "parked" || item.approval === "proposed" || item.dispatch === "tracker") return false;
+  if ((item.blockers || []).some((blocker) => !blocker.satisfied)) return false;
+  return !dispatchConfigured || item.dispatch === "ready";
+}
+
+export function nextDispatchItem(snapshot, laneName = null) {
+  if (laneName) {
+    const lane = (snapshot.lanes || []).find((candidate) => candidate.name === laneName);
+    const number = lane?.ready?.[0] ?? snapshot.dispatch?.unassignedReady?.[0];
+    return (snapshot.items || []).find((item) => item.number === number) || null;
+  }
+  const number = snapshot.dispatch?.ready?.[0];
+  return (snapshot.items || []).find((item) => item.number === number) || null;
+}
+
 function section(body, title) {
   const lines = String(body || "").split(/\r?\n/);
   const start = lines.findIndex((line) => line.trim() === `## ${title}`);
@@ -433,7 +479,7 @@ function goalLane(item, milestonesByNumber) {
 }
 
 function isTodo(item) {
-  return item.approval === "approved" && !item.done && !item.entries.some((entry) => OPEN_STAGES.has(entry.stage));
+  return isQueueEligible(item);
 }
 
 function normalizeQueueState(value) {
@@ -625,11 +671,11 @@ function deriveWatch(items, milestones, issues, prs, config, asks, now, strategy
   return { stuck, bottleneck, quiet, idleLane, offStrategy };
 }
 
-function deriveQueue(items, milestones, now, storedQueue, strategy) {
+function deriveQueue(items, milestones, now, storedQueue, strategy, priorityConfigured = false, priorityAvailable = true, dispatchConfigured = false) {
   const byNumber = new Map(items.map((item) => [item.number, item]));
   const reconciled = reconcileQueue(items, milestones, storedQueue, strategy);
   const inProgress = items.filter((item) => item.entries.some((entry) => OPEN_STAGES.has(entry.stage)));
-  inProgress.sort((a, b) => {
+  inProgress.sort(priorityConfigured ? comparePriority : (a, b) => {
     const fraction = (item) => item.entries.filter((entry) => entry.stage === "on_main").length / Math.max(1, item.entries.length);
     if (fraction(a) !== fraction(b)) return fraction(a) - fraction(b);
     const advanced = (item) => Math.max(...item.entries.filter((entry) => OPEN_STAGES.has(entry.stage)).map((entry) => STAGE_ORDER.get(entry.stage)));
@@ -638,8 +684,27 @@ function deriveQueue(items, milestones, now, storedQueue, strategy) {
   const cutoff = Date.parse(now) - 24 * 60 * 60 * 1000;
   const done = items.filter((item) => String(item.state).toUpperCase() === "CLOSED" && Date.parse(item.closedAt || "") >= cutoff)
     .sort((a, b) => Date.parse(b.closedAt) - Date.parse(a.closedAt));
+  const queue = priorityConfigured
+    ? (() => {
+      const eligible = items.filter(isQueueEligible).filter((item) => item.dispatch !== "tracker" && (!dispatchConfigured || item.dispatch === "ready" || item.dispatch === "owned"));
+      const ranked = priorityAvailable
+        ? orderByPriority(eligible.filter((item) => typeof item.priority === "number"))
+        : orderByPriority(eligible);
+      const unrankedCandidates = dispatchConfigured ? eligible.filter((item) => item.dispatch === "ready") : eligible;
+      const unranked = priorityAvailable ? orderByPriority(unrankedCandidates.filter((item) => typeof item.priority !== "number")) : [];
+      const priorityGroups = new Map();
+      for (const item of items.filter((candidate) => priorityAvailable && isPriorityRequired(candidate, dispatchConfigured) && typeof candidate.priority === "number"))
+        priorityGroups.set(item.priority, [...(priorityGroups.get(item.priority) || []), item.number]);
+      return {
+        todo: ranked.map((item) => ({ number: item.number, reason: priorityAvailable ? `Priority ${item.priority}` : "Priority field needs attention", proposed: false, moved: false, ...(priorityAvailable ? { priority: item.priority } : {}) })),
+        unranked: unranked.map((item) => ({ number: item.number, reason: "No priority number", proposed: false, moved: false })),
+        priorityTies: [...priorityGroups].filter(([, numbers]) => numbers.length > 1).map(([priority, numbers]) => ({ priority, items: numbers.sort((a, b) => a - b) })),
+        inProgress: inProgress.map((item) => item.number), done: done.map((item) => item.number),
+      };
+    })()
+    : { ...reconciled.queue, inProgress: inProgress.map((item) => item.number), done: done.map((item) => item.number) };
   return {
-    queue: { ...reconciled.queue, inProgress: inProgress.map((item) => item.number), done: done.map((item) => item.number) },
+    queue,
     state: reconciled.state,
     proposals: reconciled.proposals,
     byNumber,
@@ -649,6 +714,7 @@ function deriveQueue(items, milestones, now, storedQueue, strategy) {
 export function deriveProject(raw, config, options = {}) {
   const takenAt = options.takenAt || raw.takenAt || clockTimestamp(options.now || systemClock);
   const gaps = [];
+  for (const problem of raw.boardFieldProblems || []) addGap(gaps, problem.code, problem.ref, problem.message);
   const issueByNumber = new Map((raw.issues || []).map((issue) => [issue.number, issue]));
   const parentNumbers = getIssueParents(raw.issues || []);
   const milestonesRaw = (raw.issues || []).filter((issue) => labelsFor(issue).has("ready-room:milestone"));
@@ -685,6 +751,20 @@ export function deriveProject(raw, config, options = {}) {
   const asks = askIndex(raw.asks || [], config, new Set(issueByNumber.keys()));
   for (const ask of asks) if (ask.awaiting && !ask.issue)
     addGap(gaps, "ASK_NO_ISSUE", `ask ${ask.id || "unknown"}`, "An awaiting ask does not match a roadmap issue.");
+  const configuredBoard = config.projectBoard || (config.lanes?.source === "project_field"
+    ? { owner: config.lanes.owner, number: config.lanes.number, fields: { lane: config.lanes.field } }
+    : null);
+  const primaryBoardIds = configuredBoard
+    ? raw.boardFieldIds?.[`${configuredBoard.owner}:${configuredBoard.number}`] || raw.primaryBoard?.fieldIds || {}
+    : {};
+  const primaryBoardIdentity = configuredBoard ? `${configuredBoard.owner}:${configuredBoard.number}` : "";
+  const hasFieldProblem = (role) => (raw.boardFieldProblems || []).some((problem) => problem.role === role && (!problem.board || problem.board === primaryBoardIdentity));
+  const dispatchConfigured = Boolean(config.projectBoard?.fields?.dispatch);
+  const priorityConfigured = Boolean(config.projectBoard?.fields?.priority);
+  const waitingOnConfigured = Boolean(config.projectBoard?.fields?.waitingOn);
+  const dispatchAvailable = dispatchConfigured && Boolean(primaryBoardIds.dispatch) && !hasFieldProblem("dispatch");
+  const priorityAvailable = priorityConfigured && Boolean(primaryBoardIds.priority) && !hasFieldProblem("priority");
+  const waitingOnAvailable = waitingOnConfigured && Boolean(primaryBoardIds.waitingOn) && !hasFieldProblem("waitingOn");
   const items = [];
   for (const issue of itemIssues) {
     const milestone = nearestMilestone(issue.number, parentNumbers, milestoneByNumber, issueByNumber);
@@ -710,10 +790,17 @@ export function deriveProject(raw, config, options = {}) {
     });
     const counts = COUNT_TEMPLATE();
     for (const entry of entries) counts[entry.stage] = (counts[entry.stage] || 0) + 1;
+    const boardRecord = raw.boardByIssue?.[issue.number] || {};
+    const dispatchExpected = String(issue.state || "OPEN").toUpperCase() === "OPEN" && !["parked", "proposed"].includes(itemApproval);
+    const boardDispatch = dispatchAvailable && dispatchExpected ? dispatchMeaning(boardRecord.dispatch, config.projectBoard) : null;
     const item = {
       number: issue.number, title: issue.title || "", url: issue.url || "", milestone,
-      parent: issue.parent?.number || milestone, lane: raw.lanesByIssue?.[issue.number] || "",
-      assigned: Object.hasOwn(raw.lanesByIssue || {}, issue.number),
+      parent: issue.parent?.number || milestone, lane: raw.lanesByIssue?.[issue.number] || boardRecord.lane || "",
+      dispatch: boardDispatch,
+      waitingOn: waitingOnAvailable && typeof boardRecord.waitingOn === "string" ? boardRecord.waitingOn : "",
+      priority: priorityAvailable && typeof boardRecord.priority === "number" && Number.isFinite(boardRecord.priority) ? boardRecord.priority : null,
+      boardFields: Array.isArray(boardRecord.boardFields) ? boardRecord.boardFields : [],
+      assigned: Boolean(raw.lanesByIssue?.[issue.number] || boardRecord.lane),
       approval: itemApproval, pill: "", counts, total: entries.length,
       blockers: [...new Map(entries.flatMap((entry) => entry.blockers).map((blocker) => [`${blocker.kind}:${blocker.number}`, blocker])).values()],
       closedAt: issue.closedAt || null, state: issue.state || "OPEN", entries,
@@ -722,12 +809,21 @@ export function deriveProject(raw, config, options = {}) {
     };
     item.done = String(issue.state).toUpperCase() === "CLOSED" || entries.every((entry) => entry.stage === "on_main");
     item.pill = itemPill(item, asks.filter((ask) => ask.issue === item.number));
+    if (priorityAvailable && isPriorityRequired(item, dispatchAvailable) && item.priority === null)
+      addGap(gaps, "BOARD_PRIORITY_UNRANKED", `issue #${item.number}`, `Dispatchable item #${item.number} has no number in the configured priority field.`);
     const split = latestMarkers(issue, gaps).split;
     if (split && !/entries\s+\d+(?:\s*,\s*\d+)*/i.test(split)) addGap(gaps, "SPLIT_TOOK_NO_ENTRIES", `issue #${issue.number}`, "The split marker does not name any entry IDs.");
     items.push(item);
   }
   buildItemRelations(items, issueByNumber, parentNumbers);
   relationCycleGaps(items, gaps);
+  if (priorityAvailable) {
+    const rankedByValue = new Map();
+    for (const item of items.filter((candidate) => isPriorityRequired(candidate, dispatchAvailable) && candidate.priority !== null))
+      rankedByValue.set(item.priority, [...(rankedByValue.get(item.priority) || []), item.number]);
+    for (const [priority, numbers] of rankedByValue) if (numbers.length > 1)
+      addGap(gaps, "BOARD_PRIORITY_TIE", `priority ${priority}`, `Items ${numbers.sort((a, b) => a - b).map((number) => `#${number}`).join(", ")} share this priority number.`);
+  }
 
   const milestones = milestonesRaw.map((issue) => {
     const labels = labelsFor(issue);
@@ -803,18 +899,34 @@ export function deriveProject(raw, config, options = {}) {
       const left = (config.laneOrder || []).indexOf(a), right = (config.laneOrder || []).indexOf(b);
       return (left < 0 ? 999 : left) - (right < 0 ? 999 : right) || a.localeCompare(b);
     });
+  const priorityWorkOrder = (candidates) => orderByPriority(candidates, priorityAvailable);
   const lanes = lanesOrdered.map((name) => {
     const laneItems = items.filter((item) => item.lane === name);
     const active = laneItems.find((item) => item.entries.some((entry) => OPEN_STAGES.has(entry.stage)));
-    return { name, pill: active ? "Active" : "Quiet", item: active?.number ?? laneItems[0]?.number ?? null };
+    const lane = { name, pill: active ? "Active" : "Quiet", item: active?.number ?? laneItems[0]?.number ?? null };
+    if (dispatchConfigured) {
+      lane.current = priorityWorkOrder(items.filter((item) => item.dispatch === "owned" && item.lane === name)).map((item) => item.number);
+      lane.ready = priorityWorkOrder(items.filter((item) => item.dispatch === "ready" && item.assigned && item.lane === name && isOfferable(item, true))).map((item) => item.number);
+    }
+    return lane;
   });
   const notes = Object.fromEntries((raw.issues || []).map((issue) => [issue.number, {
     ...(raw.notes?.[issue.number] || {}), updatedAt: issue.updatedAt,
   }]));
   const watch = deriveWatch(items, milestones, notes, prs, config, asks, takenAt, strategy);
-  const queueResult = deriveQueue(items, milestones, takenAt, options.queueState, strategy);
+  const queueResult = deriveQueue(items, milestones, takenAt, options.queueState, strategy, priorityConfigured, priorityAvailable, dispatchAvailable);
   const queue = queueResult.queue;
+  const availableReadyItems = dispatchConfigured
+    ? priorityWorkOrder(items.filter((item) => item.dispatch === "ready" && isOfferable(item, true)))
+    : [];
+  const readyItems = availableReadyItems.map((item) => item.number);
+  const unassignedReadyItems = availableReadyItems.filter((item) => !item.assigned).map((item) => item.number);
+  const decisionItems = dispatchConfigured ? items.filter((item) => item.dispatch === "decision").map((item) => item.number) : [];
+  const unclassifiedItems = dispatchConfigured ? items.filter((item) => item.dispatch === "unclassified").map((item) => item.number) : [];
   const since = raw.changes?.since || "";
+  const snapshotBoardConfig = config.projectBoard || (config.lanes?.source === "project_field"
+    ? { owner: config.lanes.owner, number: config.lanes.number }
+    : null);
   const snapshot = {
     version: 1,
     takenAt,
@@ -827,6 +939,19 @@ export function deriveProject(raw, config, options = {}) {
     prs: prs.map(({ isDraft, isInMergeQueue, mergeQueueAttempts, mergedAt, round, of, ...pr }) => ({ ...pr, ...(round ? { round } : {}), ...(of ? { of } : {}) })),
     asks,
     lanes,
+    board: snapshotBoardConfig ? {
+      owner: snapshotBoardConfig.owner,
+      number: snapshotBoardConfig.number,
+      fieldIds: raw.boardFieldIds?.[`${snapshotBoardConfig.owner}:${snapshotBoardConfig.number}`] || raw.primaryBoard?.fieldIds || {},
+      fieldIdsByProject: raw.boardFieldIds || {},
+      dispatchConfigured,
+      dispatchAvailable,
+      priorityConfigured,
+      priorityAvailable,
+      waitingOnConfigured,
+      waitingOnAvailable,
+    } : null,
+    dispatch: dispatchConfigured ? { configured: true, ready: readyItems, unassignedReady: unassignedReadyItems, decisions: decisionItems, unclassified: unclassifiedItems } : null,
     watch,
     queue,
     strategy: strategy ? {

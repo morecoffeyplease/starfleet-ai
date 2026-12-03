@@ -45,6 +45,7 @@ test("state assembly reads all optional files and supplies empty defaults", (t) 
   assert.equal(complete.threads.threads.length, 2);
   assert.equal(complete.threads.threads.some((thread) => thread.anchor.issue === 4001), true);
   assert.deepEqual(complete.decisions, { revision: 0, decisions: [] });
+  assert.equal(complete.snapshotFailure, null);
 
   const empty = assembleState(stateDirectory(t, false));
   assert.deepEqual(empty.briefing, { progress: "", focus: "", scope: "", updatedAt: null });
@@ -53,6 +54,7 @@ test("state assembly reads all optional files and supplies empty defaults", (t) 
   assert.deepEqual(empty.acks, { revision: 0, acknowledged: [] });
   assert.deepEqual(empty.threads, { revision: 0, threads: [] });
   assert.deepEqual(empty.decisions, { revision: 0, decisions: [] });
+  assert.equal(empty.snapshotFailure, null);
 });
 
 test("refresh is rate limited and announces successful state changes", async (t) => {
@@ -82,6 +84,39 @@ test("refresh is rate limited and announces successful state changes", async (t)
   const second = await routes.dispatch({ method: "POST", url: "/api/refresh", headers });
   assert.equal(second.status, 200);
   assert.equal(refreshes, 2);
+});
+
+test("failed refresh records its source without replacing the last good snapshot, then clears after success", async (t) => {
+  const directory = stateDirectory(t);
+  const snapshotFile = path.join(directory, "snapshot.json");
+  const original = fs.readFileSync(snapshotFile);
+  let timestamp = Date.parse("2026-12-03T20:00:00.000Z");
+  let fail = true;
+  const routes = createRouteHandler({
+    stateDirectory: directory,
+    credential: "refresh-failure-key",
+    now: () => timestamp,
+    refreshSnapshot: async () => {
+      if (fail) throw new Error("QUERY_PROJECT_ITEMS failed: synthetic board error");
+      return { ...snapshotFixture(), takenAt: new Date(timestamp).toISOString() };
+    },
+  });
+  const headers = { authorization: "Bearer refresh-failure-key" };
+  const failed = await routes.dispatch({ method: "POST", url: "/api/refresh", headers });
+  assert.equal(failed.status, 500);
+  assert.deepEqual(fs.readFileSync(snapshotFile), original);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, "snapshot.failure.json"), "utf8")), {
+    attemptedAt: "2026-12-03T20:00:00.000Z",
+    source: "board",
+    query: "QUERY_PROJECT_ITEMS",
+    message: "QUERY_PROJECT_ITEMS failed: synthetic board error",
+  });
+  assert.equal(assembleState(directory).snapshotFailure.source, "board");
+  fail = false;
+  timestamp += 60_000;
+  const succeeded = await routes.dispatch({ method: "POST", url: "/api/refresh", headers });
+  assert.equal(succeeded.status, 200);
+  assert.equal(fs.existsSync(path.join(directory, "snapshot.failure.json")), false);
 });
 
 test("the lock prevents a second server and releases only its own file", (t) => {
@@ -155,7 +190,7 @@ test("print response inlines escaped authenticated state and normal response sta
   for (const escaped of ["\\u003c", "\\u003e", "\\u0026", "\\u2028", "\\u2029"])
     assert.equal(block[1].includes(escaped), true, `${escaped} should be escaped in the JSON script block`);
   const inlined = JSON.parse(block[1]);
-  assert.deepEqual(Object.keys(inlined).sort(), ["acks", "briefing", "config", "decisions", "notes", "queue", "snapshot", "threads", "unacknowledged"]);
+  assert.deepEqual(Object.keys(inlined).sort(), ["acks", "briefing", "config", "decisions", "notes", "queue", "snapshot", "snapshotFailure", "threads", "unacknowledged"]);
   assert.deepEqual(Object.keys(inlined.unacknowledged).sort(), ["blockerFix", "other"]);
   assert.equal(inlined.snapshot.items[0].title, title);
 });

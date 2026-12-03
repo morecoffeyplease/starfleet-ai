@@ -41,7 +41,7 @@ Guide printing works outside Git and does not inspect or create state.
 
 State defaults to `$XDG_DATA_HOME/starfleet-ai/ready-room`, or `~/.local/share/starfleet-ai/ready-room` when XDG_DATA_HOME is unset.
 Set `READY_ROOM_HOME` or pass `--state DIR` to select another state root.
-Each project stores `config.json`, `prioritization-strategy.md`, `prioritization-strategy.prev.md`, `snapshot.json`, `snapshot.prev.json`, `snapshot.briefing.json`, `briefing.json`, `notes.json`, `queue.json`, `acks.json`, `threads.json`, and `decisions.json` as needed.
+Each project stores `config.json`, `prioritization-strategy.md`, `prioritization-strategy.prev.md`, `snapshot.json`, `snapshot.prev.json`, `snapshot.briefing.json`, `snapshot.failure.json`, `briefing.json`, `notes.json`, `queue.json`, `acks.json`, `threads.json`, and `decisions.json` as needed.
 State directories must be outside Git repositories.
 The doctor reads state without creating directories, locks, or files.
 The prioritization strategy and Queue order are local state and are never copied into the repository.
@@ -55,6 +55,50 @@ Run `ready-room snapshot --project trailhead` to read GitHub and save the curren
 Run `ready-room check --project trailhead` to perform a fresh read and report contract gaps without saving state.
 Run `ready-room show --project trailhead` for a summary, or add `queue`, `strategy`, `milestone N`, or `item N` for a focused view.
 Pass `--json` to commands that print data when a structured result is needed.
+
+## Project board ownership
+
+The roadmap maintainer edits the GitHub Project board, which holds each item's lane, dispatch state, waiting-on text, and optional numeric priority.
+GitHub issues continue to hold milestones, issue membership, approval labels, and blocker links.
+Ready Room reads the board on every snapshot and never writes to its fields or items.
+Configure its owner and project number under `projectBoard`, then map any of the optional `lane`, `dispatch`, `waitingOn`, `priority`, and `extra` fields.
+The board may belong to a GitHub organization or user account; Ready Room resolves either through GitHub's `repositoryOwner` field.
+The existing `lanes.source: "project_field"` configuration continues to work unchanged.
+Ready Room remembers resolved board field IDs in the snapshot so it can report a field rename by name.
+
+```json
+{
+  "projectBoard": {
+    "owner": "example-org",
+    "number": 7,
+    "fields": {
+      "lane": "Lane",
+      "dispatch": "Dispatch",
+      "waitingOn": "Waiting on",
+      "priority": "Priority",
+      "extra": ["Status", "Launch priority"]
+    },
+    "dispatchOptions": {
+      "ready": "Ready",
+      "owned": "Owned",
+      "waiting": "Waiting",
+      "decision": "Decision",
+      "tracker": "Tracker"
+    }
+  }
+}
+```
+
+When priority is configured, lower numbers sort first, missing ranks appear in an Unranked group, and ties show no preferred winner.
+The maintainer changes that order on the board, and `ready-room queue move` and `ready-room queue confirm` refuse local reordering.
+When dispatch is configured, only Ready work that passes approval, parked, proposed, and blocker checks is offered by `ready-room next`.
+Lane cards show Owned current work and Ready work assigned to that lane, while unassigned Ready work appears once under `Ready for any lane`.
+For a named lane, `ready-room next` prefers that lane's Ready work, then falls back to unassigned Ready work, with each list ordered by board priority.
+Waiting, Tracker, Decision, and open unclassified items stay visible without being offered, and Decision items appear in briefing attention.
+Closed, parked, and proposed items do not expect dispatch marks.
+Board waiting-on text appears in Queue rows and item details, explains why work is waiting, and never marks it blocked; GitHub issue and pull-request blockers remain separate evidence.
+If a saved snapshot read fails, Ready Room keeps the last good snapshot and shows its age and latest failed source in the page, CLI, doctor, and PDF until a successful refresh.
+See the [snapshot reference](docs/snapshot.md) for the schema and the [CLI reference](docs/cli.md) for complete configuration and command examples.
 
 A snapshot reads open and closed issues carrying any configured Ready Room label, then follows sub-issue trees under milestone-labeled issues to any depth.
 It reads pull requests referenced by those issues' cross-reference events or by an entry's blocked-by pull request suffix.
@@ -88,9 +132,10 @@ The briefing renderer prints Progress, Focus, Needs your attention, Scope change
 ## Limits
 
 The GitHub reader uses the caller's existing `gh` login and does not read or store a token.
-The checker and snapshot reader do not edit issues, labels, comments, project fields, or pull requests.
+The checker and snapshot reader do not edit issues, labels, comments, board fields, board items, or pull requests.
 The local page and PDF export use the saved snapshot and do not add GitHub read shapes.
-Only `QUERY_PROJECT_ITEM_FIELDS`, the `authorAssociation` selections in the two existing issue and pull request query constants, and the six write shapes remain unchecked against live GitHub.
+The board read uses `QUERY_PROJECT_ITEMS`, `QUERY_PROJECT_FIELDS`, and `QUERY_PROJECT_ITEM_FIELDS`; the recorded fake GitHub tests cover organization and user boards, typed fields, and pagination.
+The board reader adds no write shape.
 `isInMergeQueue` has been confirmed against live GitHub.
 If a query is rejected, the error names its query constant so the integration shape can be corrected.
 
@@ -152,6 +197,7 @@ When none of those conditions remain, the page applies a held update automatical
 It reads briefing, notes, queue, acknowledgement, conversation, and decision request files using their stored shapes, with empty defaults when they are absent.
 The page shows the briefing, attention items, watch list, lanes, milestone map, Queue, proposed items, and parked items.
 Map issue lists, item details, and Queue rows show plain checklist hints, and item details keep pull request mentions separate from attributed entry pull requests.
+Queue rows show dispatch as a status chip and show priority, extra board fields, and waiting-on text in their details.
 Select a milestone card to see its charter, items, progress, blockers, and next steps.
 Map gate, workstream, and stretch cards list their issues with status marks and links, ordered with unfinished work first in Queue order and finished work last.
 Cards show up to eight issues and expand in place to show the rest, while the PDF always includes the full list.

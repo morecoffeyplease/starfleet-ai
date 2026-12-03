@@ -1242,6 +1242,174 @@ try {
   await app.close();
   app = null;
 
+  const boardDirectory = makeRealSnapshotState("trailhead");
+  const boardConfigPath = path.join(boardDirectory, "config.json");
+  const boardConfig = JSON.parse(fs.readFileSync(boardConfigPath, "utf8"));
+  boardConfig.projectBoard = {
+    owner: "example-org",
+    number: 7,
+    fields: { lane: "Lane", dispatch: "Dispatch", waitingOn: "Waiting on", priority: "Priority", extra: ["Status", "Launch priority"] },
+  };
+  fs.writeFileSync(boardConfigPath, JSON.stringify(boardConfig, null, 2) + "\n");
+  const boardSnapshotPath = path.join(boardDirectory, "snapshot.json");
+  const boardSnapshot = JSON.parse(fs.readFileSync(boardSnapshotPath, "utf8"));
+  boardSnapshot.board = {
+    owner: "example-org", number: 7,
+    fieldIds: { lane: "field-lane", dispatch: "field-dispatch", waitingOn: "field-wait", priority: "field-priority" },
+    fieldIdsByProject: { "example-org:7": { lane: "field-lane", dispatch: "field-dispatch", waitingOn: "field-wait", priority: "field-priority" } },
+    dispatchConfigured: true, dispatchAvailable: true, priorityConfigured: true, priorityAvailable: true, waitingOnConfigured: true, waitingOnAvailable: true,
+  };
+  const boardItems = new Map(boardSnapshot.items.map((item) => [Number(item.number), item]));
+  for (const item of boardSnapshot.items) {
+    item.dispatch = "unclassified";
+    item.priority = null;
+    item.waitingOn = "";
+    item.boardFields = [];
+  }
+  const boardWork = (number, values) => Object.assign(boardItems.get(number), values);
+  boardWork(20, { approval: "approved", pill: "To do", lane: "Core", assigned: true, dispatch: "owned", priority: 2 });
+  boardWork(37, { dispatch: "ready", priority: 2, lane: "", assigned: false, waitingOn: "Waiting on #18 to confirm the route", boardFields: [{ name: "Status", value: "In pilot" }, { name: "Launch priority", value: "High" }] });
+  boardWork(22, { approval: "approved", pill: "To do", dispatch: "ready", priority: null, lane: "Core", assigned: true });
+  boardWork(18, { dispatch: "tracker", priority: null });
+  boardWork(23, { approval: "approved", dispatch: "decision", priority: null });
+  boardWork(34, { dispatch: "unclassified", priority: null });
+  boardWork(25, { dispatch: null });
+  boardWork(26, { dispatch: null });
+  boardWork(38, { dispatch: null });
+  boardItems.get(20).milestone = boardItems.get(37).milestone;
+  boardSnapshot.queue = {
+    todo: [20, 37].map((number) => ({ number, reason: "Priority 2", priority: 2, proposed: false, moved: false })),
+    unranked: [{ number: 22, reason: "No priority number", proposed: false, moved: false }],
+    priorityTies: [{ priority: 2, items: [20, 37] }],
+    inProgress: [18],
+    done: boardSnapshot.queue.done,
+  };
+  boardSnapshot.dispatch = { configured: true, ready: [37, 22], unassignedReady: [37], decisions: [23], unclassified: [34] };
+  boardSnapshot.lanes.find((lane) => lane.name === "Core").current = [20];
+  boardSnapshot.lanes.find((lane) => lane.name === "Core").ready = [22];
+  for (const lane of boardSnapshot.lanes) {
+    if (lane.name !== "Core") {
+      lane.current = [];
+      lane.ready = [];
+    }
+  }
+  fs.writeFileSync(boardSnapshotPath, JSON.stringify(boardSnapshot, null, 2) + "\n");
+  fs.writeFileSync(path.join(boardDirectory, "snapshot.failure.json"), JSON.stringify({
+    attemptedAt: "2026-12-03T19:00:00.000Z", source: "board", query: "QUERY_PROJECT_ITEMS", message: "Synthetic board read failure.",
+  }, null, 2) + "\n");
+  app = await startServer({ stateDirectory: boardDirectory, port: 0, refreshSnapshot: async () => ({ ...boardSnapshot, takenAt: "2026-12-03T20:00:00.000Z" }) });
+  browser = await chromium.launch({ headless: true, executablePath: browserExecutable });
+  const boardPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const boardErrors = [];
+  boardPage.on("pageerror", (error) => boardErrors.push(error.message));
+  await boardPage.goto(app.url);
+  await boardPage.locator('#app[data-ready="true"]').waitFor();
+  assert.equal(await boardPage.locator("#snapshot-failure").isVisible(), true);
+  assert.match(await boardPage.locator("#snapshot-failure").textContent(), /failed .*reading board \(QUERY_PROJECT_ITEMS\)/);
+  await boardPage.locator('.tab[data-view="queue"]').click();
+  const actualBoardQueue = await boardPage.locator("#queue-todo .queue-row").evaluateAll((rows) => rows.map((row) => Number(row.dataset.item)));
+  const actualUnranked = await boardPage.locator("#queue-unranked .queue-row").evaluateAll((rows) => rows.map((row) => Number(row.dataset.item)));
+  assert.deepEqual(actualBoardQueue, boardSnapshot.queue.todo.map((item) => item.number));
+  assert.deepEqual(actualUnranked, boardSnapshot.queue.unranked.map((item) => item.number));
+  assert.equal(await boardPage.locator('#queue-todo [data-item="20"] .dispatch-chip').first().textContent(), "Owned");
+  assert.equal(await boardPage.locator('#queue-todo [data-item="37"] .dispatch-chip').first().textContent(), "Ready");
+  for (const number of [20, 37]) {
+    const row = boardPage.locator(`#queue-todo [data-item="${number}"]`);
+    assert.equal(await row.locator(".detail-row .label").filter({ hasText: /^Dispatch$/ }).count(), 0);
+    assert.equal(await row.locator(".detail-row .label").filter({ hasText: /^Priority$/ }).count(), 1);
+    assert.equal(await row.locator(".detail-row .label").filter({ hasText: /^Why here$/ }).count(), 0);
+  }
+  const doneRow = boardPage.locator('#queue-done [data-item="38"]');
+  assert.equal(await doneRow.locator(".dispatch-chip").count(), 0);
+  assert.equal(await doneRow.locator(".detail-row .label").filter({ hasText: /^Dispatch$/ }).count(), 0);
+  assert.equal(boardSnapshot.dispatch.unclassified.some((number) => [25, 26, 38].includes(number)), false);
+  assert.equal(await boardPage.locator('#queue-todo [data-item="20"] .edge-tag').count(), 0);
+  assert.equal(await boardPage.locator('#queue-todo [data-item="37"] .edge-tag').count(), 0);
+  assert.match(await boardPage.locator('#queue-todo [data-item="20"]').textContent(), /No order is chosen between them/);
+  const waitLink = boardPage.locator('#queue-todo [data-item="37"] .detail-row').filter({ hasText: "Waiting on" }).locator(".issue-link");
+  await expectGithubLink(waitLink, "https://github.com/example-org/trailhead/issues/18", "board waiting-on issue reference");
+  assert.match(await boardPage.locator('#queue-todo [data-item="37"]').textContent(), /In pilot.*Launch priority.*High/);
+  assert.deepEqual(await boardPage.locator('#queue-todo [data-item="37"] .detail-row .label').evaluateAll((labels) => labels.filter((label) => ["Status", "Launch priority"].includes(label.textContent)).map((label) => label.textContent)), ["Status", "Launch priority"]);
+  assert.equal(await boardPage.locator('#queue-todo [data-item="37"] .detail-row.board-field').count(), 2);
+  assert.equal(await boardPage.locator('#queue-todo [data-item="37"] .detail-row .label').filter({ hasText: /^Launch priority$/ }).evaluate((label) => getComputedStyle(label).textTransform), "uppercase");
+  await boardPage.locator('.tab[data-view="map"]').click();
+  const coreLane = boardPage.locator("#lane-list .lane-row").filter({ hasText: "Core" });
+  assert.deepEqual(await coreLane.locator(".lane-current .lane-work-item a").evaluateAll((links) => links.map((link) => Number(new URL(link.href).pathname.split("/").at(-1)))), [20]);
+  assert.deepEqual(await coreLane.locator(".lane-ready .lane-work-item > a").evaluateAll((links) => links.map((link) => Number(new URL(link.href).pathname.split("/").at(-1)))), [22]);
+  assert.equal(await coreLane.locator(".lane-work-item .detail-row").count(), 0);
+  const readyForAnyLane = boardPage.locator("#lane-list .lane-unassigned-ready");
+  assert.deepEqual(await readyForAnyLane.locator(".lane-work-item > a").evaluateAll((links) => links.map((link) => Number(new URL(link.href).pathname.split("/").at(-1)))), [37]);
+  assert.equal(await readyForAnyLane.locator(".lane-work-item .detail-row").count(), 0);
+  for (const lane of await boardPage.locator("#lane-list .lane-row").evaluateAll((rows) => rows.map((row) => row.dataset.lane || row.querySelector(".lane-name")?.textContent))) {
+    if (lane === "Core") continue;
+    const otherLane = boardPage.locator("#lane-list .lane-row").filter({ hasText: lane });
+    assert.equal(await otherLane.locator(".lane-ready .lane-work-item > a").count(), 0);
+  }
+  const mapMilestone = boardSnapshot.milestones.find((milestone) => milestone.items.includes(37));
+  const mapNumbers = await boardPage.locator(`#map-view .map-card[data-milestone="${mapMilestone.number}"] .map-issue-row`).evaluateAll((rows) => rows.map((row) => Number(row.dataset.item)));
+  assert.deepEqual(mapNumbers.slice(0, 2), [20, 37]);
+  const cliQueue = spawnSync(process.execPath, [
+    path.join(here, "../bin/ready-room.mjs"), "show", "--project", "trailhead", "queue", "--json", "--state", path.dirname(boardDirectory),
+  ], { cwd: path.join(here, ".."), encoding: "utf8" });
+  assert.equal(cliQueue.status, 0, cliQueue.stderr);
+  const cliQueueData = JSON.parse(cliQueue.stdout).queue;
+  assert.deepEqual(cliQueueData.todo.map((item) => item.number), actualBoardQueue);
+  assert.deepEqual(cliQueueData.unranked.map((item) => item.number), actualUnranked);
+  const cliNext = spawnSync(process.execPath, [
+    path.join(here, "../bin/ready-room.mjs"), "next", "--project", "trailhead", "--lane", "Core", "--json", "--state", path.dirname(boardDirectory),
+  ], { cwd: path.join(here, ".."), encoding: "utf8" });
+  assert.equal(cliNext.status, 0, cliNext.stderr);
+  assert.equal(JSON.parse(cliNext.stdout).item.number, 22);
+  assert.equal(Number(new URL(await coreLane.locator(".lane-ready .lane-work-item > a").first().getAttribute("href")).pathname.split("/").at(-1)), JSON.parse(cliNext.stdout).item.number);
+  const cliNextUnassigned = spawnSync(process.execPath, [
+    path.join(here, "../bin/ready-room.mjs"), "next", "--project", "trailhead", "--lane", "Release path", "--json", "--state", path.dirname(boardDirectory),
+  ], { cwd: path.join(here, ".."), encoding: "utf8" });
+  assert.equal(cliNextUnassigned.status, 0, cliNextUnassigned.stderr);
+  assert.equal(JSON.parse(cliNextUnassigned.stdout).item.number, 37);
+  assert.equal(Number(new URL(await readyForAnyLane.locator(".lane-work-item > a").first().getAttribute("href")).pathname.split("/").at(-1)), JSON.parse(cliNextUnassigned.stdout).item.number);
+  const decisionCard = boardPage.locator("#attention-cards .attention-card").filter({ hasText: /board marks this item for an operator decision/i });
+  assert.equal(await decisionCard.count(), 1);
+  const boardMilestoneCard = boardPage.locator(`#map-view .map-card[data-milestone="${mapMilestone.number}"]`);
+  await boardMilestoneCard.focus();
+  await boardMilestoneCard.press("Enter");
+  await boardPage.locator("#drill-view").waitFor({ state: "visible" });
+  const detailWait = boardPage.locator('#drill-items [data-item="37"] .detail-row').filter({ hasText: "Waiting on" }).locator(".issue-link");
+  await expectGithubLink(detailWait, "https://github.com/example-org/trailhead/issues/18", "item detail waiting-on issue reference");
+  assert.deepEqual(boardErrors, []);
+  check(true, "page and next agree on assigned and unassigned Ready work, while Queue rows show each board fact once");
+
+  const boardPdf = path.join(root, "board-priority.pdf");
+  const boardExport = spawnSync(process.execPath, [
+    path.join(here, "../bin/ready-room.mjs"), "pdf", "--project", "trailhead", "--state", path.dirname(boardDirectory),
+    "--out", boardPdf, "--browser", browserExecutable,
+  ], { cwd: path.join(here, ".."), encoding: "utf8" });
+  assert.equal(boardExport.status, 0, `board snapshot PDF exports: ${boardExport.stderr}`);
+  const boardPdfPages = readPdfPages(boardPdf);
+  const boardPdfLinks = readPdfLinks(boardPdf);
+  assert.ok(boardPdfPages.every((page) => page.hasText));
+  assert.ok(boardPdfLinks.includes("https://github.com/example-org/trailhead/issues/18"));
+  const pdftotextPath = spawnSync("which", ["pdftotext"], { encoding: "utf8" }).status === 0 ? "pdftotext" : null;
+  if (pdftotextPath) {
+    const extracted = spawnSync(pdftotextPath, [boardPdf, "-"], { encoding: "utf8" });
+    assert.equal(extracted.status, 0, extracted.stderr);
+    const normalizedBoardPdfText = extracted.stdout.replace(/\s+/g, " ");
+    for (const text of ["latest snapshot read failed", "QUERY_PROJECT_ITEMS", "Unranked", "Shared priority", "In pilot", "Launch priority", "Waiting on #18", "Decision"])
+      assert.ok(normalizedBoardPdfText.toLowerCase().includes(text.toLowerCase()), `PDF includes ${text}`);
+    check(true, "the PDF retains snapshot age, failed-read notice, board order, tie, waiting text, Decision, and extra fields");
+  }
+  const cleared = await app.routes.dispatch({ method: "POST", url: "/api/refresh", headers: { authorization: `Bearer ${app.credential}` } });
+  assert.equal(cleared.status, 200);
+  assert.equal(fs.existsSync(path.join(boardDirectory, "snapshot.failure.json")), false);
+  await boardPage.reload();
+  await boardPage.locator('#app[data-ready="true"]').waitFor();
+  assert.equal(await boardPage.locator("#snapshot-failure").isVisible(), false);
+  check(true, "a successful snapshot clears the stale-read notice");
+  await boardPage.close();
+  await browser.close();
+  browser = null;
+  await app.close();
+  app = null;
+
   const nullDirectory = makeState("null-state");
   const nullFields = JSON.parse(fs.readFileSync(path.join(fixture, "page.null-state.json"), "utf8"));
   const nullSnapshot = JSON.parse(fs.readFileSync(path.join(nullDirectory, "snapshot.json"), "utf8"));

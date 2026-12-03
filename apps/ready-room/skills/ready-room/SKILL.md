@@ -21,6 +21,7 @@ Choose Comment on anything to comment on a milestone, Queue row, drill-in item o
 Open a conversation badge to read its messages, reply, or close it, and use the header's Conversations list to open a thread on its item or close all open threads.
 Use Acknowledge on a blocker fix or entry, or Acknowledge all on the new-items card, to clear new markers.
 Map issue lists, item details, and Queue rows show plain checklist hints, while item details show cross-referenced pull requests separately from attributed entry pull requests.
+Queue rows show dispatch as a status chip, with priority, extra board fields, and waiting-on text in their details.
 Each proposal keeps its conversation open with a reply box, and each parked item says what it is waiting for with a Comment control.
 After discussing a proposal, the roadmap maintainer records the agreed outcome with `ready-room approve`, `ready-room park`, `ready-room decline`, or `ready-room bring-back`.
 The page never writes to GitHub; only the roadmap maintainer's outcome commands do.
@@ -31,6 +32,21 @@ Use `ready-room decide ID --project trailhead --fail REASON` to resolve a defer 
 The `readOnly` setting refuses defer requests and GitHub write commands.
 
 ## Maintainer
+
+The roadmap maintainer edits the GitHub Project board, which holds lane, dispatch, waiting-on text, and optional numeric priority for each issue.
+GitHub issues continue to hold milestones, issue membership, approval labels, and blockers.
+Ready Room reads the board on every snapshot and never writes to the board.
+Configure `projectBoard.owner`, `projectBoard.number`, and the optional `projectBoard.fields.lane`, `dispatch`, `waitingOn`, `priority`, and `extra` names.
+The board may belong to an organization or user account; Ready Room resolves either through GitHub's `repositoryOwner` field.
+The existing `lanes.source: "project_field"` setting still works unchanged.
+Ready Room saves resolved board field IDs in `snapshot.board.fieldIdsByProject` so renames are reported by name.
+Unknown and blank dispatch values are unclassified for items that expect a dispatch state, and absent configured fields are reported as gaps.
+Closed, parked, and proposed items do not expect a dispatch state and stay out of the unclassified list.
+When a priority field is configured, lower numbers sort first, unranked Ready work follows ranked work, and tied items have no chosen winner.
+Edit priority on the board because `ready-room queue move` and `ready-room queue confirm` refuse local reordering in this mode.
+Lane cards show assigned Ready work under each lane and unassigned Ready work once under `Ready for any lane`.
+For a named lane, `ready-room next` checks that lane's Ready work before falling back to unassigned Ready work, in priority order within each list.
+The board's waiting-on text explains the wait but does not mark work blocked; `ready-room note ISSUE --blocked` refuses while that board field has text, and `--next` remains available.
 
 ### When the operator acts on the page
 
@@ -56,7 +72,7 @@ Initialize or inspect Trailhead with `ready-room init --project trailhead --repo
 Refresh and validate the local roadmap with `ready-room snapshot --project trailhead` and `ready-room check --project trailhead`.
 Save next-step context with `ready-room note ISSUE --project trailhead --next TEXT [--blocked TEXT]`.
 Save briefing sections with `ready-room briefing set --project trailhead --progress TEXT --focus TEXT --scope TEXT` and render them with `ready-room briefing render --project trailhead`.
-Move or confirm Queue positions with `ready-room queue move` and `ready-room queue confirm`, and find available work with `ready-room next --project trailhead [--lane NAME]`.
+Move or confirm Queue positions with `ready-room queue move` and `ready-room queue confirm` when no board priority field is configured, and find available work with `ready-room next --project trailhead [--lane NAME]`.
 Read or set the prioritization strategy with `ready-room strategy show`, `ready-room strategy path`, and `ready-room strategy set` after operator approval.
 Run `ready-room inbox --project trailhead` to print sent operator messages and mark printed messages seen.
 Reply through standard input with `ready-room reply THREAD -`.
@@ -88,6 +104,7 @@ The operator and maintainer discuss proposal outcomes in conversation, then the 
 
 Start the interactive local page with `ready-room serve --project trailhead` and open its one-time local URL on the same computer.
 The page reads the saved snapshot and local briefing, notes, queue, acknowledgement, conversation, and decision request state.
+If the latest board or GitHub read failed, the page and PDF show snapshot age and the failed source, query, and time until a successful snapshot clears the failure record.
 The `print=1` mode draws inlined state synchronously and shows the briefing, Map, Queue, and Proposed views for print.
 Export those views with `ready-room pdf --project trailhead`.
 The command uses the saved state without contacting GitHub and verifies the PDF document title before keeping the export.

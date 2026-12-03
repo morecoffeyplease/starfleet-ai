@@ -69,6 +69,16 @@ The watch settings include `strategySlack`, which defaults to two available high
 Use the doctor to inspect installation, GitHub login, config validity, snapshot age, prioritization strategy, briefing age, configured commands, and waiting decision requests.
 The doctor does not send a notification or run the asks command.
 
+The roadmap maintainer edits the GitHub Project board, which holds lane, dispatch, waiting-on text, and optional numeric priority for each item.
+GitHub issues continue to hold milestones, issue membership, approval labels, and blockers.
+Ready Room reads the board on every snapshot and never writes to it.
+Set `projectBoard.owner`, `projectBoard.number`, and any optional `projectBoard.fields.lane`, `dispatch`, `waitingOn`, `priority`, or `extra` names in the local project configuration.
+The owner can be an organization or user account, and Ready Room resolves either through GitHub's `repositoryOwner` field.
+Default dispatch options are Ready, Owned, Waiting, Decision, and Tracker.
+The existing `lanes.source: "project_field"` configuration remains supported unchanged.
+Ready Room saves resolved field IDs in `snapshot.board.fieldIdsByProject` so a renamed field is reported by name rather than read as empty.
+See the [CLI reference](docs/cli.md) for a complete config example and the [snapshot reference](docs/snapshot.md) for the stored shape.
+
 ### Hourly routine
 
 Refresh the roadmap and propose stored Queue positions:
@@ -88,7 +98,9 @@ ready-room strategy show --project trailhead
 
 Record an issue's next step and optional blocker wording with `ready-room note 37 --project trailhead --next "Review the route map" --blocked "Waiting for the sample route"`.
 Confirm a proposed place with `ready-room queue confirm 37 --project trailhead` or move an item with `ready-room queue move 37 --project trailhead --last --reason "Keep the route map first"`.
+These local Queue commands are available when no board priority field is configured; otherwise edit the priority number on the board.
 Find the next item for a lane with `ready-room next --project trailhead --lane "Release path"`.
+For a named lane, Ready Room checks that lane's Ready work first, then unassigned Ready work, with each list ordered by board priority.
 Set the three briefing sections and save the current snapshot as the comparison point with `ready-room briefing set --project trailhead --progress "Mapped the route" --focus "Review issue 37" --scope "No scope changes."`.
 Render the complete briefing with `ready-room briefing render --project trailhead`.
 
@@ -103,6 +115,8 @@ ready-room show --project trailhead item 37
 
 Snapshot reads GitHub and saves `snapshot.json`, preserving the previous snapshot as `snapshot.prev.json`.
 It also writes reconciled Queue order to `queue.json`.
+When a snapshot read fails, it preserves the last good snapshot and records the failed source, query, time, and message in `snapshot.failure.json`.
+The page, CLI, doctor, and PDF show the saved snapshot's age and latest failed read until the next successful snapshot clears that record.
 Check performs a fresh read, reports gaps and proposed Queue positions, and writes nothing.
 Exit code `0` means no contract gaps were found, and exit code `3` means one or more gaps were found.
 Bare pull request cross-references remain visible as mentions without delivery credit, and plain checklists appear as hints without changing item progress.
@@ -203,6 +217,12 @@ Refresh applies the held update while preserving text in every text entry, and t
 The page shows the briefing and attention items above the Map, Queue, and Proposed views.
 Select a milestone on the Map to see its charter and item details.
 Map gate, workstream, and stretch cards list their issues with status marks and links, ordered with unfinished work first in Queue order and finished work last.
+With board priority configured, Queue, Map issue lists, and `ready-room show queue` follow ascending board priority, with unranked Ready work shown after ranked work.
+Tied issues are shown in stable issue-number order without marking one as the winner.
+Lane cards separate Owned current work from Ready work assigned to that lane, and unassigned Ready work appears once under `Ready for any lane`.
+Closed, parked, and proposed items do not expect dispatch marks, while open unclassified items stay visible without being offered.
+Queue rows show dispatch as a status chip and show priority, extra board fields, and waiting-on text in their details.
+Waiting-on text is an explanation only; only GitHub blocked-by links and pull-request blockers mark blocked work.
 Map issue lists, item details, and Queue rows show plain checklist hints, while item details show cross-referenced pull requests separately from attributed entry pull requests.
 Cards show up to eight issues and expand in place to show the rest, while the PDF always includes the full list.
 Issue and pull request references link to their GitHub records across the Map, drill-in, Queue, attention, watch list, lanes, conversations, proposals, parked items, and blocker or wait text.

@@ -421,6 +421,22 @@ function itemStatusLabel(item) {
   return labels.find(([key]) => safeNumber(counts[key]) > 0)?.[1] || "To do";
 }
 
+const DISPATCH_LABELS = Object.freeze({
+  owned: "Owned",
+  ready: "Ready",
+  waiting: "Waiting",
+  decision: "Decision",
+  tracker: "Tracker",
+  unclassified: "Unclassified",
+});
+
+function itemDispatchLabel(item) {
+  if (!item || item.closedAt || ["parked", "proposed"].includes(item.approval)) return "";
+  if (item.dispatch) return DISPATCH_LABELS[item.dispatch] || "Unclassified";
+  if (state.snapshot.board?.dispatchConfigured && state.snapshot.board.dispatchAvailable === false) return "Unavailable";
+  return "";
+}
+
 function itemStatusStage(item) {
   const status = itemStatusLabel(item).toLowerCase();
   if (/\b(done|complete|closed|finished|on main)\b/.test(status)) return "stage-main";
@@ -436,6 +452,7 @@ function itemStatusStage(item) {
 function queueIssueRank() {
   const order = [
     ...valuesOf(state?.snapshot?.queue?.todo),
+    ...valuesOf(state?.snapshot?.queue?.unranked),
     ...valuesOf(state?.snapshot?.queue?.inProgress),
     ...valuesOf(state?.snapshot?.queue?.done),
   ].map((value) => Number(typeof value === "object" && value !== null ? value.number ?? value.issue : value));
@@ -616,6 +633,15 @@ function renderAttention() {
     host.append(card);
   }
 
+  for (const number of valuesOf(snapshot.dispatch?.decisions)) {
+    const item = itemByNumber(number);
+    if (!item) continue;
+    const card = attentionCard(githubRecordLink(item), "Decision");
+    append(card, "p", "The board marks this item for an operator decision.", "meta");
+    anchorElement(card, "item", Number(item.number), null, item.title);
+    host.append(card);
+  }
+
   for (const thread of threads) {
     const number = threadItemNumber(thread);
     const record = Number.isFinite(number) ? issueRecordByNumber(number) : null;
@@ -684,8 +710,10 @@ function renderWatchCard(kind, signal) {
   const heading = append(card, "h3");
   if (item) heading.append(githubRecordLink(item));
   else heading.textContent = title;
+  const waitingOn = item?.waitingOn || "";
+  if (waitingOn) detailLine(card, "Waiting on", richIssueText(waitingOn));
   const blocked = watchBlockedText(note);
-  if (blocked) anchorElement(detailLine(card, "Blocked by", richIssueText(blocked)), "blocker", Number.isFinite(number) ? number : null, null, `Blocked by: ${blocked}`);
+  if (blocked && !waitingOn) anchorElement(detailLine(card, "Blocked by", richIssueText(blocked)), "blocker", Number.isFinite(number) ? number : null, null, `Blocked by: ${blocked}`);
   const nextText = record.nextStep || note.next || "No next step recorded.";
   anchorElement(detailLine(card, "Next step", richIssueText(nextText)), "next", Number.isFinite(number) ? number : null, null, `Next step: ${nextText}`);
   const refs = append(card, "div", null, "watch-refs");
@@ -723,6 +751,16 @@ function renderLanes() {
   }
   block.hidden = false;
   const lanes = valuesOf(state.snapshot.lanes);
+  const unassignedReady = valuesOf(state.snapshot.dispatch?.unassignedReady);
+  if (state.snapshot.board?.dispatchConfigured && unassignedReady.length) {
+    const list = append(host, "section", null, "lane-unassigned-ready lane-work-list");
+    append(list, "h3", "Ready for any lane");
+    for (const number of unassignedReady) {
+      const item = itemByNumber(number);
+      const entry = append(list, "div", null, "lane-work-item");
+      entry.append(item ? githubRecordLink(item) : node("span", `#${number} ${itemName(number)}`, "issue-reference"));
+    }
+  }
   if (!lanes.length) {
     append(host, "p", "No lanes are active.", "meta");
     return;
@@ -733,11 +771,26 @@ function renderLanes() {
     anchorElement(row, "lane", Number(itemNumber) || null, null, lane.name || "Lane");
     append(row, "span", lane.name || "Lane", "lane-name");
     row.append(pill(lane.pill || (lane.item ? "Active" : "Idle")));
-    const current = append(row, "span", null, "lane-current-item");
-    if (itemNumber) {
-      const item = itemByNumber(itemNumber);
-      current.append(item ? githubRecordLink(item) : node("span", `#${itemNumber} ${itemName(itemNumber)}`, "issue-reference"));
-    } else current.textContent = "No open item";
+    if (state.snapshot.board?.dispatchConfigured) {
+      const lists = append(row, "div", null, "lane-work-lists");
+      for (const [key, title] of [["current", "Work this lane holds"], ["ready", "Ready to take"]]) {
+        const list = append(lists, "section", null, `lane-work-list lane-${key}`);
+        append(list, "h3", title);
+        const numbers = valuesOf(lane[key]);
+        if (!numbers.length) append(list, "p", key === "current" ? "No current work." : "No ready work.", "meta");
+        for (const number of numbers) {
+          const item = itemByNumber(number);
+          const entry = append(list, "div", null, "lane-work-item");
+          entry.append(item ? githubRecordLink(item) : node("span", `#${number} ${itemName(number)}`, "issue-reference"));
+        }
+      }
+    } else {
+      const current = append(row, "span", null, "lane-current-item");
+      if (itemNumber) {
+        const item = itemByNumber(itemNumber);
+        current.append(item ? githubRecordLink(item) : node("span", `#${itemNumber} ${itemName(itemNumber)}`, "issue-reference"));
+      } else current.textContent = "No open item";
+    }
   }
 }
 
@@ -884,6 +937,8 @@ function addMapIssueList(card, milestone) {
     mark.title = statusLabel;
     const main = append(row, "div", null, "map-issue-main");
     main.append(githubRecordLink(item));
+    const dispatch = state.snapshot.board?.dispatchConfigured ? itemDispatchLabel(item) : "";
+    if (dispatch) append(main, "span", dispatch, "dispatch-chip");
     const checklistHint = checklistHintText(item);
     if (checklistHint) append(main, "span", checklistHint, "checklist-hint");
     append(row, "span", statusLabel, "issue-status-label");
@@ -1282,10 +1337,17 @@ function detailLine(parent, label, value, className = "") {
 
 function renderQueueDetails(parent, item, section, placement) {
   const note = item ? noteFor(item.number) : {};
-  if (section === "todo") {
+  if (item && typeof item.priority === "number") detailLine(parent, "Priority", item.priority);
+  for (const field of valuesOf(item?.boardFields)) detailLine(parent, field.name, field.value, "board-field");
+  if (item?.waitingOn) detailLine(parent, "Waiting on", richIssueText(item.waitingOn));
+  const tie = item && (state.snapshot.queue?.priorityTies || []).find((group) => group.items.includes(Number(item.number)));
+  if (tie) detailLine(parent, "Shared priority", `Priority ${tie.priority} is shared by ${tie.items.map((number) => `#${number}`).join(", ")}. No order is chosen between them.`);
+  const blockers = issueRefs(item?.blockers);
+  if (blockers.length) anchorElement(detailLine(parent, "Blocked by", referenceFragment(blockers)), "blocker", Number(item.number), null, `Blocked by: ${blockers.map((number) => `#${number} ${itemName(number)}`).join(" · ")}`);
+  if (section === "todo" || section === "unranked") {
     if (placement.moved) {
       detailLine(parent, "Moved", richIssueText(`“${placement.reason}”`), "moved-detail");
-    } else {
+    } else if (typeof item?.priority !== "number") {
       detailLine(parent, "Why here", richIssueText(placement.reason));
     }
     if (placement.proposed) append(parent, "span", "Proposed place", "kind-chip new");
@@ -1298,9 +1360,7 @@ function renderQueueDetails(parent, item, section, placement) {
     detailLine(parent, "Result", item?.closedAt ? `Closed ${formatTime(item.closedAt)}` : "Complete");
     return;
   }
-  const blockers = issueRefs(item?.blockers);
   if (placement.proposed) append(parent, "span", "Proposed place", "kind-chip new");
-  if (blockers.length) anchorElement(detailLine(parent, "Blocked by", referenceFragment(blockers)), "blocker", Number(item?.number), null, `Blocked by: ${blockers.map((number) => `#${number} ${itemName(number)}`).join(" · ")}`);
   const milestone = milestoneByNumber(item?.milestone);
   if (milestone && issueRefs(milestone.waitsOn).length) detailLine(parent, "Waits on", referenceFragment(issueRefs(milestone.waitsOn), { kind: "milestone" }));
   const nextText = note.next || "No next step recorded.";
@@ -1311,10 +1371,11 @@ function renderQueueDetails(parent, item, section, placement) {
 function renderQueue() {
   const snapshotQueue = state.snapshot.queue || {};
   const todo = valuesOf(snapshotQueue.todo).map((record) => queueRecord(record));
+  const unranked = valuesOf(snapshotQueue.unranked).map((record) => queueRecord(record));
   const inProgress = valuesOf(snapshotQueue.inProgress).map((record) => queueRecord(record));
   const done = valuesOf(snapshotQueue.done).map((record) => queueRecord(record));
-  const sections = [["todo", "To do", todo, "#queue-todo"], ["in-progress", "In progress", inProgress, "#queue-progress"], ["done", "Done in the last 24 hours", done, "#queue-done"]];
-  const total = todo.length + inProgress.length + done.length;
+  const sections = [["todo", "To do", todo, "#queue-todo"], ["unranked", "Unranked", unranked, "#queue-unranked"], ["in-progress", "In progress", inProgress, "#queue-progress"], ["done", "Done in the last 24 hours", done, "#queue-done"]];
+  const total = todo.length + unranked.length + inProgress.length + done.length;
   $("#queue-tab-count").textContent = String(total);
   strategyContent();
   for (const [key, label, rows, selector] of sections) {
@@ -1326,14 +1387,18 @@ function renderQueue() {
     sectionCell.append(document.createTextNode(label));
     append(sectionCell, "span", `${rows.length} item${rows.length === 1 ? "" : "s"}`);
     rows.forEach((placement, index) => {
-      const edge = (key === "todo" && index === 0) || (key === "in-progress" && index === rows.length - 1);
+      const tied = (snapshotQueue.priorityTies || []).some((group) => group.items.includes(placement.number));
+      const edge = !tied && ((key === "todo" && index === 0) || (key === "in-progress" && index === rows.length - 1));
       const row = append(body, "tr", null, `queue-row ${placement.moved ? "moved" : ""} ${edge ? "edge" : ""}`.trim());
       row.dataset.item = String(placement.number);
       const item = itemByNumber(placement.number);
       anchorElement(row, "queue", Number(placement.number), null, item?.title || `Issue #${placement.number}`);
       const status = append(row, "td", null);
       status.append(pill(itemStatusLabel(item) || (key === "done" ? "Done" : key === "in-progress" ? "In progress" : "To do")));
+      const dispatch = state.snapshot.board?.dispatchConfigured ? itemDispatchLabel(item) : "";
+      if (dispatch) append(status, "span", dispatch, "dispatch-chip");
       if (edge) append(status, "span", key === "todo" ? "Next to assign" : "Closest to done", "edge-tag");
+      if (tied) append(status, "span", "Shared priority", "dispatch-chip tie-chip");
       row.append(queueItemCell(placement));
       const milestoneCell = append(row, "td", null);
       milestoneCell.append(milestoneChip(item));
@@ -1558,6 +1623,7 @@ function renderDrillItems(milestone) {
     const stateCell = append(row, "td");
     const blockers = issueRefs(item.blockers);
     if (blockers.length) anchorElement(detailLine(stateCell, "Blocked by", referenceFragment(blockers)), "blocker", Number(item.number), null, `Blocked by: ${blockers.map((number) => `#${number} ${itemName(number)}`).join(" · ")}`);
+    if (item.waitingOn) detailLine(stateCell, "Waiting on", richIssueText(item.waitingOn));
     const nextText = noteFor(item.number).next || "No next step recorded.";
     anchorElement(detailLine(stateCell, "Next step", richIssueText(nextText)), "next", Number(item.number), null, `Next step: ${nextText}`);
     if (valuesOf(item.mentions).length)
@@ -2294,7 +2360,13 @@ function selectView(view) {
 
 function renderHeader() {
   $("#project-name").textContent = state.snapshot.project || state.config?.name || "Roadmap";
-  $("#snapshot-time").textContent = `Snapshot · ${formatTime(state.snapshot.takenAt)}`;
+  $("#snapshot-time").textContent = `Snapshot · ${formatTime(state.snapshot.takenAt)} · ${age(state.snapshot.takenAt).replace(/^updated /, "saved ")}`;
+  const failure = state.snapshotFailure;
+  const failureNotice = $("#snapshot-failure");
+  failureNotice.hidden = !failure;
+  failureNotice.textContent = failure
+    ? `The latest snapshot read failed at ${formatTime(failure.attemptedAt)} while reading ${failure.source} (${failure.query}). The saved roadmap snapshot is from ${formatTime(state.snapshot.takenAt)}.`
+    : "";
   const threads = threadRecords().filter(threadIsOpen).length;
   $("#conversation-count").textContent = `Conversations · ${threads} open`;
   renderConversations();
