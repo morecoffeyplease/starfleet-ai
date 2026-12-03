@@ -460,5 +460,40 @@ test("4.8 map layout: lane order, gate depth, workstream spans, and stretch star
 });
 
 test("the derived snapshot matches the checked-in Trailhead expected snapshot", () => {
-  assert.deepEqual(deriveProject(rawFixture(), configFixture()), snapshotFixture());
+  const expected = snapshotFixture();
+  expected.unplaced = [];
+  assert.deepEqual(deriveProject(rawFixture(), configFixture()), expected);
+});
+
+test("labelled issues without milestone ancestry stay in Unplaced and never enter roadmap work lists", () => {
+  const raw = rawFixture();
+  const makeUnplaced = (number, title, label) => ({
+    number, title, url: `https://github.com/example-org/trailhead/issues/${number}`, state: "OPEN", labels: [label],
+    parent: null, subIssues: [], blockedBy: [], blocking: [], comments: [], crossReferences: [], body: "",
+  });
+  raw.issues.push(
+    makeUnplaced(8001, "Unplaced approved work", "ready-room:approved"),
+    makeUnplaced(8002, "Unplaced investigation", "ready-room:investigate-only"),
+    makeUnplaced(8003, "Unplaced proposal", "ready-room:proposed"),
+    makeUnplaced(8004, "Unplaced parked issue", "ready-room:parked"),
+  );
+  raw.boardByIssue ||= {};
+  raw.boardByIssue[8001] = { lane: "Quiet lane", dispatch: "Ready", waitingOn: "Needs owner", priority: 9, boardFields: [{ name: "Status", value: "Review" }] };
+  const config = configFixture();
+  config.projectBoard = { owner: "example-org", number: 7, fields: { priority: "Priority" } };
+  raw.boardFieldIds = { "example-org:7": { priority: "priority-field-id" } };
+  const snapshot = deriveProject(raw, config);
+  assert.deepEqual(snapshot.unplaced.map((item) => [item.number, item.approval]), [
+    [8001, "approved"], [8002, "investigate_only"], [8003, "proposed"], [8004, "parked"],
+  ]);
+  assert.deepEqual(snapshot.unplaced[0].boardFields, [{ name: "Status", value: "Review" }]);
+  assert.deepEqual(snapshot.unplaced[0].priority, 9);
+  assert.deepEqual(snapshot.proposed.includes(8003), true);
+  assert(snapshot.parked.some((item) => item.number === 8004));
+  assert(snapshot.gaps.some((gap) => gap.code === "ITEM_APPROVED_UNPLACED" && gap.ref === "issue #8001"));
+  assert(snapshot.gaps.some((gap) => gap.code === "ITEM_INVESTIGATE_ONLY_UNPLACED" && gap.ref === "issue #8002"));
+  assert.equal(snapshot.gaps.some((gap) => ["ITEM_APPROVED_UNPLACED", "ITEM_INVESTIGATE_ONLY_UNPLACED"].includes(gap.code) && ["issue #8003", "issue #8004"].includes(gap.ref)), false);
+  assert.deepEqual(snapshot.items.some((item) => [8001, 8002, 8003, 8004].includes(item.number)), false);
+  assert.deepEqual(snapshot.queue.todo.some((item) => [8001, 8002, 8003, 8004].includes(item.number)), false);
+  assert.deepEqual(snapshot.lanes.flatMap((lane) => [lane.current, lane.ready].flat()).some((number) => [8001, 8002, 8003, 8004].includes(number)), false);
 });

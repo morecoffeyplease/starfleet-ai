@@ -12,10 +12,10 @@ Print the installed guide with `ready-room guide --print`.
 
 ## Operator
 
-Read the saved Trailhead roadmap with `ready-room show --project trailhead`, adding `queue`, `strategy`, `milestone N`, or `item N` when useful.
+Read the saved Trailhead roadmap with `ready-room show --project trailhead`, adding `queue`, `strategy`, `milestone N`, `item N`, or `unplaced` when useful.
 Read conversations through `ready-room threads --project trailhead [--status STATE]`.
 Conversation and acknowledgement state is revision checked and stored outside Git repositories.
-Use `ready-room serve --project trailhead` for the local roadmap page, and `ready-room pdf --project trailhead` for a PDF of the saved briefing, Map, Queue, and Proposed views with each page sized to its view.
+Use `ready-room serve --project trailhead` for the local roadmap page, and `ready-room pdf --project trailhead` for a PDF of the saved briefing, Map, Queue, Unplaced, and Proposed views with each page sized to its view.
 In Browse mode, use Ask about this on an attention card to start a conversation.
 Choose Comment on anything to comment on a milestone, Queue row, drill-in item or entry, blocker or next step, lane, watch item, briefing section, or proposal.
 Open a conversation badge to read its messages, reply, or close it, and use the header's Conversations list to open a thread on its item or close all open threads.
@@ -90,14 +90,30 @@ The server does not refresh the snapshot after a defer request because the page 
 ## Orchestrator
 
 Read the [GitHub contract](../../docs/contract.md) before changing roadmap labels, issue hierarchy, entries, or pull request attribution.
-Use `ready-room add ISSUE --milestone N --scope fix|investigate --ref TEXT` to register approved work.
-Use `ready-room add ISSUE --blocker-fix --blocks N` only for the blocker exception.
+Use `ready-room add ISSUE... --milestone N --scope fix|investigate --ref TEXT [--parent N] --project trailhead` to register a batch of approved work.
+Use `ready-room add ISSUE... --blocker-fix --blocks N --project trailhead` only for the blocker exception.
+Use `ready-room move ISSUE... --milestone N --project trailhead` or `ready-room move ISSUE... --parent N --project trailhead` to move approved work while keeping child links.
+Use `ready-room remove ISSUE... --project trailhead` to remove roadmap membership while keeping issues open and their child links.
+Use `ready-room plan start --project trailhead --out "$XDG_CONFIG_HOME/trailhead-plan.json"`, then preview and apply the reviewed plan with the plan file commands.
 Use `ready-room split PARENT --into CHILD --entries N,N` to register a split and receive the parent body edit to apply.
 Pass `--dry-run` to inspect a GitHub call plan before a write.
 Use `ready-room show --project trailhead` and `ready-room check --project trailhead` to review the resulting roadmap.
 Report gap codes without copying private issue text into a handoff.
 Continue to register work with the documented GitHub contract and command line.
 The operator and maintainer discuss proposal outcomes in conversation, then the maintainer records the agreed outcome with the matching maintainer command.
+Approved and investigate-only issues without a milestone ancestor appear in Unplaced and raise `ITEM_APPROVED_UNPLACED` or `ITEM_INVESTIGATE_ONLY_UNPLACED`.
+An unplaced proposal stays in Proposed marked `Not yet placed`, and a parked issue stays in the parked list.
+Unplaced issues never enter the Queue, lane lists, or `ready-room next`.
+Register agreed placements with `ready-room add ISSUE... --milestone N --scope fix|investigate --ref TEXT [--parent N] --project trailhead`.
+Use `ready-room add ISSUE... --blocker-fix --blocks N --project trailhead` for blocker-fix issues.
+Move an existing approved issue with `ready-room move ISSUE... --milestone N --project trailhead` or `ready-room move ISSUE... --parent N --project trailhead`.
+Use `ready-room remove ISSUE... --project trailhead` to remove roadmap labels and parent membership while leaving the issue open and its sub-issues attached.
+Preview `add`, `move`, and `remove` with `--dry-run` before applying them; `plan preview` is read-only.
+Start a reviewed plan with `ready-room plan start --project trailhead --out "$XDG_CONFIG_HOME/trailhead-plan.json"`.
+After filling in decisions, run `ready-room plan preview --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"` and apply only when it has no errors.
+Apply a reviewed plan with `ready-room plan apply --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"`.
+The plan file format and complete Trailhead example are in the [CLI reference](../../docs/cli.md).
+The board never approves placement, and plan files must be outside Git repositories.
 
 
 ## Page and PDF
@@ -105,7 +121,7 @@ The operator and maintainer discuss proposal outcomes in conversation, then the 
 Start the interactive local page with `ready-room serve --project trailhead` and open its one-time local URL on the same computer.
 The page reads the saved snapshot and local briefing, notes, queue, acknowledgement, conversation, and decision request state.
 If the latest board or GitHub read failed, the page and PDF show snapshot age and the failed source, query, and time until a successful snapshot clears the failure record.
-The `print=1` mode draws inlined state synchronously and shows the briefing, Map, Queue, and Proposed views for print.
+The `print=1` mode draws inlined state synchronously and shows the briefing, Map, Queue, Unplaced, and Proposed views for print.
 Export those views with `ready-room pdf --project trailhead`.
 The command uses the saved state without contacting GitHub and verifies the PDF document title before keeping the export.
 Use `--browser PATH`, `READY_ROOM_BROWSER`, or `pdf.browser` in the project config to select the browser.

@@ -12,7 +12,7 @@
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "verify:browser": "node tests/browser.mjs",
-    "verify": "node --check bin/ready-room.mjs && node --check lib/server.mjs && node --check lib/serve.mjs && node --check lib/pdf.mjs && node --check web/app.js && node --check lib/github.mjs && node --check lib/derive.mjs && node --check lib/store.mjs && node --check lib/strategy.mjs && node --check lib/write.mjs && node --check lib/decisions.mjs && node --check lib/decision-commands.mjs && node --check lib/decision-requests.mjs && node --check lib/clock.mjs && node --check lib/write-commands.mjs && node --check lib/conversation-commands.mjs && node --test tests/*.test.mjs"
+    "verify": "node --check bin/ready-room.mjs && node --check lib/server.mjs && node --check lib/serve.mjs && node --check lib/pdf.mjs && node --check web/app.js && node --check lib/github.mjs && node --check lib/derive.mjs && node --check lib/store.mjs && node --check lib/strategy.mjs && node --check lib/write.mjs && node --check lib/decisions.mjs && node --check lib/membership-plan.mjs && node --check lib/membership-commands.mjs && node --check lib/decision-commands.mjs && node --check lib/decision-requests.mjs && node --check lib/clock.mjs && node --check lib/write-commands.mjs && node --check lib/conversation-commands.mjs && node --test tests/*.test.mjs"
   },
   "devDependencies": {
     "playwright": "^1.64.1"

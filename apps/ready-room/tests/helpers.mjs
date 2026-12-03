@@ -93,7 +93,7 @@ export function fixtureResponse(raw, args, size = 100) {
         .map((issue) => ({ number: issue.number })), "after") } } };
     case "ReadyRoomIssue": {
       const issue = findIssue(vars.number);
-      if (!issue) return { data: { repository: { issue: null } } };
+      if (!issue) throw new Error(`Could not resolve to an Issue with the number of ${vars.number}.`);
       const data = {
         labels: (issue.labels || []).map((name) => ({ name })),
         subIssues: (issue.subIssues || []).map((number) => ({ number })),

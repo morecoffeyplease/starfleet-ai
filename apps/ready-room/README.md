@@ -5,7 +5,7 @@ Its snapshot keeps a maintainer-owned Queue order and prioritization strategy be
 Reader commands and the page do not write to GitHub.
 The local page is for reading the roadmap, commenting, acknowledging additions, and asking the roadmap maintainer to defer one.
 For proposal outcomes, the page never writes to GitHub; only the roadmap maintainer's commands do.
-The `add`, `split`, `propose`, `baseline`, `approve`, `park`, `decline`, `bring-back`, and `decide` commands carry out explicit GitHub writes.
+The `add`, `move`, `remove`, `plan apply`, `split`, `propose`, `baseline`, `approve`, `park`, `decline`, `bring-back`, and `decide` commands carry out explicit GitHub writes.
 
 ## Roles
 
@@ -53,8 +53,22 @@ Review `config.json` and add the project's lane, review, notification, and optio
 Run `ready-room doctor --project trailhead` to inspect local setup without changing it.
 Run `ready-room snapshot --project trailhead` to read GitHub and save the current snapshot.
 Run `ready-room check --project trailhead` to perform a fresh read and report contract gaps without saving state.
-Run `ready-room show --project trailhead` for a summary, or add `queue`, `strategy`, `milestone N`, or `item N` for a focused view.
+Run `ready-room show --project trailhead` for a summary, or add `queue`, `strategy`, `milestone N`, `item N`, or `unplaced` for a focused view.
 Pass `--json` to commands that print data when a structured result is needed.
+
+## Reviewed membership plans
+
+The operator and roadmap maintainer agree which issues belong on the roadmap and where before any approval is recorded.
+`ready-room add ISSUE... --milestone N --scope fix|investigate --ref TEXT [--parent N] --project NAME` registers a batch with one placement and approval reference.
+`ready-room add ISSUE... --blocker-fix --blocks N --project NAME` registers a batch under the item each issue blocks.
+`ready-room move ISSUE... --milestone N --project NAME` or `ready-room move ISSUE... --parent N --project NAME` moves approved items while keeping each item's child issues attached.
+`ready-room remove ISSUE... --project NAME` detaches membership and removes only `ready-room:` labels, leaving the issue open with its other labels and child links.
+The `add`, `move`, and `remove` commands accept `--dry-run` and `--json`, and real runs read each changed issue back.
+Use `ready-room plan start --project trailhead --out "$XDG_CONFIG_HOME/trailhead-plan.json"` to write an undecided plan from board rows and labelled issues.
+Review every decision in the plan, then run `ready-room plan preview --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"` before `ready-room plan apply --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"`.
+Board rows never approve a placement, and planned milestones must already exist as milestone issues.
+Plan files stay outside Git repositories, and `readOnly: true` refuses GitHub writes.
+See the [CLI reference](docs/cli.md) for the complete Trailhead plan format, tested JSON examples, preview fields, and failure behavior.
 
 ## Project board ownership
 
@@ -101,6 +115,10 @@ If a saved snapshot read fails, Ready Room keeps the last good snapshot and show
 See the [snapshot reference](docs/snapshot.md) for the schema and the [CLI reference](docs/cli.md) for complete configuration and command examples.
 
 A snapshot reads open and closed issues carrying any configured Ready Room label, then follows sub-issue trees under milestone-labeled issues to any depth.
+Approval-labelled issues without a milestone ancestor stay visible in `snapshot.unplaced`, even when they are not in a milestone tree.
+Approved and investigate-only unplaced issues raise `ITEM_APPROVED_UNPLACED` and `ITEM_INVESTIGATE_ONLY_UNPLACED` and appear in the Proposed view's Unplaced list.
+Unplaced proposed issues remain in the Proposed view marked `Not yet placed`, and parked issues remain in the parked list.
+Unplaced issues never enter the Queue, lane lists, or `ready-room next`.
 It reads pull requests referenced by those issues' cross-reference events or by an entry's blocked-by pull request suffix.
 Unlabelled issues outside those trees and pull requests without one of those references are never read.
 A pull request gets delivery credit only through the contract's explicit attribution rules; a bare cross-reference stays visible as a mention without moving stages or counts.
@@ -169,7 +187,7 @@ The doctor reports how many requests are waiting and the age of the oldest reque
 
 ## GitHub write commands
 
-The `add`, `split`, `propose`, and `baseline` commands write labels, comments, and sub-issue relationships to the configured repository.
+The `add`, `move`, `remove`, `plan apply`, `split`, `propose`, and `baseline` commands write labels, comments, and sub-issue relationships to the configured repository.
 Pass `--dry-run` to print planned calls without sending them.
 The `propose` command returns an opening message for its caller to store and does not create a conversation.
 Set the optional config field `"readOnly": true` to refuse GitHub write commands.
@@ -195,7 +213,7 @@ While any text entry has text or focus, a dialog, popover, or confirmation is op
 Refresh applies the held update while preserving text in every text entry.
 When none of those conditions remain, the page applies a held update automatically.
 It reads briefing, notes, queue, acknowledgement, conversation, and decision request files using their stored shapes, with empty defaults when they are absent.
-The page shows the briefing, attention items, watch list, lanes, milestone map, Queue, proposed items, and parked items.
+The page shows the briefing, attention items, watch list, lanes, milestone map, Queue, unplaced items, proposed items, and parked items.
 Map issue lists, item details, and Queue rows show plain checklist hints, and item details keep pull request mentions separate from attributed entry pull requests.
 Queue rows show dispatch as a status chip and show priority, extra board fields, and waiting-on text in their details.
 Select a milestone card to see its charter, items, progress, blockers, and next steps.
@@ -208,7 +226,7 @@ Open a conversation badge to read and reply, or use the header's Conversations l
 Operator messages show Sent, Seen, Answered, or Not delivered with its reason, and an undelivered notification can be sent again.
 The Ask about this button works outside comment mode on an attention card.
 Use Acknowledge on a blocker fix or entry, or Acknowledge all on the new-items card, to clear its new marker.
-Each proposed item shows its conversation and reply box.
+Each proposed item shows its conversation and reply box, including an unplaced proposal marked `Not yet placed`.
 A proposal without messages says `No message yet. Write the first one.` above the reply box.
 Each parked item says what it is waiting for and has a Comment control that opens its conversation.
 After agreeing on an outcome in conversation, the roadmap maintainer uses `approve`, `park`, `decline`, or `bring-back` to write it to GitHub.

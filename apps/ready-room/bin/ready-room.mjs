@@ -10,6 +10,7 @@ import { parseStrategyText, readStrategy, strategyFileContents } from "../lib/st
 import { atomicWrite, clearSnapshotFailure, outsideGit, projectHome, readJson, saveSnapshot, saveSnapshotFailure, starterConfig, stateRoot, validateConfig } from "../lib/store.mjs";
 import { executeConversationCommand } from "../lib/conversation-commands.mjs";
 import { runWriteCommand } from "../lib/write-commands.mjs";
+import { membershipCommand, membershipPlanCommand } from "../lib/membership-commands.mjs";
 import { carryOutDecisionRequest, listDecisionRequests, recordMaintainerOutcome } from "../lib/decision-commands.mjs";
 import { readDecisionRequests } from "../lib/decision-requests.mjs";
 import { writeHuman } from "../lib/terminal.mjs";
@@ -23,7 +24,7 @@ export const COMMAND_TABLE = Object.freeze([
   { name: "init", usage: "init --project NAME --repo OWNER/REPOSITORY", description: "Create a starter local project configuration." },
   { name: "snapshot", usage: "snapshot --project NAME", description: "Read GitHub and save a derived snapshot." },
   { name: "check", usage: "check --project NAME [--json]", description: "Read GitHub and print contract gaps without writing state." },
-  { name: "show", usage: "show --project NAME [milestone N | item N | queue | strategy] [--json]", description: "Read the saved snapshot in plain text or JSON." },
+  { name: "show", usage: "show --project NAME [milestone N | item N | queue | strategy | unplaced] [--json]", description: "Read the saved snapshot in plain text or JSON." },
   { name: "note", usage: "note ISSUE --project NAME --next TEXT [--blocked TEXT]", description: "Save a maintainer note for an issue." },
   { name: "briefing", usage: "briefing set|render --project NAME", description: "Save briefing sections or render the current briefing." },
   { name: "queue", usage: "queue move|confirm --project NAME", description: "Move queue items or confirm their proposed places." },
@@ -38,7 +39,10 @@ export const COMMAND_TABLE = Object.freeze([
   { name: "park", usage: "park ISSUE --until N|planning --project NAME [--dry-run] [--json]", description: "Park a proposal until a milestone or the next planning." },
   { name: "decline", usage: "decline ISSUE --project NAME [--dry-run] [--json]", description: "Mark a proposal as not for this roadmap." },
   { name: "bring-back", usage: "bring-back ISSUE --project NAME [--dry-run] [--json]", description: "Bring a parked item back as a proposal." },
-  { name: "add", usage: "add ISSUE [--milestone N --scope fix|investigate --ref TEXT [--parent N] | --blocker-fix --blocks N] [--dry-run] [--json]", description: "Register approved work or a blocker fix in GitHub." },
+  { name: "add", usage: "add ISSUE... [--milestone N --scope fix|investigate --ref TEXT [--parent N] | --blocker-fix --blocks N] --project NAME [--dry-run] [--json]", description: "Register one or more approved issues in GitHub." },
+  { name: "move", usage: "move ISSUE... (--milestone N | --parent N) --project NAME [--dry-run] [--json]", description: "Move roadmap items while keeping their own sub-issues attached." },
+  { name: "remove", usage: "remove ISSUE... --project NAME [--dry-run] [--json]", description: "Remove roadmap membership while leaving issues open." },
+  { name: "plan", usage: "plan start --project NAME --out FILE [--json] | plan preview|apply --project NAME --file FILE [--json]", description: "Create, preview, or apply a reviewed membership plan." },
   { name: "split", usage: "split PARENT --into CHILD --entries N,N [--dry-run] [--json]", description: "Register a split issue and print the parent body edit." },
   { name: "propose", usage: "propose ISSUE --suggest MILESTONE [--message TEXT | -] [--dry-run] [--json]", description: "Label an issue proposed and return an opening message for the caller." },
   { name: "baseline", usage: "baseline MILESTONE [--dry-run] [--json]", description: "Write the milestone's current entry baseline marker." },
@@ -380,7 +384,7 @@ function humanShow(value, failure = null, now = systemClock) {
   humanLog(`${value.project} roadmap snapshot from ${value.takenAt}`);
   humanLog(`Snapshot age: ${snapshotAgeText(value.takenAt, now)}.`);
   if (failure) humanLog(`Latest read failed at ${failure.attemptedAt} while reading ${failure.source} (${failure.query}): ${failure.message}`);
-  humanLog(`${value.milestones.length} milestones, ${value.items.length} items, ${value.gaps.length} contract gaps.`);
+  humanLog(`${value.milestones.length} milestones, ${value.items.length} placed items, ${(value.unplaced || []).length} unplaced issues, ${value.gaps.length} contract gaps.`);
 }
 
 export async function main(argv = process.argv.slice(2), dependencies = {}) {
@@ -415,7 +419,14 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
     }
     if (["approve", "park", "decline", "bring-back"].includes(command))
       return await recordMaintainerOutcome(command, flags, positionals.slice(1), { run: dependencies.run || ghRun, writeStdout, writeStderr, now });
-    if (["add", "split", "propose", "baseline"].includes(command))
+    if (["add", "move", "remove"].includes(command))
+      return await membershipCommand(command, flags, positionals.slice(1), { run: dependencies.run || ghRun, readIssue: dependencies.readIssue, now, writeStdout, writeStderr });
+    if (command === "plan") {
+      const action = positionals[1];
+      if (!action || positionals.length !== 2) throw new Error("Use plan start --project NAME --out FILE, plan preview --project NAME --file FILE, or plan apply --project NAME --file FILE.");
+      return await membershipPlanCommand(action, flags, { run: dependencies.run || ghRun, readIssue: dependencies.readIssue, readProject: dependencies.readProject, now, writeStdout, writeStderr });
+    }
+    if (["split", "propose", "baseline"].includes(command))
       return await runWriteCommand(command, flags, positionals.slice(1), { run: dependencies.run || ghRun, now, writeStdout, writeStderr });
     if (command === "init") {
       const { directory, configFile } = locateProject(flags);
@@ -631,9 +642,16 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
     else if (kind === "item") selected = snapshot.items.find((item) => item.number === Number(positionals[2]));
     else if (kind === "queue") selected = { project: snapshot.project, queue: snapshot.queue };
     else if (kind === "strategy") selected = snapshotStrategy(snapshot);
-    else if (kind !== "summary") throw new Error("Use show [milestone N | item N | queue | strategy].");
+    else if (kind === "unplaced") selected = { unplaced: snapshot.unplaced || [] };
+    else if (kind !== "summary") throw new Error("Use show [milestone N | item N | queue | strategy | unplaced].");
     if (!selected) throw new Error(`${kind} not found in snapshot.`);
     if (flags.json) printJson({ ...selected, snapshotRead: { ageHours: ageHours(snapshot.takenAt, now), latestFailure: snapshotFailure } }, writeStdout);
+    else if (kind === "unplaced") {
+      humanLog(`Snapshot age: ${snapshotAgeText(snapshot.takenAt, now)}.`);
+      if (snapshotFailure) humanLog(`Latest read failed at ${snapshotFailure.attemptedAt} while reading ${snapshotFailure.source} (${snapshotFailure.query}): ${snapshotFailure.message}`);
+      if (!selected.unplaced.length) humanLog("No unplaced issues.");
+      for (const item of selected.unplaced) humanLog(`#${item.number} ${item.title} - ${item.approval}${item.parent ? `; parent #${item.parent}` : ""}`);
+    }
     else if (kind === "queue") {
       humanLog(`Snapshot age: ${snapshotAgeText(snapshot.takenAt, now)}.`);
       if (snapshotFailure) humanLog(`Latest read failed at ${snapshotFailure.attemptedAt} while reading ${snapshotFailure.source} (${snapshotFailure.query}): ${snapshotFailure.message}`);

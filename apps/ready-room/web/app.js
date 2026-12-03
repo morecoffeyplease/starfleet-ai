@@ -298,7 +298,8 @@ function valuesOf(list) {
 }
 
 function itemByNumber(number) {
-  return valuesOf(state?.snapshot?.items).find((item) => Number(item.number) === Number(number));
+  return [...valuesOf(state?.snapshot?.items), ...valuesOf(state?.snapshot?.unplaced)]
+    .find((item) => Number(item.number) === Number(number));
 }
 
 function milestoneByNumber(number) {
@@ -1470,7 +1471,9 @@ function renderProposal(item, origin) {
   const title = append(summaryText, "b");
   title.append(githubRecordLink(item, { anchor: { kind: "proposal", issue: item.number, label: item.title } }));
   const originLine = append(summaryText, "span", null, "sub");
-  if (item.parent) {
+  if (item.unplaced) {
+    originLine.textContent = "Not yet placed";
+  } else if (item.parent) {
     originLine.append(document.createTextNode("Added under "));
     originLine.append(milestoneReferenceLink(item.parent));
   } else if (item.milestone) {
@@ -1514,14 +1517,43 @@ function destinationLabel(value) {
 function renderProposed() {
   const proposed = $("#proposed-items");
   const parked = $("#parked-items");
+  const unplaced = $("#unplaced-items");
   proposed.replaceChildren();
   parked.replaceChildren();
+  unplaced.replaceChildren();
   const proposedItems = valuesOf(state.snapshot.proposed).map((value) => typeof value === "object" ? itemByNumber(value.number) || value : itemByNumber(value)).filter(Boolean);
+  const unplacedItems = valuesOf(state.snapshot.unplaced).filter((item) => ["approved", "investigate_only"].includes(item.approval));
   const parkedItems = valuesOf(state.snapshot.parked).map((value) => {
     const record = typeof value === "object" ? value : { number: value };
     return { ...record, item: itemByNumber(record.number) };
   });
   $("#proposed-tab-count").textContent = String(proposedItems.length);
+  if (!unplacedItems.length) append(unplaced, "p", "No approved items are waiting for a milestone.", "meta");
+  else append(unplaced, "p", "These issues are approved but not yet under a milestone, so they are not in the Queue or offered to a lane.", "meta");
+  for (const item of unplacedItems) {
+    const row = append(unplaced, "div", null, "parked-row unplaced-row");
+    anchorElement(row, "proposal", Number(item.number), null, item.title || `Issue #${item.number}`);
+    const title = append(row, "span", null, "issue-title");
+    title.append(githubRecordLink(item, { anchor: { kind: "proposal", issue: item.number, label: item.title } }));
+    const details = append(row, "span", null, "unplaced-details");
+    const facts = [`${item.approval === "investigate_only" ? "Investigate-only" : "Approved"}`];
+    if (item.parent) facts.push(`Parent #${item.parent}`);
+    if (item.lane) facts.push(`Lane: ${item.lane}`);
+    const dispatch = itemDispatchLabel(item);
+    if (dispatch) facts.push(`Dispatch: ${dispatch}`);
+    if (item.waitingOn) facts.push(`Waiting on: ${item.waitingOn}`);
+    if (typeof item.priority === "number") facts.push(`Priority: ${item.priority}`);
+    for (const field of valuesOf(item.boardFields)) facts.push(`${field.name}: ${field.value}`);
+    details.textContent = facts.join(" · ");
+    const actions = append(row, "div", null, "parked-actions");
+    const comment = makeButton("Comment", "button");
+    comment.addEventListener("click", () => {
+      const thread = proposalThread(item.number);
+      if (thread) showConversationThread(thread, comment);
+      else showNewConversation(comment, anchorData(row));
+    });
+    actions.append(comment);
+  }
   if (!proposedItems.length) append(proposed, "p", "No proposed items.", "meta");
   for (const item of proposedItems) {
     const origin = item.parent ? `Added under ${milestoneReference(item.parent)}` : item.milestone ? `Suggested for ${milestoneReference(item.milestone)}` : "Recently added";
@@ -2213,26 +2245,33 @@ function conversationBadgePosition(element) {
   };
 }
 
+function openConversationFor(element) {
+  return threadRecords().filter((item) => threadIsOpen(item) && sameAnchor(item.anchor, anchorData(element))).at(-1);
+}
+
+function addConversationBadge(element, position, thread) {
+  const badge = makeButton(String(messageList(thread).length), `conversation-marker ${thread.state === "answered" ? "answered" : ""}`.trim());
+  badge.setAttribute("aria-label", `Open conversation with ${messageList(thread).length} messages`);
+  badge.title = `${messageList(thread).length} messages`;
+  badge.style.left = `${position.left}px`;
+  badge.style.top = `${position.top}px`;
+  badge.anchorTarget = element;
+  badge.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    showConversationThread(thread, element);
+  });
+  document.body.append(badge);
+}
+
 function decorateConversationBadges() {
   document.querySelectorAll(".conversation-marker").forEach((marker) => marker.remove());
   if (printMode) return;
   for (const element of document.querySelectorAll("[data-anchor]")) {
     const position = conversationBadgePosition(element);
     if (!position) continue;
-    const thread = threadRecords().filter((item) => threadIsOpen(item) && sameAnchor(item.anchor, anchorData(element))).at(-1);
-    if (!thread) continue;
-    const badge = makeButton(String(messageList(thread).length), `conversation-marker ${thread.state === "answered" ? "answered" : ""}`.trim());
-    badge.setAttribute("aria-label", `Open conversation with ${messageList(thread).length} messages`);
-    badge.title = `${messageList(thread).length} messages`;
-    badge.style.left = `${position.left}px`;
-    badge.style.top = `${position.top}px`;
-    badge.anchorTarget = element;
-    badge.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      showConversationThread(thread, element);
-    });
-    document.body.append(badge);
+    const thread = openConversationFor(element);
+    if (thread) addConversationBadge(element, position, thread);
   }
 }
 
@@ -2267,12 +2306,14 @@ function syncAnchorTabStops() {
 }
 
 function repositionConversationBadges() {
+  const existingTargets = new Set();
   for (const badge of document.querySelectorAll(".conversation-marker")) {
     const element = badge.anchorTarget;
     if (!element?.isConnected) {
       badge.remove();
       continue;
     }
+    existingTargets.add(element);
     const position = conversationBadgePosition(element);
     if (!position) {
       badge.hidden = true;
@@ -2281,6 +2322,15 @@ function repositionConversationBadges() {
     badge.hidden = false;
     badge.style.left = `${position.left}px`;
     badge.style.top = `${position.top}px`;
+  }
+  if (!printMode) {
+    for (const element of document.querySelectorAll("[data-anchor]")) {
+      if (existingTargets.has(element)) continue;
+      const position = conversationBadgePosition(element);
+      if (!position) continue;
+      const thread = openConversationFor(element);
+      if (thread) addConversationBadge(element, position, thread);
+    }
   }
   positionActionPopover();
 }
