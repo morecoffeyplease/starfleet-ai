@@ -46,6 +46,46 @@ export function fixtureResponse(raw, args, size = 100) {
   const findIssue = (number) => raw.issues.find((issue) => issue.number === Number(number));
   const findPr = (number) => raw.pullRequests.find((pr) => pr.number === Number(number));
   const connection = (items, cursor) => page(items, vars[cursor] ?? null, size);
+  const hasBoardMap = raw.projectBoards && typeof raw.projectBoards === "object";
+  const ownerBoards = Object.entries(raw.projectBoards || {}).filter(([key]) => key.startsWith(`${vars.owner}:`));
+  const board = raw.projectBoards?.[`${vars.owner}:${vars.number}`] || (hasBoardMap ? null : raw.projectBoard) || (!hasBoardMap ? {
+    ownerType: "organization",
+    fields: Object.keys(raw.lanesByIssue || {}).length ? [{ id: "project-field-lane", name: "Lane", type: "text" }] : [],
+    items: Object.entries(raw.lanesByIssue || {}).map(([number, lane]) => ({ number: Number(number), values: { Lane: lane } })),
+  } : null);
+  const ownerExists = hasBoardMap ? ownerBoards.length > 0 || Object.hasOwn(raw.projectOwners || {}, vars.owner) : true;
+  const ownerType = raw.projectOwners?.[vars.owner] || ownerBoards[0]?.[1]?.ownerType || board?.ownerType || raw.projectBoard?.ownerType || "organization";
+  const boardFields = (board?.fields || []).map((field, index) => ({ id: field.id || `project-field-${index}`, name: field.name }));
+  const boardItems = (board?.items || []).map((entry) => {
+    const number = Number(entry.number ?? entry.issueNumber);
+    const itemValues = Object.entries(entry.values || {}).flatMap(([name, value]) => {
+      const field = boardFields.find((candidate) => candidate.name === name);
+      if (!field || value === null || value === undefined || value === "") return [];
+      const definition = (board.fields || []).find((candidate) => candidate.name === name) || {};
+      const base = { field: { id: field.id, name: field.name } };
+      if (definition.type === "number" || typeof value === "number") return [{ ...base, number: Number(value) }];
+      if (definition.type === "single_select") return [{ ...base, name: String(value) }];
+      return [{ ...base, text: String(value) }];
+    });
+    return { id: `project-item-${number}`, content: { number }, fieldValues: connection(itemValues, "fieldValuesAfter") };
+  });
+  const boardProject = {
+    fields: connection(boardFields, operation === "ReadyRoomProjectFields" ? "after" : "fieldsAfter"),
+    items: connection(boardItems, "after"),
+  };
+  const legacyOrganizationLookup = /\borganization\s*\(\s*login\s*:\s*\$owner\s*\)/.test(query);
+  const legacyUserLookup = /\buser\s*\(\s*login\s*:\s*\$owner\s*\)/.test(query);
+  if (legacyOrganizationLookup && ownerType !== "organization")
+    throw new Error(`Could not resolve to an Organization with the login of '${vars.owner}'.`);
+  if (legacyUserLookup && ownerType !== "user")
+    throw new Error(`Could not resolve to a User with the login of '${vars.owner}'.`);
+  if ((operation === "ReadyRoomProjectItems" || operation === "ReadyRoomProjectFields") && (legacyOrganizationLookup || legacyUserLookup))
+    throw new Error("Fake GitHub requires Project V2 boards to be queried through repositoryOwner.");
+  const boardRoot = {
+    repositoryOwner: ownerExists
+      ? { __typename: ownerType === "user" ? "User" : "Organization", projectV2: board ? boardProject : null }
+      : null,
+  };
   switch (operation) {
     case "ReadyRoomRepositoryIssues":
       return { data: { repository: { issues: connection(raw.issues
@@ -83,17 +123,24 @@ export function fixtureResponse(raw, args, size = 100) {
       } } } };
     }
     case "ReadyRoomProjectItems": {
-      const items = Object.entries(raw.lanesByIssue || {}).map(([number, lane]) => ({
-        id: `project-item-${number}`,
-        content: { number: Number(number) },
-        fieldValues: page([{ name: lane, field: { name: "Lane" } }], null, size),
-      }));
-      return { data: { organization: { projectV2: { items: connection(items, "after") } } } };
+      return { data: boardRoot };
+    }
+    case "ReadyRoomProjectFields": {
+      return { data: boardRoot };
     }
     case "ReadyRoomProjectItemFields": {
       const number = Number(String(vars.id).replace("project-item-", ""));
-      const lane = raw.lanesByIssue?.[number];
-      return { data: { node: { fieldValues: page(lane ? [{ name: lane, field: { name: "Lane" } }] : [], vars.after, size) } } };
+      const entry = (board?.items || []).find((candidate) => Number(candidate.number ?? candidate.issueNumber) === number);
+      const values = Object.entries(entry?.values || {}).flatMap(([name, value]) => {
+        const field = boardFields.find((candidate) => candidate.name === name);
+        if (!field || value === null || value === undefined || value === "") return [];
+        const definition = (board.fields || []).find((candidate) => candidate.name === name) || {};
+        const base = { field: { id: field.id, name: field.name } };
+        if (definition.type === "number" || typeof value === "number") return [{ ...base, number: Number(value) }];
+        if (definition.type === "single_select") return [{ ...base, name: String(value) }];
+        return [{ ...base, text: String(value) }];
+      });
+      return { data: { node: { fieldValues: page(values, vars.after, size) } } };
     }
     default:
       throw new Error(`Fake GitHub does not recognize operation ${operation || "<missing>"}.`);

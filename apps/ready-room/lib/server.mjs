@@ -3,7 +3,8 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { saveSnapshot } from "./store.mjs";
+import { clearSnapshotFailure, saveSnapshot, saveSnapshotFailure } from "./store.mjs";
+import { readFailureDetails } from "./github.mjs";
 import { getUnacknowledgedAdditions } from "./acks.mjs";
 import { handlePageAction } from "./page-actions.mjs";
 import { clockDate, systemClock } from "./clock.mjs";
@@ -50,7 +51,7 @@ export function assembleState(stateDirectory) {
   const snapshot = readJson(path.join(stateDirectory, "snapshot.json"), null);
   if (!snapshot) throw Object.assign(new Error("No saved snapshot is available."), { status: 404 });
   const config = readJson(path.join(stateDirectory, "config.json"), {});
-  const state = { snapshot, config };
+  const state = { snapshot, config, snapshotFailure: readJson(path.join(stateDirectory, "snapshot.failure.json"), null) };
   for (const [key, [file, fallback]] of Object.entries(stateFiles)) {
     state[key] = readJson(path.join(stateDirectory, file), fallback);
   }
@@ -173,10 +174,13 @@ export function createRouteHandler({ stateDirectory, credential = crypto.randomB
           throw new Error("Refresh did not return a valid roadmap snapshot.");
         }
         saveSnapshot(stateDirectory, snapshot);
+        clearSnapshotFailure(stateDirectory);
         announce(snapshot);
         return json({ ok: true, takenAt: snapshot.takenAt || null });
       } catch (error) {
-        return json({ error: error.message }, 500);
+        const failure = readFailureDetails(error);
+        saveSnapshotFailure(stateDirectory, failure, clockDate(now).toISOString());
+        return json({ error: error.message, snapshotFailure: { attemptedAt: clockDate(now).toISOString(), ...failure } }, 500);
       }
     }
     return json({ error: "Not found." }, 404);
@@ -220,8 +224,8 @@ async function readJsonBody(req) {
   }
 }
 
-export async function startServer({ stateDirectory, port = 0, credential, refreshSnapshot, run, projectName }) {
-  const routes = createRouteHandler({ stateDirectory, credential, refreshSnapshot, run, projectName });
+export async function startServer({ stateDirectory, port = 0, credential, refreshSnapshot, run, projectName, now = systemClock }) {
+  const routes = createRouteHandler({ stateDirectory, credential, refreshSnapshot, run, projectName, now });
   let origin;
   const server = http.createServer(async (req, res) => {
     try {

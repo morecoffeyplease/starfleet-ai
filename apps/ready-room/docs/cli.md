@@ -12,15 +12,15 @@ Errors are written to standard error with a nonzero exit code.
 | `ready-room guide --print` | `--print` | Prints the installed guide without reading state. |
 | `ready-room doctor` | `[--project NAME] [--browser PATH] [--json]` | Reads installation, GitHub login, local config, snapshot age, prioritization strategy, briefing age, waiting decision requests, browser availability, and command configuration without writing or sending. |
 | `ready-room init` | `--project NAME --repo OWNER/REPOSITORY [--json]` | Writes a starter local `config.json` and refuses to replace an existing project config. |
-| `ready-room snapshot` | `--project NAME [--json]` | Reads GitHub and the configured asks source, reconciles the Queue, then saves the snapshot and previous snapshot. |
+| `ready-room snapshot` | `--project NAME [--json]` | Reads GitHub, the configured asks source, and the optional project board, reconciles the Queue, then saves the snapshot and previous snapshot. |
 | `ready-room check` | `--project NAME [--json]` | Reads GitHub and the configured asks source, then reports contract gaps and Queue proposals without writing state. |
 | `ready-room show` | `[--project NAME] [milestone N \| item N \| queue \| strategy] [--json]` | Reads the saved snapshot in plain text or JSON. |
 | `ready-room note` | `ISSUE --project NAME --next TEXT [--blocked TEXT] [--json]` | Saves the issue's next step and optional blocker wording. |
 | `ready-room briefing set` | `--project NAME --progress TEXT --focus TEXT --scope TEXT [--json]` | Saves the three briefing sections and copies the current snapshot to `snapshot.briefing.json`. |
 | `ready-room briefing render` | `--project NAME [--json]` | Prints the briefing as Markdown in Progress, Focus, Needs your attention, Scope changes, then lane order. |
-| `ready-room queue move` | `ISSUE (--before ISSUE \| --after ISSUE \| --first \| --last) --reason TEXT --project NAME [--json]` | Moves an item in the stored Queue and records the required maintainer reason. |
-| `ready-room queue confirm` | `ISSUE... --project NAME [--json]` | Accepts the proposed place of one or more items. |
-| `ready-room next` | `--project NAME [--lane NAME] [--json]` | Prints the first unblocked, unparked, non-proposed item available to the requested lane. |
+| `ready-room queue move` | `ISSUE (--before ISSUE \| --after ISSUE \| --first \| --last) --reason TEXT --project NAME [--json]` | Moves an item in the local Queue when board priority is not configured, and records the required maintainer reason. |
+| `ready-room queue confirm` | `ISSUE... --project NAME [--json]` | Accepts a proposed local Queue place when board priority is not configured. |
+| `ready-room next` | `--project NAME [--lane NAME] [--json]` | Prints the first eligible item for the requested lane, applying board dispatch when configured. |
 | `ready-room strategy show` | `--project NAME [--json]` | Reads the local prioritization strategy. |
 | `ready-room strategy path` | `--project NAME [--json]` | Prints the absolute local prioritization strategy path. |
 | `ready-room strategy set` | `--project NAME --file FILE --approved-by NAME [--json]` | Saves the approved prioritization strategy and keeps exactly one previous version. |
@@ -90,6 +90,10 @@ The structured Queue example is run against the Trailhead fixture snapshot:
     ],
     "inProgress": [18],
     "done": [38]
+  },
+  "snapshotRead": {
+    "ageHours": 0,
+    "latestFailure": null
   }
 }
 ```
@@ -141,7 +145,7 @@ Plain checklists do not create entries or change progress, while a bare pull req
 `changes` contains `since`, `entriesDone`, `stageMoves`, `added`, `removed`, and `splits`.
 The [snapshot reference](snapshot.md) documents every field and derivation rule.
 
-Read an item with its checklist hint and mentions as JSON:
+Read an item with its board fields, checklist hint, and mentions as JSON:
 
 <!-- example: ready-room show --project trailhead item 37 --json -->
 ```json
@@ -152,6 +156,10 @@ Read an item with its checklist hint and mentions as JSON:
   "milestone": 7,
   "parent": 7,
   "lane": "Quiet lane",
+  "dispatch": null,
+  "waitingOn": "",
+  "priority": null,
+  "boardFields": [],
   "assigned": true,
   "approval": "approved",
   "pill": "To do",
@@ -180,9 +188,62 @@ Read an item with its checklist hint and mentions as JSON:
   "checklistHint": {
     "checked": 6,
     "total": 10
+  },
+  "snapshotRead": {
+    "ageHours": 0,
+    "latestFailure": null
   }
 }
 ```
+
+## Project board configuration
+
+The optional `projectBoard` configuration tells Ready Room which GitHub Project to read and which fields supply lane, dispatch, waiting-on text, priority, and extra display values.
+The board may belong to an organization or a user account; Ready Room resolves either through GitHub's `repositoryOwner` field and only reads its fields.
+The roadmap maintainer owns the board's lane, dispatch, waiting-on, and priority fields; GitHub issues continue to own milestones, membership, and approval.
+The default dispatch option names are `Ready`, `Owned`, `Waiting`, `Decision`, and `Tracker`.
+
+```json
+{
+  "projectBoard": {
+    "owner": "example-org",
+    "number": 7,
+    "fields": {
+      "lane": "Lane",
+      "dispatch": "Dispatch",
+      "waitingOn": "Waiting on",
+      "priority": "Priority",
+      "extra": ["Status", "Launch priority"]
+    },
+    "dispatchOptions": {
+      "ready": "Ready",
+      "owned": "Owned",
+      "waiting": "Waiting",
+      "decision": "Decision",
+      "tracker": "Tracker"
+    }
+  }
+}
+```
+
+Every field role is optional, and `extra` can be omitted or set to a list of board field names.
+The older `lanes.source: "project_field"` configuration continues to work without a `projectBoard` block.
+Ready Room remembers resolved field IDs in `snapshot.board.fieldIdsByProject` under the `owner:number` key so that a renamed field is reported by name rather than appearing empty.
+An unknown or blank dispatch selection is `unclassified`, while a configured board field that does not exist raises its own gap.
+When board priority is configured, lower numbers sort first, unranked Ready work follows in its own section, and ties are sorted by issue number without choosing a winner.
+`show queue` prints the Unranked heading only when a priority field is configured.
+Queue rows show dispatch as a status chip, and the page shows priority once without repeating it as a placement reason.
+The page shows unassigned Ready work once under `Ready for any lane`; lane-specific Ready lists contain only work assigned to that lane.
+For `ready-room next --lane NAME`, the lane's Ready list comes first and unassigned Ready work is the fallback, with each list ordered by priority.
+The `queue move` and `queue confirm` commands refuse in this mode and direct the maintainer to edit the priority field on the board.
+`ready-room note ISSUE --blocked TEXT` also refuses when the board already has waiting-on text for that issue, while `--next` remains available.
+
+## Snapshot freshness
+
+The snapshot remains version `1`; board facts are additive item fields documented in the [snapshot reference](snapshot.md).
+When a read of issues, pull requests, or the board fails, the last good `snapshot.json` stays untouched and the local `snapshot.failure.json` records the attempt time, source, query, and error.
+The page, `ready-room show`, `ready-room doctor`, and PDF report snapshot age and the latest failure until the next successful snapshot clears it.
+The snapshot command still exits nonzero and names the failed query.
 
 ## State and safety
 
@@ -197,11 +258,14 @@ The `add`, `split`, `propose`, `baseline`, and `decide` commands are documented 
 ## Checker gap codes
 
 
-The checker can report `PR_UNATTRIBUTED`, `PR_UNTRUSTED_AUTHOR`, `MARKER_UNTRUSTED_AUTHOR`, `ENTRY_UNNUMBERED`, `ENTRY_DUPLICATE_ID`, `MILESTONE_NO_KIND`, `MILESTONE_CHARTER_EMPTY`, `NO_MILESTONES`, `MILESTONE_NO_LANE`, `MILESTONE_NO_ITEMS`, `ITEM_UNCONFIRMED`, `ASK_NO_ISSUE`, `ROUND_COMMENT_MALFORMED`, `SPLIT_TOOK_NO_ENTRIES`, `DEPENDENCY_CYCLE`, `QUEUE_ORDER_STALE`, `STRATEGY_MISSING`, `STRATEGY_GOAL_UNRANKED`, `STRATEGY_GOAL_FINISHED`, and `STRATEGY_NAMES_CLOSED_MILESTONE`.
+The checker can report `PR_UNATTRIBUTED`, `PR_UNTRUSTED_AUTHOR`, `MARKER_UNTRUSTED_AUTHOR`, `ENTRY_UNNUMBERED`, `ENTRY_DUPLICATE_ID`, `MILESTONE_NO_KIND`, `MILESTONE_CHARTER_EMPTY`, `NO_MILESTONES`, `MILESTONE_NO_LANE`, `MILESTONE_NO_ITEMS`, `ITEM_UNCONFIRMED`, `ASK_NO_ISSUE`, `ROUND_COMMENT_MALFORMED`, `SPLIT_TOOK_NO_ENTRIES`, `DEPENDENCY_CYCLE`, `QUEUE_ORDER_STALE`, `STRATEGY_MISSING`, `STRATEGY_GOAL_UNRANKED`, `STRATEGY_GOAL_FINISHED`, `STRATEGY_NAMES_CLOSED_MILESTONE`, `BOARD_FIELD_MISSING`, `BOARD_FIELD_RENAMED`, `BOARD_PRIORITY_UNRANKED`, and `BOARD_PRIORITY_TIE`.
 `MARKER_UNTRUSTED_AUTHOR` means a Ready Room marker or fix-round comment was ignored because its author association was not trusted.
 `PR_UNTRUSTED_AUTHOR` means an open pull request by an author outside the trusted associations was not attributed.
 `PR_UNATTRIBUTED` means an attribution line names an item with numbered entries but omits the item list.
 `ENTRY_UNNUMBERED` means an item mixes numbered entries with unnumbered checkboxes.
+`BOARD_FIELD_MISSING` and `BOARD_FIELD_RENAMED` name a configured board field that is absent or renamed.
+`BOARD_PRIORITY_UNRANKED` identifies open approved dispatchable work without a configured rank.
+`BOARD_PRIORITY_TIE` identifies multiple dispatchable items sharing a priority number.
 
 ## Conversations
 

@@ -464,6 +464,11 @@ test("every documented JSON example runs just before and after UTC midnight", as
       if (args[0] === "pdf") actual.path = "<absolute path to PDF>";
       const expectedDate = instant.slice(0, 10);
       const serialized = JSON.stringify(actual);
+      const expected = JSON.parse(expectedText);
+      if (expected.snapshotRead) {
+        const takenAt = Date.parse(snapshotFixture().takenAt);
+        expected.snapshotRead.ageHours = Math.max(0, Math.round((Date.parse(instant) - takenAt) / 3600000 * 10) / 10);
+      }
       if (args[0] === "add") {
         assert.match(serialized, new RegExp(`on: ${expectedDate}`));
         seenDateCommands.add("add");
@@ -472,7 +477,7 @@ test("every documented JSON example runs just before and after UTC midnight", as
         assert.match(serialized, new RegExp(`\\d+ entries on ${expectedDate}`));
         seenDateCommands.add("baseline");
       }
-      assert.deepEqual(normalizeDynamicDates(actual), normalizeDynamicDates(JSON.parse(expectedText)), commandLine);
+      assert.deepEqual(normalizeDynamicDates(actual), normalizeDynamicDates(expected), commandLine);
     }
   }
   assert.deepEqual([...seenDateCommands].sort(), ["add", "baseline"]);

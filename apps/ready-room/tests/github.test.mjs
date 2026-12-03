@@ -149,6 +149,10 @@ test("Trailhead snapshot read uses 54 gh calls with no repository-wide pull requ
     ReadyRoomPullRequest: 18,
     ReadyRoomProjectItems: 1,
   });
+  const boardQuery = calls.find((call) => operation(call) === "ReadyRoomProjectItems").args.find((argument) => argument.startsWith("query="));
+  assert.match(boardQuery, /repositoryOwner\(login: \$owner\)/);
+  assert.match(boardQuery, /\.\.\. on ProjectV2Owner/);
+  assert.doesNotMatch(boardQuery, /organization\(login: \$owner\)|user\(login: \$owner\)/);
 });
 
 test("readProject follows every top-level and nested connection cursor", async () => {

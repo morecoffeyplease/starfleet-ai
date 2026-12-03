@@ -3,6 +3,70 @@
 This document defines the GitHub conventions read by Ready Room.
 GitHub remains the source of roadmap work.
 
+## Roadmap project board
+
+The roadmap maintainer edits the GitHub Project board, which owns each item's lane, dispatch state, waiting-on explanation, and optional numeric priority.
+GitHub issues continue to own milestones, issue membership, approval labels, and blockers.
+Ready Room reads the board during every snapshot and never writes board fields or board items.
+Configure the board with `projectBoard.owner` and `projectBoard.number`, then name any available field roles under `projectBoard.fields`.
+The board owner can be an organization or user account; Ready Room resolves either through GitHub's `repositoryOwner` field.
+Field names are matched exactly on the first read, and resolved field IDs are saved in `snapshot.board.fieldIdsByProject` under the `owner:number` key.
+On later reads, the saved ID keeps a rename visible as `BOARD_FIELD_RENAMED` instead of treating the field as blank.
+An absent configured field raises `BOARD_FIELD_MISSING`; a blank item value in an existing field remains a valid empty value.
+
+```json
+{
+  "projectBoard": {
+    "owner": "example-org",
+    "number": 7,
+    "fields": {
+      "lane": "Lane",
+      "dispatch": "Dispatch",
+      "waitingOn": "Waiting on",
+      "priority": "Priority",
+      "extra": ["Status", "Launch priority"]
+    },
+    "dispatchOptions": {
+      "ready": "Ready",
+      "owned": "Owned",
+      "waiting": "Waiting",
+      "decision": "Decision",
+      "tracker": "Tracker"
+    }
+  }
+}
+```
+
+All four role fields and `fields.extra` are optional.
+Dispatch option names default to `Ready`, `Owned`, `Waiting`, `Decision`, and `Tracker` and may be changed independently.
+Unknown and blank dispatch options mean `unclassified`.
+Closed, parked, and proposed items do not expect a dispatch state and are excluded from the unclassified list.
+Extra fields are copied into the snapshot for display and are not interpreted by Ready Room.
+The existing `lanes.source: "project_field"` configuration remains supported without a `projectBoard` block.
+
+When a priority field is configured, lower numbers sort first across eligible project work.
+Open, approved, non-parked, non-proposed Ready or Owned work requires a number, except Tracker items.
+Closed, parked, proposed, and Tracker items do not require a number.
+Dispatchable work without a number raises `BOARD_PRIORITY_UNRANKED` and appears in the Queue's Unranked group after ranked work.
+Equal priority numbers raise `BOARD_PRIORITY_TIE` and are displayed by issue number without choosing a winner.
+In this mode, maintainers change order by editing the board priority number, and `queue move` and `queue confirm` refuse local ordering changes.
+Without a configured priority field, the local Queue and its commands keep their existing behavior.
+
+When a dispatch field is configured, only Ready items that pass approval, parked, proposed, and open-blocker checks can be offered by `ready-room next`.
+Owned items appear as current work for their named lane, including when they also have waiting-on text.
+Waiting items are not offered, Tracker items remain progress and dependency references, Decision items appear in briefing attention, and unclassified items remain visible without being offered.
+Lane cards separate current Owned work from Ready work assigned to that lane, and order both lists by board priority.
+Unassigned Ready work appears once under `Ready for any lane` and follows board priority.
+Queue rows show the dispatch chip once, show priority once, and place extra board fields and waiting-on text in the details.
+For a named lane, `ready-room next` prefers the lane's Ready list, then uses unassigned Ready work in priority order.
+
+The board's waiting-on text is an explanation only and never marks an item blocked.
+GitHub blocked-by links and pull-request blockers remain separate blocker evidence.
+When an item's board waiting-on field has text, `ready-room note --blocked` refuses and directs the maintainer to edit the board field; `note --next` remains available.
+
+When a GitHub or board snapshot read fails, Ready Room keeps the last good `snapshot.json` unchanged and records the latest attempt in local `snapshot.failure.json` state.
+The page, `show`, `doctor`, and PDF report the snapshot age and latest failure source, time, and query until a later successful snapshot clears the failure.
+
 ## Labels
 
 | Label | Meaning |
@@ -92,17 +156,19 @@ When the ranking and Direction paragraph disagree, the paragraph wins and the ma
 
 ## Stored Queue
 
-The Queue order is local state in `queue.json`, and index zero is the next item to assign.
+Without a configured board priority field, the Queue order is local state in `queue.json`, and index zero is the next item to assign.
 The first snapshot proposes a position for each newly eligible approved To do item.
 A snapshot removes items that leave To do and never reorders other items.
 Each placement has a reason, a proposed flag, and a moved flag.
 The proposal checks the item it blocks, its milestone's other queued items, the prioritization strategy ranking, and then the end of the Queue, in that order.
 `ready-room queue confirm` accepts a proposed place, while `ready-room queue move` records the maintainer's reason.
+When board priority is configured, the board field supplies order and these two commands refuse instead.
 
 ## Write access
 
 The optional project config field `readOnly` disables Ready Room GitHub write commands when its value is `true`.
 If omitted, `readOnly` defaults to `false`.
 The `add`, `split`, `propose`, and `baseline` commands accept `--dry-run` to show their planned calls without sending them.
+Ready Room does not edit board fields or board items.
 Ready Room does not edit issue bodies, close issues, reopen issues, or delete GitHub resources.
 Removing a label from an issue is the only delete operation supported.
