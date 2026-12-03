@@ -15,6 +15,18 @@
         ><span class="brand-icon" aria-hidden="true">S</span>Starfleet
         <strong>Markup</strong></a
       >
+      <fieldset class="mode">
+        <legend class="sr-only">Document interaction mode</legend>
+        <label><input type="radio" name="mode" value="click" />Click</label
+        ><label
+          ><input
+            type="radio"
+            name="mode"
+            value="comment"
+            checked
+          />Comment</label
+        >
+      </fieldset>
       <div class="status-wrap">
         <span id="status" role="status">Opening review...</span
         ><button id="retry-wake" hidden>Retry notification</button
@@ -53,18 +65,6 @@
               <select id="round" aria-label="Review round"></select
             ></label>
           </div>
-          <fieldset class="mode">
-            <legend class="sr-only">Document interaction mode</legend>
-            <label><input type="radio" name="mode" value="click" />Click</label
-            ><label
-              ><input
-                type="radio"
-                name="mode"
-                value="comment"
-                checked
-              />Comment</label
-            >
-          </fieldset>
         </div>
         <div id="banner" class="banner" hidden></div>
         <p id="document-loading" role="status">Preparing your document...</p>
