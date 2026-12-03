@@ -589,6 +589,9 @@
             116
           ]
         }
+      ],
+      "mentions": [
+        130
       ]
     },
     {
@@ -1118,7 +1121,11 @@
           "blocker": null,
           "prs": []
         }
-      ]
+      ],
+      "checklistHint": {
+        "checked": 6,
+        "total": 10
+      }
     },
     {
       "number": 38,
@@ -1706,19 +1713,9 @@
       "message": "This item has numbered entries, so the pull request needs an item list."
     },
     {
-      "code": "PR_UNATTRIBUTED",
-      "ref": "PR #130",
-      "message": "A linked pull request has no item attribution line."
-    },
-    {
       "code": "ASK_NO_ISSUE",
       "ref": "ask trailhead-ask-2",
       "message": "An awaiting ask does not match a roadmap issue."
-    },
-    {
-      "code": "ENTRY_UNNUMBERED",
-      "ref": "issue #18",
-      "message": "A checkbox entry needs a number and a period."
     },
     {
       "code": "ENTRY_DUPLICATE_ID",

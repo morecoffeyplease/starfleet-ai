@@ -13,7 +13,7 @@ Blocker issues outside those trees are not queried for their own details.
 
 | Field | Meaning |
 | --- | --- |
-| `version` | Snapshot schema version, currently `1`. |
+| `version` | Snapshot schema version, currently `1`; the optional item fields documented below are additive. |
 | `takenAt` | Time when the GitHub read completed. |
 | `project` | The configured project name. |
 | `milestones` | Milestone charter, dependency, lane, count, status, and layout records. |
@@ -45,9 +45,15 @@ Each milestone has `number`, `title`, `url`, `kind`, `lane`, and `closed`.
 ## Item and entry fields
 
 Each item has `number`, `title`, `url`, `milestone`, `parent`, `lane`, `assigned`, `approval`, `pill`, `counts`, `total`, `blockers`, `closedAt`, and `entries`.
+An item may also have `checklistHint` and `mentions`.
 `assigned` is true when the configured project lane field contains a lane for the issue.
 `entries` contains `id`, `text`, `stage`, optional `round` and `of`, `unverified`, `blocker`, `prs`, and unresolved `blockers`.
-An item without checkboxes has one entry with ID `0`.
+An item without numbered entries has one entry with ID `0`, even when it has plain checkboxes.
+Plain checkboxes do not become entries or affect `counts`, `total`, stages, Queue placement, or `changes`.
+When an item has plain checkboxes and no numbered entries, `checklistHint` contains `checked` and `total` checkbox counts.
+Struck-through checkboxes are excluded from `checklistHint`.
+`mentions` is an optional list of pull request numbers referenced by the issue but not attributed to it.
+The page shows these pull requests under Mentions, separately from attributed entry pull requests.
 Its `counts` contains `not_started`, `building`, `review`, `landing`, `merged_other`, `on_integration`, and `on_main`.
 An entry's open pull requests select the least advanced open stage.
 With no open pull request, merged pull requests select the most advanced merged stage.
@@ -66,6 +72,9 @@ An open pull request in the merge queue or not marked draft is `landing`.
 An open draft with a matching review signal is `review` and may include `round` and `of`.
 An open draft without a review signal is `building`.
 A closed pull request without a merge is ignored.
+Only an explicit attribution line naming a referenced roadmap item gives delivery credit.
+A bare cross-reference or a line naming an issue outside the read is a mention and does not change entry stages or counts.
+A line naming an item with numbered entries but no item list raises `PR_UNATTRIBUTED`.
 The `github_review` rule uses a submitted review or a review request.
 The `comment_prefix` rule uses the configured pull request comment pattern.
 
@@ -115,7 +124,9 @@ When `snapshot.briefing.json` exists, `since` and the comparisons use that snaps
 `STRATEGY_GOAL_UNRANKED` means an open goal lane is missing from the ranking.
 `STRATEGY_GOAL_FINISHED` means a ranked lane has no open milestone.
 `STRATEGY_NAMES_CLOSED_MILESTONE` means the Direction paragraph refers to a closed milestone.
-The other gap codes are `PR_UNATTRIBUTED`, `ENTRY_UNNUMBERED`, `ENTRY_DUPLICATE_ID`, `MILESTONE_NO_KIND`, `MILESTONE_CHARTER_EMPTY`, `MILESTONE_NO_LANE`, `MILESTONE_NO_ITEMS`, `ITEM_UNCONFIRMED`, `ASK_NO_ISSUE`, `ROUND_COMMENT_MALFORMED`, `SPLIT_TOOK_NO_ENTRIES`, and `DEPENDENCY_CYCLE`.
+`PR_UNATTRIBUTED` means an attribution line names an item with numbered entries but does not include an item list.
+`ENTRY_UNNUMBERED` means an item has at least one numbered entry and at least one unnumbered checkbox.
+The other gap codes are `ENTRY_DUPLICATE_ID`, `MILESTONE_NO_KIND`, `MILESTONE_CHARTER_EMPTY`, `MILESTONE_NO_LANE`, `MILESTONE_NO_ITEMS`, `ITEM_UNCONFIRMED`, `ASK_NO_ISSUE`, `ROUND_COMMENT_MALFORMED`, `SPLIT_TOOK_NO_ENTRIES`, and `DEPENDENCY_CYCLE`.
 
 ## Map layout
 

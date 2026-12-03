@@ -15,11 +15,12 @@ Print the installed guide with `ready-room guide --print`.
 Read the saved Trailhead roadmap with `ready-room show --project trailhead`, adding `queue`, `strategy`, `milestone N`, or `item N` when useful.
 Read conversations through `ready-room threads --project trailhead [--status STATE]`.
 Conversation and acknowledgement state is revision checked and stored outside Git repositories.
-Use `ready-room serve --project trailhead` for the local roadmap page, and `ready-room pdf --project trailhead` for a landscape PDF of the saved briefing, Map, Queue, and Proposed views.
+Use `ready-room serve --project trailhead` for the local roadmap page, and `ready-room pdf --project trailhead` for a PDF of the saved briefing, Map, Queue, and Proposed views with each page sized to its view.
 In Browse mode, use Ask about this on an attention card to start a conversation.
 Choose Comment on anything to comment on a milestone, Queue row, drill-in item or entry, blocker or next step, lane, watch item, briefing section, or proposal.
 Open a conversation badge to read its messages, reply, or close it, and use the header's Conversations list to open a thread on its item or close all open threads.
 Use Acknowledge on a blocker fix or entry, or Acknowledge all on the new-items card, to clear new markers.
+Map issue lists, item details, and Queue rows show plain checklist hints, while item details show cross-referenced pull requests separately from attributed entry pull requests.
 Each proposal keeps its conversation open with a reply box, and each parked item says what it is waiting for with a Comment control.
 After discussing a proposal, the roadmap maintainer records the agreed outcome with `ready-room approve`, `ready-room park`, `ready-room decline`, or `ready-room bring-back`.
 The page never writes to GitHub; only the roadmap maintainer's outcome commands do.

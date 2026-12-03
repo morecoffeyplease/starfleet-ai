@@ -32,15 +32,19 @@ function section(body, title) {
   return lines.slice(start + 1, end).join("\n").trim();
 }
 
-function parseEntries(issue, gaps) {
+function parseIssueConventions(issue) {
   const parsed = [];
   const seen = new Set();
+  const checkboxes = [];
+  const entryGaps = [];
+  let hasUnnumberedCheckbox = false;
   for (const line of String(issue.body || "").split(/\r?\n/)) {
     const match = line.match(/^\s*- \[([ xX])\] (\d+)\. (.+)$/);
     if (match) {
       let text = match[3].trim();
       if (/^~~.*~~$/.test(text)) continue;
-      if (seen.has(Number(match[2]))) addGap(gaps, "ENTRY_DUPLICATE_ID", `issue ${issueRef(issue.number)}`, `Entry ${match[2]} is repeated.`);
+      checkboxes.push(match[1].toLowerCase() === "x");
+      if (seen.has(Number(match[2]))) addGap(entryGaps, "ENTRY_DUPLICATE_ID", `issue ${issueRef(issue.number)}`, `Entry ${match[2]} is repeated.`);
       seen.add(Number(match[2]));
       const blockerMatch = text.match(/\s+\(blocked by (PR )?#(\d+)(?: on ([^)]+))?\)\s*$/);
       let blocker = null;
@@ -55,10 +59,23 @@ function parseEntries(issue, gaps) {
       }
       parsed.push({ id: Number(match[2]), text, checked: match[1].toLowerCase() === "x", blocker });
     } else if (/^\s*- \[[ xX]\]/.test(line)) {
-      addGap(gaps, "ENTRY_UNNUMBERED", `issue ${issueRef(issue.number)}`, "A checkbox entry needs a number and a period.");
+      const checkbox = line.match(/^\s*- \[([ xX])\]\s+(.+?)\s*$/);
+      const struckThrough = checkbox && /^~~.*~~$/.test(checkbox[2].trim());
+      if (!struckThrough) hasUnnumberedCheckbox = true;
+      if (checkbox && !struckThrough) {
+        checkboxes.push(checkbox[1].toLowerCase() === "x");
+      }
     }
   }
-  return parsed;
+  if (parsed.length && hasUnnumberedCheckbox)
+    addGap(entryGaps, "ENTRY_UNNUMBERED", `issue ${issueRef(issue.number)}`, "A checkbox entry needs a number and a period.");
+  return {
+    entries: parsed,
+    gaps: entryGaps,
+    checklistHint: parsed.length === 0 && checkboxes.length
+      ? { checked: checkboxes.filter(Boolean).length, total: checkboxes.length }
+      : null,
+  };
 }
 
 function latestMarkers(issue, gaps = []) {
@@ -194,6 +211,57 @@ function parseAttribution(pr) {
     if (simple) return { issue: Number(simple[1]), entries: null, explicit: false };
   }
   return null;
+}
+
+function classifyRoadmapConventions(issues, pullRequests, gaps, itemIssueNumbers) {
+  const issueByNumber = new Map(issues.map((issue) => [issue.number, issue]));
+  const issueConventions = new Map(issues.map((issue) => {
+    const parsed = parseIssueConventions(issue);
+    return [issue.number, { ...parsed, gaps: itemIssueNumbers.has(issue.number) ? parsed.gaps : [] }];
+  }));
+  const attributed = new Map();
+  const mentions = new Map();
+  for (const pr of pullRequests) {
+    const referenceIssues = new Set(issues.filter((issue) => (issue.crossReferences || []).includes(pr.number)).map((issue) => issue.number));
+    const merged = Boolean(pr.mergedAt) || String(pr.state).toUpperCase() === "MERGED";
+    const untrustedOpen = String(pr.state).toUpperCase() === "OPEN" && !merged && !trustedAuthor(pr.authorAssociation);
+    if (untrustedOpen)
+      addGapOnce(gaps, "PR_UNTRUSTED_AUTHOR", `PR #${pr.number}`, "An open pull request with an untrusted author association was not attributed.");
+
+    const relation = parseAttribution(pr);
+    let attributedIssue = null;
+    let entryIds = relation?.entries;
+    if (!untrustedOpen && relation && referenceIssues.has(relation.issue) && issueByNumber.has(relation.issue)) {
+      const conventions = issueConventions.get(relation.issue);
+      if (entryIds === null) {
+        if (conventions.entries.length) {
+          addGap(gaps, "PR_UNATTRIBUTED", `PR #${pr.number}`, "This item has numbered entries, so the pull request needs an item list.");
+        } else {
+          attributedIssue = relation.issue;
+          entryIds = [0];
+        }
+      } else {
+        attributedIssue = relation.issue;
+      }
+    }
+
+    if (attributedIssue !== null) {
+      const target = attributed.get(attributedIssue) || new Map();
+      for (const entryId of entryIds) {
+        const list = target.get(entryId) || [];
+        list.push(pr.number);
+        target.set(entryId, list);
+      }
+      attributed.set(attributedIssue, target);
+    }
+    for (const number of referenceIssues) {
+      if (number === relation?.issue) continue;
+      const list = mentions.get(number) || [];
+      list.push(pr.number);
+      mentions.set(number, list);
+    }
+  }
+  return { issueConventions, attributed, mentions };
 }
 
 function getIssueParents(issues) {
@@ -587,6 +655,8 @@ export function deriveProject(raw, config, options = {}) {
   if (milestonesRaw.length === 0)
     addGap(gaps, "NO_MILESTONES", "roadmap", "The roadmap is empty; add an issue with the ready-room:milestone label.");
   const milestoneByNumber = new Map(milestonesRaw.map((issue) => [issue.number, issue]));
+  const itemIssues = (raw.issues || []).filter((issue) => !milestoneByNumber.has(issue.number) && nearestMilestone(issue.number, parentNumbers, milestoneByNumber, issueByNumber));
+  const itemIssueNumbers = new Set(itemIssues.map((issue) => issue.number));
   const referencedIssueNumbers = new Map();
   for (const issue of raw.issues || []) {
     const referencedPullRequests = new Set(issue.crossReferences || []);
@@ -611,54 +681,20 @@ export function deriveProject(raw, config, options = {}) {
     prByNumber.set(pr.number, converted);
     return converted;
   });
-  const attributed = new Map();
-  for (const pr of raw.pullRequests || []) {
-    const referenceIssues = new Set((raw.issues || []).filter((issue) => (issue.crossReferences || []).includes(pr.number)).map((issue) => issue.number));
-    const merged = Boolean(pr.mergedAt) || String(pr.state).toUpperCase() === "MERGED";
-    const untrustedOpen = String(pr.state).toUpperCase() === "OPEN" && !merged && !trustedAuthor(pr.authorAssociation);
-    if (untrustedOpen) {
-      addGapOnce(gaps, "PR_UNTRUSTED_AUTHOR", `PR #${pr.number}`, "An open pull request with an untrusted author association was not attributed.");
-      continue;
-    }
-    const relation = parseAttribution(pr);
-    if (!relation) {
-      if (referenceIssues.size) addGap(gaps, "PR_UNATTRIBUTED", `PR #${pr.number}`, "A linked pull request has no item attribution line.");
-      continue;
-    }
-    if (!referenceIssues.has(relation.issue)) continue;
-    const issue = issueByNumber.get(relation.issue);
-    const entries = issue ? parseEntries(issue, []) : [];
-    if (!issue) {
-      if (referenceIssues.size) addGap(gaps, "PR_UNATTRIBUTED", `PR #${pr.number}`, "The attribution points to an issue outside the read.");
-      continue;
-    }
-    if (relation.entries === null) {
-      if (entries.length) {
-        addGap(gaps, "PR_UNATTRIBUTED", `PR #${pr.number}`, "This item has numbered entries, so the pull request needs an item list.");
-        continue;
-      }
-      relation.entries = [0];
-    }
-    const target = attributed.get(issue.number) || new Map();
-    for (const entryId of relation.entries) {
-      const list = target.get(entryId) || [];
-      list.push(pr.number);
-      target.set(entryId, list);
-    }
-    attributed.set(issue.number, target);
-  }
+  const conventions = classifyRoadmapConventions(raw.issues || [], raw.pullRequests || [], gaps, itemIssueNumbers);
   const asks = askIndex(raw.asks || [], config, new Set(issueByNumber.keys()));
   for (const ask of asks) if (ask.awaiting && !ask.issue)
     addGap(gaps, "ASK_NO_ISSUE", `ask ${ask.id || "unknown"}`, "An awaiting ask does not match a roadmap issue.");
-  const itemIssues = (raw.issues || []).filter((issue) => !milestoneByNumber.has(issue.number) && nearestMilestone(issue.number, parentNumbers, milestoneByNumber, issueByNumber));
   const items = [];
   for (const issue of itemIssues) {
     const milestone = nearestMilestone(issue.number, parentNumbers, milestoneByNumber, issueByNumber);
-    const parsed = parseEntries(issue, gaps);
+    const issueConventions = conventions.issueConventions.get(issue.number);
+    gaps.push(...issueConventions.gaps);
+    const parsed = issueConventions.entries;
     const sourceEntries = parsed.length ? parsed : [{ id: 0, text: issue.title || "", checked: false, blocker: null }];
     const itemApproval = approval(issue, gaps);
     if (itemApproval === "unconfirmed") addGap(gaps, "ITEM_UNCONFIRMED", `issue #${issue.number}`, "The item has no roadmap approval label or marker.");
-    const entryMap = attributed.get(issue.number) || new Map();
+    const entryMap = conventions.attributed.get(issue.number) || new Map();
     const entries = sourceEntries.map((source) => {
       const state = itemStage({ ...source, prs: entryMap.get(source.id) || [] }, prByNumber);
       const blockers = blockerSummary(issue, source, issueByNumber, prByNumber);
@@ -681,6 +717,8 @@ export function deriveProject(raw, config, options = {}) {
       approval: itemApproval, pill: "", counts, total: entries.length,
       blockers: [...new Map(entries.flatMap((entry) => entry.blockers).map((blocker) => [`${blocker.kind}:${blocker.number}`, blocker])).values()],
       closedAt: issue.closedAt || null, state: issue.state || "OPEN", entries,
+      ...(issueConventions.checklistHint ? { checklistHint: issueConventions.checklistHint } : {}),
+      ...(conventions.mentions.has(issue.number) ? { mentions: conventions.mentions.get(issue.number) } : {}),
     };
     item.done = String(issue.state).toUpperCase() === "CLOSED" || entries.every((entry) => entry.stage === "on_main");
     item.pill = itemPill(item, asks.filter((ask) => ask.issue === item.number));

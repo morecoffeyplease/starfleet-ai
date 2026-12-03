@@ -182,6 +182,29 @@ function issueLabel(record, number = record?.number) {
   return `#${number} ${title}`;
 }
 
+function checklistHintText(item) {
+  const hint = item?.checklistHint;
+  return hint ? `${hint.checked} of ${hint.total} checked` : "";
+}
+
+function pullRequestByNumber(number) {
+  return valuesOf(state?.snapshot?.prs).find((pr) => Number(pr.number) === Number(number)) || null;
+}
+
+function pullRequestReferences(numbers, item) {
+  const fragment = document.createDocumentFragment();
+  valuesOf(numbers).forEach((number, index) => {
+    if (index) fragment.append(document.createTextNode(" · "));
+    const pr = pullRequestByNumber(number);
+    fragment.append(githubRecordLink(pr || { number }, {
+      kind: "pull",
+      label: `#${number}${pr?.title ? ` ${pr.title}` : ""}`,
+      anchor: { kind: "item", issue: item.number, label: item.title },
+    }));
+  });
+  return fragment;
+}
+
 function githubRecordLink(record, { kind = "issue", label, anchor, className = "" } = {}) {
   const number = Number(record?.number);
   const text = label || issueLabel(record, number);
@@ -859,7 +882,10 @@ function addMapIssueList(card, milestone) {
     mark.setAttribute("role", "img");
     mark.setAttribute("aria-label", `Status: ${statusLabel}`);
     mark.title = statusLabel;
-    row.append(githubRecordLink(item));
+    const main = append(row, "div", null, "map-issue-main");
+    main.append(githubRecordLink(item));
+    const checklistHint = checklistHintText(item);
+    if (checklistHint) append(main, "span", checklistHint, "checklist-hint");
     append(row, "span", statusLabel, "issue-status-label");
     if (index >= visibleCount) row.hidden = true;
     return row;
@@ -1229,6 +1255,8 @@ function queueItemCell(row) {
   const title = append(td, "span", null, "issue-title");
   title.append(item ? githubRecordLink(item) : node("span", issueLabel(null, row.number), "issue-reference"));
   append(td, "div", item?.lane ? `Lane: ${item.lane}` : "Lane not set", "sub");
+  const checklistHint = checklistHintText(item);
+  if (checklistHint) append(td, "div", checklistHint, "sub checklist-hint");
   return td;
 }
 
@@ -1521,6 +1549,8 @@ function renderDrillItems(milestone) {
     toggle.type = "button";
     toggle.setAttribute("aria-label", `Show entries for ${issueLabel(item)}`);
     append(itemCell, "div", itemStatusLabel(item), "pill item-status");
+    const checklistHint = checklistHintText(item);
+    if (checklistHint) append(itemCell, "div", checklistHint, "sub checklist-hint");
     const lane = append(row, "td", item.lane || "Not assigned");
     lane.className = "sub";
     const progress = append(row, "td", null);
@@ -1530,6 +1560,8 @@ function renderDrillItems(milestone) {
     if (blockers.length) anchorElement(detailLine(stateCell, "Blocked by", referenceFragment(blockers)), "blocker", Number(item.number), null, `Blocked by: ${blockers.map((number) => `#${number} ${itemName(number)}`).join(" · ")}`);
     const nextText = noteFor(item.number).next || "No next step recorded.";
     anchorElement(detailLine(stateCell, "Next step", richIssueText(nextText)), "next", Number(item.number), null, `Next step: ${nextText}`);
+    if (valuesOf(item.mentions).length)
+      detailLine(stateCell, "Mentions", pullRequestReferences(item.mentions, item), "item-mentions");
     const entryRow = append(host, "tr", null, "entries-row");
     entryRow.hidden = true;
     const entryCell = append(entryRow, "td");

@@ -654,24 +654,27 @@ try {
       title: row.querySelector(".issue-link, .issue-reference")?.textContent.trim(),
       status: row.querySelector(".issue-status-label")?.textContent.trim(),
       target: row.querySelector(".issue-link")?.href || null,
+      checklistHint: row.querySelector(".checklist-hint")?.textContent.trim() || null,
     }));
     const drillProjection = await page.locator(`#drill-items .item-row[data-item="${number}"]`).evaluate((row) => ({
       number: Number(row.dataset.item),
       title: row.querySelector(".issue-link, .issue-reference")?.textContent.trim(),
       status: row.querySelector(".item-status")?.textContent.trim(),
       target: row.querySelector(".issue-link")?.href || null,
+      checklistHint: row.querySelector(".checklist-hint")?.textContent.trim() || null,
     }));
     const queueProjection = await page.locator(`#queue-view .queue-row[data-item="${number}"]`).evaluate((row) => ({
       number: Number(row.dataset.item),
       title: row.querySelector(".issue-title .issue-link, .issue-title .issue-reference")?.textContent.trim(),
       status: row.querySelector(".pill")?.textContent.trim(),
       target: row.querySelector(".issue-title .issue-link")?.href || null,
+      checklistHint: row.querySelector(".checklist-hint")?.textContent.trim() || null,
     }));
     assert.deepEqual(drillProjection, mapProjection, `item ${number} matches between Map and drill-in`);
     assert.deepEqual(queueProjection, mapProjection, `item ${number} matches between Map and Queue`);
     itemProjections.push(mapProjection);
   }
-  check(true, `one snapshot record supplies the number, title, status label, and link target for ${itemProjections.length} Map, drill-in, and Queue items`);
+  check(true, `one snapshot record supplies the number, title, status, link target, and checklist hint for ${itemProjections.length} Map, drill-in, and Queue items`);
   await page.locator("#back-to-map").click();
   await page.locator('#map-view .gate-card[data-milestone="100"]').click({ position: { x: 40, y: 12 } });
   await page.locator("#drill-view").waitFor({ state: "visible" });
@@ -1200,6 +1203,39 @@ try {
     assert.deepEqual(actual, expected);
   }
   check(true, "the page renders the deriveProject snapshot shape and exact Queue groups");
+
+  const checklistItem = realSnapshot.items.find((item) => item.number === 37);
+  assert.deepEqual(checklistItem.checklistHint, { checked: 6, total: 10 });
+  await realPage.locator('.tab[data-view="map"]').click();
+  const checklistMapRow = realPage.locator('#map-view .map-card[data-milestone="7"] .map-issue-row[data-item="37"]');
+  assert.equal(await checklistMapRow.locator(".checklist-hint").textContent(), "6 of 10 checked");
+  await realPage.locator('#map-view .map-card[data-milestone="7"]').click({ position: { x: 40, y: 12 } });
+  const checklistDrillRow = realPage.locator('#drill-items .item-row[data-item="37"]');
+  assert.equal(await checklistDrillRow.locator(".checklist-hint").textContent(), "6 of 10 checked");
+  await realPage.locator('.tab[data-view="queue"]').click();
+  const checklistQueueRow = realPage.locator('#queue-view .queue-row[data-item="37"]');
+  assert.equal(await checklistQueueRow.locator(".checklist-hint").textContent(), "6 of 10 checked");
+  const checklistProjections = await Promise.all([
+    checklistMapRow.locator(".checklist-hint").textContent(),
+    checklistDrillRow.locator(".checklist-hint").textContent(),
+    checklistQueueRow.locator(".checklist-hint").textContent(),
+  ]);
+  assert.deepEqual(checklistProjections, Array(3).fill("6 of 10 checked"));
+  check(true, "the derived checklist hint agrees across the Map issue list, item detail, and Queue row");
+
+  assert.deepEqual(realSnapshot.items.find((item) => item.number === 18).mentions, [130]);
+  await realPage.locator("#back-to-map").click();
+  await realPage.locator('.tab[data-view="map"]').click();
+  await realPage.locator('#map-view .map-card[data-milestone="1"]').click({ position: { x: 40, y: 12 } });
+  const mentionedItem = realPage.locator('#drill-items .item-row[data-item="18"]');
+  const mentionLink = mentionedItem.locator(".item-mentions .issue-link");
+  assert.match(await mentionedItem.locator(".item-mentions").textContent(), /Mentions.*#130/);
+  await expectGithubLink(mentionLink, "https://github.com/example-org/trailhead/pull/130", "mentioned pull request");
+  await mentionedItem.locator(".item-toggle").click();
+  const attributedPullRequests = await realPage.locator('#drill-items .item-row[data-item="18"] + .entries-row .issue-link').evaluateAll((links) => links.map((link) => link.href));
+  assert(attributedPullRequests.length > 0);
+  assert.equal(attributedPullRequests.includes("https://github.com/example-org/trailhead/pull/130"), false);
+  check(true, "the item detail links a mention separately from its attributed entry pull requests");
   await realPage.close();
   await browser.close();
   browser = null;
