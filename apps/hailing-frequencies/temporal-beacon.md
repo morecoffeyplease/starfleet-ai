@@ -113,16 +113,24 @@ Cancellation or replacement cannot recall input that has already been submitted.
 
 ## Cancel a timer as the coordinator
 
-From the exact currently enrolled Hailing Frequencies coordinator session, provide the authorized timer ID and a nonblank reason.
+From the exact enrolled Hailing Frequencies coordinator session, review the timer by its exact ID.
+The preflight shows the saved owner tuple and status.
+An unknown ID returns `unknown`.
+The continuation and occurrence history stay available through the exact owner's inspection command.
 
 ```sh
-temporal-beacon cancel TIMER_ID --reason 'Retire the idle reminder for an ended session'
+temporal-beacon cancel-preflight TIMER_ID
+temporal-beacon cancel TIMER_ID --preflight-digest REVIEWED_DIGEST \
+  --approval-reference EXACT_TIMER_APPROVAL --reason 'Retire the idle reminder for an ended session'
 ```
 
+Use the operator's approval for that specific timer as the approval reference.
+Review a new preflight if the timer or any occurrence changes before cancellation.
 Use `temporal-beacon cancel TIMER_ID` for your own timer.
 A coordinator cancel stops future wakes for the named timer and cancels its pending or held occurrences.
-It records the coordinator and reason, visible in the cancellation result and the timer owner's inspection.
-A repeat preserves the original cancellation record.
+It records the coordinator, reason, reviewed digest, and approval reference hash.
+A repeat with the same reviewed digest and approval reference preserves the original cancellation record.
+An inactive timer returns its current status and leaves the timer unchanged.
 Submitted, uncertain, received, and historical occurrences remain in the database.
 Cancellation cannot recall submitted input or make a canceled continuation receivable.
 A successor may create a new timer when needed.
