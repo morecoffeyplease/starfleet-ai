@@ -131,7 +131,7 @@ def _require_native_caller(record, sessions, *, starting_pid=None, reader=None):
     raise ValueError("Native Claude caller process is unavailable")
 
 
-def _native_caller_record(app, target, session, *, reader=None):
+def _native_caller_record(app, target, session, *, reader=None, allow_wake_refresh=False):
     import hailing_frequencies as hf
 
     if os.environ.get("CMUX_AGENT_LAUNCH_KIND", "").strip().casefold() not in ("claude", "claudeteams"):
@@ -165,7 +165,7 @@ def _native_caller_record(app, target, session, *, reader=None):
     if not isinstance(active, dict) or active.get("sessionId", "").upper() != session:
         raise ValueError("Claude session is no longer the active owner of its native surface")
     generation = _record_process_tuple(record)
-    if target.get("claude_inbox_wake"):
+    if target.get("claude_inbox_wake") and not allow_wake_refresh:
         if _target_process_tuple(target) != generation:
             raise ValueError("Claude process generation changed")
     process_target = {**target, "claude_inbox_wake": {
@@ -387,7 +387,7 @@ def set_enabled(app, session, enabled, *, project_root=None, reader=None):
         return {"session": session, "enabled": False, "pending_events_preserved": True,
                 "receipts_preserved": True, "shared_project_hook_preserved": bool(other_targets)}
 
-    record, _records = _native_caller_record(app, target, session, reader=reader)
+    record, _records = _native_caller_record(app, target, session, reader=reader, allow_wake_refresh=True)
     generation = _record_process_tuple(record)
     process = {"enabled": True, "pid": generation[0],
                "pid_start_seconds": generation[1], "pid_start_microseconds": generation[2]}
@@ -401,6 +401,21 @@ def set_enabled(app, session, enabled, *, project_root=None, reader=None):
         raise ValueError("Claude project directory does not match the exact native hook record")
     if not isinstance(native_cwd, str) and explicit_project_root is None:
         raise ValueError("Exact Claude project directory is unavailable; pass --project-dir")
+    process["project_root"] = str(root)
+    existing = target.get("claude_inbox_wake")
+    if existing is not None and existing != process:
+        previous = _target_process_tuple(target)
+        if previous == generation or existing.get("project_root") != str(root):
+            raise ValueError("Claude inbox wake uses different settings; disable before changing them")
+        previous_process = (reader or _process_reader())(previous[0])
+        if previous_process is not None and tuple(previous_process[2:]) == previous[1:]:
+            raise ValueError("The prior Claude inbox-wake process is still live")
+        events = _event_summary(app, target, all_generations=True)
+        if events["pending_events"] is None:
+            raise ValueError(events["detail"])
+        if any(events["event_counts"].get(state) for state in ("pending", "claimed", "uncertain")):
+            raise ValueError("Reconcile unresolved Claude inbox wake events before refreshing this owner")
+
     command = _hook_command(app)
     settings, mode = _read_settings(settings_path)
     original_settings = copy.deepcopy(settings)
@@ -408,10 +423,6 @@ def set_enabled(app, session, enabled, *, project_root=None, reader=None):
         _add_hook(settings, event, command, async_rewake=True)
     _add_hook(settings, "SessionEnd", command)
 
-    process["project_root"] = str(root)
-    existing = target.get("claude_inbox_wake")
-    if existing is not None and existing != process:
-        raise ValueError("Claude inbox wake is bound to another process generation; disable before re-enrolling")
     original_config = copy.deepcopy(config)
     target["claude_inbox_wake"] = process
     target["claude_inbox_wake_project"] = str(root)
@@ -517,7 +528,7 @@ def _readiness(app, target):
     _hook_store(app, target)
 
 
-def _event_summary(app, target, owner=None):
+def _event_summary(app, target, owner=None, *, all_generations=False):
     path = Path(app.directory) / "receipts.sqlite3"
     if path.is_symlink():
         return {"pending_events": None, "event_counts": {},
@@ -532,7 +543,10 @@ def _event_summary(app, target, owner=None):
                 "('claude_inbox_wake_leases','claude_inbox_wake_events')")}
             if "claude_inbox_wake_events" not in tables:
                 return {"pending_events": 0, "event_counts": {}}
-            if owner is None:
+            if all_generations:
+                where = "session=?"
+                values = (target["session"],)
+            elif owner is None:
                 where = "session=? AND started_at=?"
                 values = (target["session"], target["started_at"])
             else:
