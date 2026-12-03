@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shlex
 import sqlite3
 import subprocess
@@ -128,6 +129,10 @@ class TemporalBeacon:
         columns = {row[1] for row in db.execute("PRAGMA table_info(timers)")}
         if "schedule_spec" not in columns:
             db.execute("ALTER TABLE timers ADD COLUMN schedule_spec TEXT NOT NULL DEFAULT '{}'")
+        audit_columns = {row[1] for row in db.execute("PRAGMA table_info(timer_cancellations)")}
+        for column in ("preflight_digest", "approval_reference_sha256"):
+            if column not in audit_columns:
+                db.execute(f"ALTER TABLE timer_cancellations ADD COLUMN {column} TEXT")
         quota_alert.initialize(db)
         return db
 
@@ -530,35 +535,77 @@ class TemporalBeacon:
 
     @staticmethod
     def _cancellation(db, timer_id):
-        columns = ("canceled_by_session", "reason", "canceled_at")
-        row = db.execute("SELECT canceled_by_session,reason,canceled_at FROM timer_cancellations WHERE timer_id=?",
-                         (timer_id,)).fetchone()
-        return dict(zip(columns, row)) if row is not None else None
+        columns = ("canceled_by_session", "reason", "canceled_at", "preflight_digest", "approval_reference_sha256")
+        row = db.execute("SELECT canceled_by_session,reason,canceled_at,preflight_digest,approval_reference_sha256 "
+                         "FROM timer_cancellations WHERE timer_id=?", (timer_id,)).fetchone()
+        return {key: value for key, value in zip(columns, row) if value is not None} if row is not None else None
 
-    def cancel(self, owner_key, timer_id, reason=None):
+    def _coordinator(self, owner_key):
+        target, verified_key, _worktree = self.owner()
+        require(verified_key == owner_key and self.app.config().get("coordinator") == target["session"],
+                "Only the currently enrolled Hailing Frequencies coordinator can inspect or cancel another owner's timer")
+        return target["session"]
+
+    @staticmethod
+    def _cancel_digest(db, owner_key, timer_id, row):
+        occurrences = db.execute("SELECT * FROM timer_occurrences WHERE timer_id=? ORDER BY sequence",
+                                 (timer_id,)).fetchall()
+        recorded = json.dumps([owner_key, row, occurrences], ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(recorded.encode("utf-8")).hexdigest()
+
+    def cancel_preflight(self, owner_key, timer_id):
+        self._coordinator(owner_key)
+        path = self.directory / "receipts.sqlite3"
+        require(path.is_file() and not path.is_symlink(), "Temporal Beacon state is unavailable")
+        with contextlib.closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro",
+                                               uri=True, timeout=15)) as db:
+            db.execute("BEGIN")
+            row = db.execute("SELECT * FROM timers WHERE id=?", (timer_id,)).fetchone()
+            if row is None:
+                return {"timer_id": timer_id, "status": "unknown"}
+            timer = self._timer_dict(row)
+            return {"timer_id": timer_id, "status": timer["status"], "owner_harness": timer["harness"],
+                    "owner_session": timer["session"], "owner_surface": timer["surface"],
+                    "owner_workspace": timer["workspace"], "owner_started_at": timer["started_at"],
+                    "preflight_digest": self._cancel_digest(db, owner_key, timer_id, row)}
+
+    def cancel(self, owner_key, timer_id, reason=None, preflight_digest=None, approval_reference=None):
         monitor_lock = contextlib.nullcontext() if reason is None else self.app.locked()
         with monitor_lock, self.locked(), contextlib.closing(self.database()) as db:
             db.execute("BEGIN IMMEDIATE")
-            timer = self._timer(db, timer_id)
+            row = db.execute("SELECT * FROM timers WHERE id=?", (timer_id,)).fetchone()
+            require(row is not None, "Timer not found")
+            timer = self._timer_dict(row)
             coordinator = None
+            status = timer["status"]
             if timer["owner_key"] != owner_key:
                 require(reason is not None and reason.strip(),
                         "Timer belongs to another exact owner; coordinator cancellation requires a nonblank --reason")
-                target, verified_key, _worktree = self.owner()
-                require(verified_key == owner_key and self.app.config().get("coordinator") == target["session"],
-                        "Only the currently enrolled Hailing Frequencies coordinator can cancel another owner's timer")
-                coordinator = target["session"]
+                coordinator = self._coordinator(owner_key)
+                require(isinstance(approval_reference, str) and approval_reference.strip(),
+                        "Coordinator cancellation requires an exact timer operator --approval-reference")
+                require(isinstance(preflight_digest, str) and re.fullmatch(r"[0-9a-f]{64}", preflight_digest),
+                        "Coordinator cancellation requires the exact --preflight-digest")
+                approval_hash = hashlib.sha256(approval_reference.strip().encode("utf-8")).hexdigest()
+                prior = db.execute("SELECT canceled_by_owner_key,preflight_digest,approval_reference_sha256 "
+                                   "FROM timer_cancellations WHERE timer_id=?", (timer_id,)).fetchone()
+                repeat = status == "canceled" and prior == (owner_key, preflight_digest, approval_hash)
+                require(repeat or self._cancel_digest(db, owner_key, timer_id, row) == preflight_digest,
+                        "Timer changed after preflight; review this exact timer again")
+            else:
+                require(preflight_digest is None and approval_reference is None,
+                        "Coordinator cancellation arguments are only for another owner's timer")
             require(not self.app.custody_adoption_hold("temporal_timer", timer_id),
                     "Timer is held by an explicit custody adoption")
-            status = timer["status"]
             if status == "active":
                 now = self.clock()
                 db.execute("UPDATE timers SET status='canceled',updated_at=? WHERE id=? AND status='active'", (now, timer_id))
                 db.execute("UPDATE timer_occurrences SET status='canceled' WHERE timer_id=? AND status IN ('pending','held')", (timer_id,))
                 if coordinator is not None:
                     db.execute(
-                        "INSERT INTO timer_cancellations(timer_id,canceled_by_session,canceled_by_owner_key,reason,canceled_at) "
-                        "VALUES(?,?,?,?,?)", (timer_id, coordinator, owner_key, reason.strip(), now),
+                        "INSERT INTO timer_cancellations(timer_id,canceled_by_session,canceled_by_owner_key,"
+                        "reason,canceled_at,preflight_digest,approval_reference_sha256) VALUES(?,?,?,?,?,?,?)",
+                        (timer_id, coordinator, owner_key, reason.strip(), now, preflight_digest, approval_hash),
                     )
                 status = "canceled"
             result = {"timer_id": timer_id, "status": status, "submitted_input_recallable": False}
