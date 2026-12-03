@@ -149,6 +149,10 @@ When none of those conditions remain, the page applies a held update automatical
 It reads briefing, notes, queue, acknowledgement, conversation, and decision request files using their stored shapes, with empty defaults when they are absent.
 The page shows the briefing, attention items, watch list, lanes, milestone map, Queue, proposed items, and parked items.
 Select a milestone card to see its charter, items, progress, blockers, and next steps.
+Map gate, workstream, and stretch cards list their issues with status marks and links, ordered with unfinished work first in Queue order and finished work last.
+Cards show up to eight issues and expand in place to show the rest, while the PDF always includes the full list.
+Issue and pull request references link to their GitHub records across the Map, drill-in, Queue, attention, watch list, lanes, conversations, proposals, parked items, and blocker or wait text.
+Outside Comment mode, these links open GitHub in a new tab without opening the drill-in; in Comment mode, clicking one starts a comment on that item without navigating.
 Choose Comment on anything to start a conversation on a milestone, Queue row, drill-in item or entry, blocker or next step, lane, watch item, briefing section, or proposal.
 Open a conversation badge to read and reply, or use the header's Conversations list to open or close conversations.
 Operator messages show Sent, Seen, Answered, or Not delivered with its reason, and an undelivered notification can be sent again.
@@ -181,6 +185,7 @@ The command uses the saved snapshot and local state without contacting GitHub or
 The browser waits for the print page to finish drawing and the command checks the PDF title before keeping the export.
 Every view uses the same print scale, and each page is sized to its view with a shared 10 mm margin.
 Wide Maps use wider pages, and tall views continue on pages of the same width between cards or rows without shrinking content.
+The PDF includes every issue listed on each Map card, with working GitHub links.
 Pages stay under 199 inches in either direction, and proposals without an opening message omit an empty body.
 The default file name uses the configured time zone or local time when none is set.
 The PDF contains private roadmap information and should be handled accordingly.

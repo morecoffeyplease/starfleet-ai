@@ -46,6 +46,53 @@ function check(condition, message) {
   console.log(`PASS ${message}`);
 }
 
+async function expectGithubLink(locator, target, label) {
+  assert.equal(await locator.count(), 1, `${label} link is unique`);
+  assert.equal(await locator.getAttribute("href"), target, `${label} link target`);
+  assert.equal(await locator.getAttribute("target"), "_blank", `${label} link opens in a new tab`);
+  assert.equal(await locator.getAttribute("rel"), "noopener noreferrer", `${label} link protects the opener`);
+}
+
+async function inspectMapCollisions(page, selector) {
+  return page.locator(selector).evaluateAll((canvases) => {
+    const collisions = { cards: [], arrows: [] };
+    for (const canvas of canvases) {
+      const cards = [...canvas.querySelectorAll(".map-card")];
+      const rects = new Map(cards.map((card) => [card, card.getBoundingClientRect()]));
+      cards.forEach((card, index) => {
+        const a = rects.get(card);
+        cards.slice(index + 1).forEach((other) => {
+          const b = rects.get(other);
+          if (a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top)
+            collisions.cards.push([card.dataset.milestone, other.dataset.milestone]);
+        });
+      });
+      const svg = canvas.querySelector(".wires");
+      const matrix = svg?.getScreenCTM();
+      if (!svg || !matrix) continue;
+      const svgRect = svg.getBoundingClientRect();
+      for (const path of svg.querySelectorAll("path.wire")) {
+        const group = path.closest("g[data-from][data-to]");
+        const source = canvas.querySelector(`[data-milestone="${group?.dataset.from}"]`);
+        const target = canvas.querySelector(`[data-milestone="${group?.dataset.to}"]`);
+        const length = path.getTotalLength();
+        for (let step = 1; step < 50; step += 1) {
+          const point = path.getPointAtLength(length * step / 50);
+          const screen = new DOMPoint(point.x, point.y).matrixTransform(matrix);
+          if (screen.x < svgRect.left || screen.x > svgRect.right || screen.y < svgRect.top || screen.y > svgRect.bottom) continue;
+          for (const card of cards) {
+            if (card === source || card === target) continue;
+            const box = rects.get(card);
+            if (screen.x >= box.left - 2 && screen.x <= box.right + 2 && screen.y >= box.top - 2 && screen.y <= box.bottom + 2)
+              collisions.arrows.push([group?.dataset.from, group?.dataset.to, card.dataset.milestone]);
+          }
+        }
+      }
+    }
+    return collisions;
+  });
+}
+
 function readPdfPages(file) {
   const source = fs.readFileSync(file).toString("latin1");
   const objects = new Map();
@@ -97,6 +144,21 @@ function readPdfPages(file) {
   assert.ok(pageTree, "the PDF page tree is present");
   readPageTree(Number(pageTree[1]));
   return pages;
+}
+
+function readPdfLinks(file) {
+  const source = fs.readFileSync(file).toString("latin1");
+  const objects = new Map();
+  const starts = [...source.matchAll(/(?:^|\n)(\d+)\s+\d+\s+obj\b/g)];
+  for (const start of starts) {
+    const objectStart = start.index + start[0].lastIndexOf(start[1]);
+    const bodyStart = objectStart + start[0].slice(start[0].lastIndexOf(start[1])).length;
+    const end = source.indexOf("endobj", bodyStart);
+    if (end >= 0) objects.set(Number(start[1]), source.slice(bodyStart, end));
+  }
+  return [...objects.values()]
+    .filter((body) => /\/S\s*\/URI\b/.test(body))
+    .flatMap((body) => [...body.matchAll(/\/URI\s*\(([^)]*)\)/g)].map((match) => match[1].replace(/\\([\\()])/g, "$1")));
 }
 
 async function assertCommentComposer(page, target, label, expectedView) {
@@ -203,6 +265,32 @@ try {
   const stateDirectory = makeState("trailhead");
   const snapshotPath = path.join(stateDirectory, "snapshot.json");
   const snapshot = JSON.parse(fs.readFileSync(snapshotPath, "utf8"));
+  const firstGate = snapshot.milestones.find((milestone) => Number(milestone.number) === 100);
+  snapshot.items.find((item) => Number(item.number) === 1002).url = "https://unsafe.example/issues/1002";
+  const expandedItems = Array.from({ length: 9 }, (_, index) => {
+    const number = 6000 + index;
+    return {
+      number,
+      title: `Map expansion sample ${index + 1}`,
+      ...(index === 0 ? {} : { url: `https://github.com/example-org/trailhead/issues/${number}` }),
+      milestone: 100,
+      parent: 100,
+      lane: "Trail crew",
+      approval: "approved",
+      pill: index === 8 ? "Done" : "To do",
+      counts: index === 8 ? { on_main: 1 } : { not_started: 1 },
+      total: 1,
+      blockers: [],
+      closedAt: index === 8 ? "2026-12-01T17:15:00Z" : null,
+      entries: [{ id: 1, text: `Complete expansion sample ${index + 1}.`, stage: index === 8 ? "on_main" : "not_started", round: null, of: null, unverified: false, blocker: null, prs: [] }],
+    };
+  });
+  snapshot.items.push(...expandedItems);
+  firstGate.items = [...firstGate.items, ...expandedItems.map((item) => item.number)];
+  firstGate.total = 11;
+  firstGate.baseline = 11;
+  firstGate.counts = { ...firstGate.counts, not_started: 9, on_main: 1 };
+  snapshot.queue.todo.push(99999);
   snapshot.items.find((item) => Number(item.number) === 4001).milestone = null;
   fs.writeFileSync(snapshotPath, JSON.stringify(snapshot, null, 2) + "\n");
   const commandCalls = [];
@@ -265,6 +353,83 @@ try {
   assert.equal(titledCards, true);
   check(true, "every gate card and milestone bar has a title");
 
+  const expandedGate = page.locator('#map-view .gate-card[data-milestone="100"]');
+  assert.equal(await expandedGate.locator(".map-issue-row:visible").count(), 8);
+  assert.equal(await expandedGate.getByRole("button", { name: "Show all 11 issues", exact: true }).count(), 1);
+  assert.equal(await expandedGate.locator('.map-issue-row[data-item="6000"] .issue-link').getAttribute("href"), "https://github.com/example-org/trailhead/issues/6000");
+  assert.equal(await expandedGate.locator('.map-issue-row[data-item="1002"] .issue-link').count(), 0);
+  assert.equal(await expandedGate.locator('.map-issue-row[data-item="1002"] .issue-reference').textContent(), "#1002 <img src=x onerror=alert(1)>");
+  await expandedGate.getByRole("button", { name: "Show all 11 issues", exact: true }).click();
+  assert.equal(await expandedGate.locator(".map-issue-row:visible").count(), 11);
+  assert.equal(await expandedGate.locator(".map-issue-toggle").count(), 0);
+  const expandedOrder = await expandedGate.locator(".map-issue-row").evaluateAll((rows) => rows.map((row) => Number(row.dataset.item)));
+  assert.deepEqual(expandedOrder, [1001, 1002, 6000, 6001, 6002, 6003, 6004, 6005, 6006, 6007, 6008]);
+  const expandedRects = await page.locator(".gate-card, .milestone-bar").evaluateAll((cards) => cards.map((card) => {
+    const box = card.getBoundingClientRect();
+    return { left: box.left, right: box.right, top: box.top, bottom: box.bottom };
+  }));
+  const expandedOverlap = expandedRects.some((a, index) => expandedRects.slice(index + 1).some((b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top));
+  assert.equal(expandedOverlap, false);
+  const expandedMapCollisions = await inspectMapCollisions(page, "#map-view .map-canvas");
+  assert.deepEqual(expandedMapCollisions, { cards: [], arrows: [] }, "expanded Map cards do not overlap cards or arrows at 1440 pixels");
+  const expandedLaneFits = await page.locator(".lane-band").evaluateAll((bands) => bands.every((band) => {
+    const cards = [...document.querySelectorAll(".gate-card, .milestone-bar")].filter((card) => card.dataset.lane === band.dataset.lane);
+    return band.getBoundingClientRect().height >= Math.max(...cards.map((card) => card.getBoundingClientRect().height)) + 39;
+  }));
+  assert.equal(expandedLaneFits, true);
+  check(true, "Map issue lists show eight items, expand all 11 in place, order unfinished work before finished work, and reflow the lanes");
+
+  const linkedMapItems = await page.locator('#map-view .gate-card[data-milestone="103"] .map-issue-row').evaluateAll((rows) => rows.map((row) => Number(row.dataset.item)));
+  assert.deepEqual(linkedMapItems, [2004, 2003, 3001]);
+  const workstreamItem = page.locator('#map-view .milestone-bar[data-milestone="110"] .map-issue-row[data-item="4002"]');
+  assert.equal(await workstreamItem.locator(".issue-link").getAttribute("href"), "https://github.com/example-org/trailhead/issues/4002");
+  assert.equal(await workstreamItem.locator(".map-issue-status").getAttribute("aria-label"), "Status: Building");
+  check(true, "gate and workstream cards list their own issue records, with Queue order before finished items");
+
+  const issueLinks = await page.locator(".issue-link").evaluateAll((links) => links.every((link) => {
+    const url = new URL(link.href);
+    return url.protocol === "https:" && url.hostname === "github.com" && link.target === "_blank" && link.rel === "noopener noreferrer";
+  }));
+  assert.equal(issueLinks, true);
+  assert.equal(await page.locator(".issue-link[href^='https://unsafe.example/']").count(), 0);
+  assert.equal(await page.locator(".new-item-list .issue-link[href*='/issues/99999']").count(), 0);
+  check(true, "shared issue links open safe GitHub URLs in new tabs, reject unsafe URLs, and leave local-only numbers unlinked");
+
+  const mapIssueLink = page.locator('#map-view .gate-card[data-milestone="100"] .map-issue-row[data-item="1001"] .issue-link');
+  const originalPageUrl = page.url();
+  await page.locator("#comment-mode").click();
+  const pageCountBeforeCommentClick = context.pages().length;
+  await mapIssueLink.click();
+  await page.getByRole("dialog", { name: "Start a conversation" }).waitFor({ state: "visible" });
+  assert.equal(page.url(), originalPageUrl);
+  assert.equal(context.pages().length, pageCountBeforeCommentClick);
+  assert.equal(await page.locator("#drill-view").isVisible(), false);
+  await page.keyboard.press("Escape");
+  await page.locator("#finish-comment-mode").click();
+  const localGitHubResponse = (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>GitHub link target</title>" });
+  await context.route("https://github.com/**", localGitHubResponse);
+  const popupPromise = context.waitForEvent("page");
+  await mapIssueLink.click();
+  const issuePopup = await popupPromise;
+  await issuePopup.waitForLoadState("domcontentloaded").catch(() => {});
+  assert.equal(issuePopup.url(), "https://github.com/example-org/trailhead/issues/1001");
+  assert.equal(page.url(), originalPageUrl);
+  assert.equal(await page.locator("#drill-view").isVisible(), false);
+  await issuePopup.close();
+  await context.unroute("https://github.com/**", localGitHubResponse);
+  check(true, "comment-mode issue clicks open a composer without navigation, while browsing opens the issue without the drill-in");
+
+  await expectGithubLink(page.locator('#map-view .gate-card[data-milestone="100"] h3 .issue-link'), "https://github.com/example-org/trailhead/issues/100", "Map gate");
+  await expectGithubLink(page.locator('#map-view .gate-card[data-milestone="100"] .map-issue-row[data-item="1001"] .issue-link'), "https://github.com/example-org/trailhead/issues/1001", "Map issue");
+  await expectGithubLink(page.locator('#map-view .gate-card[data-milestone="101"] .map-label-row').filter({ hasText: "Waits on" }).locator(".issue-link"), "https://github.com/example-org/trailhead/issues/100", "Map waits on milestone");
+  await expectGithubLink(page.locator('#watch-list .watch-card').filter({ hasText: "Add the second route entrance" }).locator("h3 .issue-link"), "https://github.com/example-org/trailhead/issues/2003", "watch-list item");
+  await expectGithubLink(page.locator("#lane-list .lane-current-item .issue-link").filter({ hasText: "#1003" }), "https://github.com/example-org/trailhead/issues/1003", "lane current item");
+  await expectGithubLink(page.locator("#attention-cards .attention-card").filter({ hasText: "Confirm sign wording" }).locator("p.meta .issue-link"), "https://github.com/example-org/trailhead/issues/2004", "attention decision item");
+  await expectGithubLink(page.locator("#attention-cards .attention-card").filter({ has: page.locator(".kind-chip", { hasText: "Blocker fix" }) }).locator("h3 .issue-link"), "https://github.com/example-org/trailhead/issues/2004", "attention blocker fix");
+  await expectGithubLink(page.locator("#attention-cards .attention-card").filter({ has: page.locator(".kind-chip", { hasText: "Conversation" }) }).locator("h3 .issue-link"), "https://github.com/example-org/trailhead/issues/2004", "conversation subject");
+  await expectGithubLink(page.locator("#attention-cards .new-item-list .issue-link").filter({ hasText: "#4001" }), "https://github.com/example-org/trailhead/issues/4001", "new item");
+  check(true, "Map, watch-list, lane, attention, and conversation subjects link their GitHub issue records");
+
   const mapLaneNames = await page.locator(".lane-label b").allTextContents();
   assert.deepEqual(mapLaneNames, ["Main path", "Route guide", "Volunteer planning", "Stretch ideas"]);
   assert.equal(await page.locator(".column-label").count(), 0);
@@ -325,8 +490,10 @@ try {
   check(true, "snapshot text is rendered as text and page requests stay on the local server");
 
   await page.locator('.tab[data-view="queue"]').click();
-  assert.equal(await page.locator('#queue-todo [data-item]').count(), 1);
+  assert.equal(await page.locator('#queue-todo [data-item]').count(), 2);
   assert.equal(await page.locator('#queue-progress [data-item]').count(), 8);
+  assert.equal(await page.locator('#queue-todo [data-item="99999"] .issue-title .issue-reference').textContent(), "#99999 Issue #99999");
+  assert.equal(await page.locator('#queue-todo [data-item="99999"] .issue-title .issue-link').count(), 0);
   assert.equal(await page.locator('#queue-done [data-item]').count(), 3);
   assert.equal(await page.locator("#queue-view table.queue-table").count(), 1);
   assert.equal(await page.locator("#queue-view .edge-tag").count(), 2);
@@ -337,7 +504,13 @@ try {
   assert.equal(await page.locator('#queue-progress [data-item="2003"] .edge-tag').textContent(), "Closest to done");
   assert.equal(await page.locator('#queue-progress [data-item="1002"]').getByText("<img src=x onerror=alert(1)>").count(), 1);
   assert.equal(await page.locator("img").count(), 0);
+  await expectGithubLink(page.locator('#queue-todo [data-item="1001"] .issue-title .issue-link'), "https://github.com/example-org/trailhead/issues/1001", "Queue row");
+  await expectGithubLink(page.locator('#queue-todo [data-item="1001"] .milestone-chip .issue-link'), "https://github.com/example-org/trailhead/issues/100", "Queue milestone");
+  await expectGithubLink(page.locator('#queue-progress [data-item="2002"] .detail-row').filter({ hasText: "Blocked by" }).locator(".issue-link"), "https://github.com/example-org/trailhead/issues/2001", "Queue blocker");
+  await expectGithubLink(page.locator('#queue-progress [data-item="1003"] .detail-row').filter({ hasText: "Waits on" }).locator(".issue-link"), "https://github.com/example-org/trailhead/issues/100", "Queue waits on milestone");
+  assert.equal(await page.locator('#queue-progress [data-item="1002"] .issue-title .issue-link').count(), 0);
   check(true, "Queue has all three row groups, placement details, edge tags, and escaped snapshot text");
+  check(true, "Queue issue, milestone, blocker, and waits-on references use the shared safe links");
   const todoStatuses = await page.locator("#queue-todo .queue-row .pill").allTextContents();
   assert.ok(todoStatuses.every((status) => ["To do", "Blocked"].includes(status.trim())));
   check(true, "To do rows have no open stage status");
@@ -348,10 +521,14 @@ try {
   assert.equal(await page.locator("#proposed-items [data-proposed-item]").count(), 3);
   assert.equal(await page.locator("#parked-items .parked-row").count(), 2);
   assert.equal(await page.locator('#proposed-view button[disabled][title="Available in a later version"]').count(), 0);
-  assert.match(await page.locator('#proposed-items [data-proposed-item="4001"]').textContent(), /Added under Complete the trail \(#104\)/);
+  assert.match(await page.locator('#proposed-items [data-proposed-item="4001"]').textContent(), /Added under #104 Complete the trail/);
+  await expectGithubLink(page.locator('#proposed-items [data-proposed-item="4001"] .proposal-summary b .issue-link'), "https://github.com/example-org/trailhead/issues/4001", "proposal");
+  await expectGithubLink(page.locator('#proposed-items [data-proposed-item="4001"] .proposal-summary .sub .issue-link'), "https://github.com/example-org/trailhead/issues/104", "proposal milestone");
   const returningParkedItem = page.locator("#parked-items .parked-row").filter({ hasText: "Explore a quiet rest stop" });
   assert.equal(await returningParkedItem.count(), 1);
-  assert.match(await returningParkedItem.textContent(), /Waiting for: Complete the trail/);
+  assert.match(await returningParkedItem.textContent(), /Waiting for: #104 Complete the trail/);
+  await expectGithubLink(returningParkedItem.locator(".issue-title .issue-link"), "https://github.com/example-org/trailhead/issues/5001", "parked item");
+  await expectGithubLink(returningParkedItem.locator(":scope > span").nth(1).locator(".issue-link"), "https://github.com/example-org/trailhead/issues/104", "parked destination milestone");
   check(true, "Proposed lists three proposals and two parked items with their milestone waiting points");
   const proposal = page.locator('#proposed-items [data-proposed-item="4001"]');
   assert.equal(await proposal.count(), 1);
@@ -409,7 +586,7 @@ try {
   check(true, "replying adds an operator message labeled You");
   const parkedItem = page.locator("#parked-items .parked-row").filter({ hasText: "Explore a quiet rest stop" });
   assert.equal(await parkedItem.count(), 1);
-  assert.match(await parkedItem.textContent(), /Waiting for: Complete the trail/);
+  assert.match(await parkedItem.textContent(), /Waiting for: #104 Complete the trail/);
   const parkedComment = parkedItem.getByRole("button", { name: "Comment", exact: true });
   assert.equal(await parkedComment.count(), 1);
   await parkedComment.click();
@@ -469,6 +646,41 @@ try {
   check(true, "conversation badges stay below the sticky header and inside their scrolling area");
 
   await page.locator('.tab[data-view="map"]').click();
+  await page.locator('#map-view .gate-card[data-milestone="103"]').click({ position: { x: 40, y: 12 } });
+  const itemProjections = [];
+  for (const number of [2004, 2003, 3001]) {
+    const mapProjection = await page.locator(`#map-view .gate-card[data-milestone="103"] .map-issue-row[data-item="${number}"]`).evaluate((row) => ({
+      number: Number(row.dataset.item),
+      title: row.querySelector(".issue-link, .issue-reference")?.textContent.trim(),
+      status: row.querySelector(".issue-status-label")?.textContent.trim(),
+      target: row.querySelector(".issue-link")?.href || null,
+    }));
+    const drillProjection = await page.locator(`#drill-items .item-row[data-item="${number}"]`).evaluate((row) => ({
+      number: Number(row.dataset.item),
+      title: row.querySelector(".issue-link, .issue-reference")?.textContent.trim(),
+      status: row.querySelector(".item-status")?.textContent.trim(),
+      target: row.querySelector(".issue-link")?.href || null,
+    }));
+    const queueProjection = await page.locator(`#queue-view .queue-row[data-item="${number}"]`).evaluate((row) => ({
+      number: Number(row.dataset.item),
+      title: row.querySelector(".issue-title .issue-link, .issue-title .issue-reference")?.textContent.trim(),
+      status: row.querySelector(".pill")?.textContent.trim(),
+      target: row.querySelector(".issue-title .issue-link")?.href || null,
+    }));
+    assert.deepEqual(drillProjection, mapProjection, `item ${number} matches between Map and drill-in`);
+    assert.deepEqual(queueProjection, mapProjection, `item ${number} matches between Map and Queue`);
+    itemProjections.push(mapProjection);
+  }
+  check(true, `one snapshot record supplies the number, title, status label, and link target for ${itemProjections.length} Map, drill-in, and Queue items`);
+  await page.locator("#back-to-map").click();
+  await page.locator('#map-view .gate-card[data-milestone="100"]').click({ position: { x: 40, y: 12 } });
+  await page.locator("#drill-view").waitFor({ state: "visible" });
+  await expectGithubLink(page.locator("#drill-title .issue-link"), "https://github.com/example-org/trailhead/issues/100", "drill-in milestone");
+  await page.locator('#drill-items .item-row[data-item="1002"] .item-toggle').click();
+  await expectGithubLink(page.locator('#drill-items .item-row[data-item="1002"] + .entries-row .issue-link'), "https://github.com/example-org/trailhead/pull/9001", "entry pull request");
+  assert.equal(await page.locator('#drill-items .item-row[data-item="1002"] + .entries-row .issue-link').textContent(), "#9001 Keep route notes safe");
+  check(true, "the drill-in milestone and entry pull request open their GitHub records");
+  await page.locator("#back-to-map").click();
   await page.locator('#map-view .gate-card[data-milestone="100"]').click({ position: { x: 40, y: 12 } });
   assert.equal(await page.locator("#drill-view").isVisible(), true);
   assert.equal(await page.locator("#drill-items .item-row").count() > 0, true);
@@ -492,7 +704,7 @@ try {
   await milestoneCard.click({ position: { x: milestoneCardSize.width / 2, y: milestoneCardSize.height / 2 } });
   const innerRowComposer = page.getByRole("dialog", { name: "Start a conversation" });
   await innerRowComposer.waitFor({ state: "visible" });
-  assert.match(await innerRowComposer.locator(".popover-anchor-label").textContent(), /^About: Blocked by:/);
+  assert.match(await innerRowComposer.locator(".popover-anchor-label").textContent(), /^About: Prepare the trail/);
   assert.equal(await page.locator("#drill-view").isVisible(), false);
   await innerRowComposer.getByRole("button", { name: "Hide this panel" }).click();
   await innerRowComposer.waitFor({ state: "detached" });
@@ -515,6 +727,11 @@ try {
   });
   assert.equal(await gateCardBadgeCount(), 1);
   await milestoneConversation.locator("textarea").fill("Add a short progress note.");
+  const replyButtonVisible = await milestoneConversation.locator(".popover-actions button.primary").evaluate((button) => {
+    const rect = button.getBoundingClientRect();
+    return rect.top >= 0 && rect.bottom <= innerHeight;
+  });
+  assert.equal(replyButtonVisible, true, "a comment reply stays within the viewport when its Map card is expanded");
   await milestoneConversation.locator(".popover-actions button.primary").click();
   const repliedMilestoneConversation = page.getByRole("dialog", { name: "Prepare the trail" });
   await repliedMilestoneConversation.getByText("Add a short progress note.", { exact: true }).waitFor({ state: "visible" });
@@ -573,7 +790,7 @@ try {
   assert.equal(await page.locator("#drill-view").isVisible(), true);
   const blockerFixItem = page.locator("#drill-items .item-row").filter({ hasText: "Unblock the route handoff" });
   assert.equal(await blockerFixItem.count(), 1);
-  const blockerFixToggle = blockerFixItem.getByRole("button", { name: /#2004 Unblock the route handoff/ });
+  const blockerFixToggle = blockerFixItem.getByRole("button", { name: "Show entries for #2004 Unblock the route handoff", exact: true });
   await blockerFixToggle.click();
   const deferEntry = blockerFixItem.locator("xpath=following-sibling::tr[1]").locator(".entry-row").first();
   assert.equal(await deferEntry.count(), 1);
@@ -784,8 +1001,10 @@ try {
   await page.reload();
   await page.locator('#app[data-ready="true"]').waitFor();
   await page.locator('.tab[data-view="proposed"]').click();
-  assert.equal(await page.locator('#proposed-items [data-proposed-item="4001"]').getByText("Approved into Complete the trail", { exact: true }).count(), 1);
-  assert.equal(await page.locator('#proposed-items [data-proposed-item="4002"]').getByText("Parked until Complete the trail", { exact: true }).count(), 1);
+  assert.match(await page.locator('#proposed-items [data-proposed-item="4001"] .proposal-outcome').textContent(), /Approved into #104 Complete the trail/);
+  assert.match(await page.locator('#proposed-items [data-proposed-item="4002"] .proposal-outcome').textContent(), /Parked until #104 Complete the trail/);
+  await expectGithubLink(page.locator('#proposed-items [data-proposed-item="4001"] .proposal-outcome .issue-link'), "https://github.com/example-org/trailhead/issues/104", "approved outcome milestone");
+  await expectGithubLink(page.locator('#proposed-items [data-proposed-item="4002"] .proposal-outcome .issue-link'), "https://github.com/example-org/trailhead/issues/104", "parked outcome milestone");
   assert.equal(await page.locator('#proposed-items [data-proposed-item="4003"]').getByText("Not for this roadmap", { exact: true }).count(), 1);
   assert.equal(await page.locator("#parked-items .parked-row").filter({ hasText: "Explore a quiet rest stop" }).getByText("Brought back", { exact: true }).count(), 1);
   assert.equal(await page.locator("#parked-items .parked-row").filter({ hasText: "Look at trail lighting" }).getByText("Parked until the next planning", { exact: true }).count(), 1);
@@ -877,6 +1096,13 @@ try {
   assert.equal(await printPage.title(), "Ready Room roadmap");
   for (const selector of ["#briefing", "#map-view", "#queue-view", "#proposed-view"])
     assert.equal(await printPage.locator(selector).isVisible(), true, `${selector} should be visible in print mode`);
+  const printGate = printPage.locator('#map-view .gate-card[data-milestone="100"]');
+  assert.equal(await printGate.locator(".map-issue-row:visible").count(), 11);
+  assert.equal(await printGate.locator(".map-issue-toggle").count(), 0);
+  check(true, "print mode always displays all issues on the Map card without an expansion control");
+  const printMapCollisions = await inspectMapCollisions(printPage, ".map-canvas");
+  assert.deepEqual(printMapCollisions, { cards: [], arrows: [] }, "PDF Map cards do not overlap cards or arrows at 1440 pixels");
+  check(true, "expanded Map cards and arrows do not overlap on screen or in the PDF layout");
   assert.deepEqual(printRequests.filter((route) => route === "/api/state" || route === "/api/events"), []);
   const printMeasurements = await printPage.evaluate(() => {
     const viewSelectors = ["#briefing", "#map-view", "#queue-view", "#proposed-view"];
@@ -920,6 +1146,7 @@ try {
     const destination = path.join(exportState, item === "config" ? "config.json" : item === "snapshot" ? "snapshot.json" : `${item}.json`);
     fs.copyFileSync(path.join(fixture, `page.${item}.json`), destination);
   }
+  fs.copyFileSync(snapshotPath, path.join(exportState, "snapshot.json"));
   const exportPath = path.join(root, "sample.pdf");
   const exportResult = spawnSync(process.execPath, [
     path.join(here, "../bin/ready-room.mjs"), "pdf", "--project", "trailhead", "--state", exportRoot,
@@ -927,12 +1154,17 @@ try {
   ], { cwd: path.join(here, ".."), encoding: "utf8" });
   assert.equal(exportResult.status, 0, `ready-room pdf exports the sample fixture: ${exportResult.stderr}`);
   const pdfPages = readPdfPages(exportPath);
+  const pdfLinks = readPdfLinks(exportPath);
   assert.equal(pdfPages.length, 4 + printMeasurements.mapContinuations, "the sample PDF has one page per view plus each Map continuation");
   assert.ok(pdfPages.every((page) => page.hasText), "every exported PDF page contains printed text");
   assert.ok(pdfPages.every((page) => page.width <= 200 * 72 && page.height <= 200 * 72), "every exported PDF page stays below 200 inches");
   assert.ok(pdfPages[1].width > pdfPages[0].width && pdfPages[1].width > pdfPages[2].width && pdfPages[1].width > pdfPages[3].width, "the wider Map uses a wider PDF page");
   assert.ok(new Set(pdfPages.map((page) => `${page.width.toFixed(2)}x${page.height.toFixed(2)}`)).size > 1, "PDF page sizes vary with view content");
+  const expectedMapLinks = [1001, ...Array.from({ length: 9 }, (_, index) => 6000 + index)].map((number) => `https://github.com/example-org/trailhead/issues/${number}`);
+  assert.ok(expectedMapLinks.every((url) => pdfLinks.includes(url)), "the PDF contains working GitHub links for every safe issue shown on the expanded Map card");
+  assert.equal(pdfLinks.some((url) => url.includes("unsafe.example")), false, "unsafe issue URLs do not become PDF links");
   check(true, `real PDF export has ${pdfPages.length} nonblank pages with per-view sizes: ${pdfPages.map((page) => `${page.width.toFixed(2)} x ${page.height.toFixed(2)} pt`).join(", ")}`);
+  check(true, "real PDF links include every safe issue on the full Map card");
   await printPage.close();
 
   await page.close();

@@ -200,6 +200,10 @@ While any text entry has text or focus, a dialog, popover, or confirmation is op
 Refresh applies the held update while preserving text in every text entry, and the page applies it automatically when none of those conditions remain.
 The page shows the briefing and attention items above the Map, Queue, and Proposed views.
 Select a milestone on the Map to see its charter and item details.
+Map gate, workstream, and stretch cards list their issues with status marks and links, ordered with unfinished work first in Queue order and finished work last.
+Cards show up to eight issues and expand in place to show the rest, while the PDF always includes the full list.
+Issue and pull request references link to their GitHub records across the Map, drill-in, Queue, attention, watch list, lanes, conversations, proposals, parked items, and blocker or wait text.
+Outside Comment mode, these links open GitHub in a new tab without opening the drill-in; in Comment mode, clicking one starts a comment on that item without navigating.
 Choose Comment on anything to hover-highlight and comment on milestones, Queue rows, drill-in items and entries, blocker or next-step lines, lanes, watch cards, briefing sections, and proposals.
 Open the message-count badge on an anchored element to read or reply to its thread, or choose Conversations in the header to open or close threads.
 Ask about this starts a conversation from an attention card while Browse mode is active.
@@ -224,6 +228,7 @@ The command reads local state and does not contact GitHub or refresh the snapsho
 The print page draws its inlined state before the browser prints, and the command checks that the PDF title confirms a complete draw.
 Text and cards keep one physical scale across views, with each page sized to its view and the same 10 mm margin.
 Wide Maps use wider pages, and tall views continue between cards or rows without shrinking content.
+The PDF includes every issue listed on each Map card, with working GitHub links.
 Pages stay under 199 inches in either direction.
 Choose a browser with `--browser PATH`, `READY_ROOM_BROWSER`, or the optional `pdf.browser` path in `config.json`.
 Run `ready-room doctor --project trailhead` to inspect browser availability without launching it.
