@@ -31,6 +31,32 @@ function addItem(raw, number, milestone, fields = {}) {
   });
 }
 
+function addPullRequest(raw, number, issueNumbers, fields = {}) {
+  const pullRequestNumber = number;
+  raw.pullRequests.push({
+    number,
+    title: `Trailhead sample pull request ${number}`,
+    url: `https://github.com/example-org/trailhead/pull/${number}`,
+    state: "OPEN",
+    authorAssociation: "MEMBER",
+    isDraft: true,
+    isInMergeQueue: false,
+    baseRefName: "main",
+    mergedAt: null,
+    updatedAt: "2026-12-01T21:00:00.000Z",
+    body: "",
+    reviews: { totalCount: 0 },
+    comments: [],
+    timelineItems: [],
+    reviewRequests: { totalCount: 0, nodes: [] },
+    ...fields,
+  });
+  for (const number of issueNumbers) {
+    const issue = raw.issues.find((candidate) => candidate.number === number);
+    issue.crossReferences = [...new Set([...(issue.crossReferences || []), pullRequestNumber])];
+  }
+}
+
 function placement(reason = "Confirmed by the maintainer") {
   return { reason, proposed: false, moved: false };
 }
@@ -77,6 +103,88 @@ test("4.3 item: counts, done, blockers, approval, and pill priority", () => {
   const approvals = new Map(snapshot.items.map((item) => [item.number, item.approval]));
   assert.deepEqual([approvals.get(18), approvals.get(23), approvals.get(24), approvals.get(25), approvals.get(26), approvals.get(27), approvals.get(28)],
     ["approved", "investigate_only", "blocker_fix", "proposed", "parked", "declined", "unconfirmed"]);
+});
+
+test("a cross-reference without attribution stays a mention and never changes progress", () => {
+  const raw = rawFixture();
+  const before = deriveProject(raw, configFixture());
+  addPullRequest(raw, 150, [18], { body: "A related route note without delivery attribution." });
+  const snapshot = deriveProject(raw, configFixture());
+  const beforeItem = before.items.find((item) => item.number === 18);
+  const afterItem = snapshot.items.find((item) => item.number === 18);
+  assert.deepEqual(afterItem.mentions, [130, 150]);
+  assert.equal(afterItem.total, beforeItem.total);
+  assert.deepEqual(afterItem.counts, beforeItem.counts);
+  assert.deepEqual(afterItem.entries, beforeItem.entries);
+  assert.deepEqual(snapshot.changes, before.changes);
+  assert.equal(snapshot.milestones.find((milestone) => milestone.number === 1).total, before.milestones.find((milestone) => milestone.number === 1).total);
+  assert.equal(snapshot.gaps.some((gap) => gap.code === "PR_UNATTRIBUTED" && gap.ref === "PR #150"), false);
+});
+
+test("a pull request closing an issue outside the read is a mention, not a gap", () => {
+  const raw = rawFixture();
+  addItem(raw, 50, 1);
+  addPullRequest(raw, 150, [50], { body: "Closes #999" });
+  const snapshot = deriveProject(raw, configFixture());
+  const item = snapshot.items.find((candidate) => candidate.number === 50);
+  assert.deepEqual(item.mentions, [150]);
+  assert.deepEqual(item.entries[0].prs, []);
+  assert.equal(item.entries[0].stage, "not_started");
+  assert.equal(snapshot.gaps.some((gap) => gap.code === "PR_UNATTRIBUTED" && gap.ref === "PR #150"), false);
+});
+
+test("a pull request naming a numbered item without an item list stays a gap", () => {
+  const raw = rawFixture();
+  addItem(raw, 50, 1, { body: "- [ ] 1. Check the route" });
+  addPullRequest(raw, 150, [50], { body: "Part of #50" });
+  const snapshot = deriveProject(raw, configFixture());
+  const item = snapshot.items.find((candidate) => candidate.number === 50);
+  assert(item.entries.some((entry) => entry.id === 1 && entry.prs.length === 0));
+  assert.equal(item.mentions, undefined);
+  assert(snapshot.gaps.some((gap) => gap.code === "PR_UNATTRIBUTED" && gap.ref === "PR #150"));
+});
+
+test("plain checklists add a hint without creating entries or changing progress", () => {
+  const raw = rawFixture();
+  const issue = raw.issues.find((candidate) => candidate.number === 37);
+  issue.body = "";
+  const withoutChecklist = deriveProject(raw, configFixture());
+  issue.body = "- [x] Mark the first section\n- [ ] Check the route note\n- [X] Confirm the map";
+  const withChecklist = deriveProject(raw, configFixture());
+  const item = withChecklist.items.find((candidate) => candidate.number === 37);
+  const before = withoutChecklist.items.find((candidate) => candidate.number === 37);
+  assert.deepEqual(item.checklistHint, { checked: 2, total: 3 });
+  assert.deepEqual(item.entries, before.entries);
+  assert.equal(item.total, before.total);
+  assert.deepEqual(item.counts, before.counts);
+  assert.deepEqual(withChecklist.queue, withoutChecklist.queue);
+  assert.deepEqual(withChecklist.changes, withoutChecklist.changes);
+  assert.equal(withChecklist.gaps.some((gap) => gap.code === "ENTRY_UNNUMBERED" && gap.ref === "issue #37"), false);
+});
+
+test("numbered entries mixed with plain checkboxes still raise ENTRY_UNNUMBERED", () => {
+  const raw = rawFixture();
+  addItem(raw, 50, 1, { body: "- [ ] 1. Check the route\n- [ ] Confirm the map" });
+  const snapshot = deriveProject(raw, configFixture());
+  assert(snapshot.gaps.some((gap) => gap.code === "ENTRY_UNNUMBERED" && gap.ref === "issue #50"));
+  assert.equal(snapshot.items.find((item) => item.number === 50).checklistHint, undefined);
+});
+
+test("struck-through checkboxes do not count toward a plain checklist hint", () => {
+  const raw = rawFixture();
+  addItem(raw, 50, 1, { body: "- [ ] ~~Dropped route check~~\n- [x] Confirm the route sign\n- [ ] Check the map" });
+  const snapshot = deriveProject(raw, configFixture());
+  assert.deepEqual(snapshot.items.find((item) => item.number === 50).checklistHint, { checked: 1, total: 2 });
+  assert.equal(snapshot.gaps.some((gap) => gap.code === "ENTRY_UNNUMBERED" && gap.ref === "issue #50"), false);
+});
+
+test("an issue without checkboxes keeps one fallback entry and no checklist hint", () => {
+  const raw = rawFixture();
+  addItem(raw, 50, 1);
+  const item = deriveProject(raw, configFixture()).items.find((candidate) => candidate.number === 50);
+  assert.equal(item.total, 1);
+  assert.equal(item.entries[0].id, 0);
+  assert.equal(item.checklistHint, undefined);
 });
 
 test("4.4 milestone: dependency chain, baseline growth, pills, holds chain, and bars", () => {

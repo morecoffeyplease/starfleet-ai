@@ -15,6 +15,8 @@ test("Trailhead fixture covers all seventeen planned cases", () => {
   assert.equal(items.get(18).entries.find((entry) => entry.id === 9).blocker.satisfied, false);
   assert.equal(items.get(18).entries.find((entry) => entry.id === 10).blocker.satisfied, true);
   assert.equal(items.get(19).entries[0].id, 0);
+  assert.deepEqual(items.get(37).checklistHint, { checked: 6, total: 10 });
+  assert.deepEqual(items.get(18).mentions, [130]);
   assert.match(prs.get(120).body, /Closes #19/);
   assert.match(prs.get(121).body, /^Part of #20$/);
   assert.equal(items.get(18).entries.find((entry) => entry.id === 12).prs.length, 2);

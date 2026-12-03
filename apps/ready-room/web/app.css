@@ -123,9 +123,11 @@ h1, h2, h3, h4, p { margin: 0; }
 .gate-card h3 { font-size: 13px; line-height: 1.3; }
 .map-issue-list { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; border-top: 1px solid var(--line); padding-top: 5px; }
 .map-issue-row { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; gap: 5px; align-items: start; font-size: 10px; line-height: 1.3; }
+.map-issue-main { display: grid; gap: 2px; min-width: 0; }
 .map-issue-row .issue-link, .map-issue-row .issue-reference { min-width: 0; }
 .map-issue-status { display: inline-block; width: 8px; height: 8px; margin-top: 3px; border-radius: 50%; }
 .issue-status-label { color: var(--muted); font-size: 9px; text-align: right; }
+.checklist-hint { color: var(--muted); font-size: 9px; line-height: 1.25; }
 .map-issue-toggle { align-self: flex-start; border: 0; background: transparent; padding: 0; color: var(--accent); font-size: 10px; font-weight: 700; text-align: left; text-decoration: underline; text-underline-offset: 2px; }
 .map-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .map-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
@@ -245,7 +247,7 @@ h1, h2, h3, h4, p { margin: 0; }
 .items-table th:nth-child(2) { width: 15%; }
 .items-table th:nth-child(3) { width: 150px; }
 .items-table th:nth-child(4) { width: auto; }
-.item-toggle { border: 0; background: none; padding: 0; color: var(--accent); text-align: left; font-weight: 700; }
+.item-toggle { border: 0; background: none; margin-left: 8px; padding: 0; color: var(--accent); text-align: left; font-weight: 700; }
 .entries-row td { background: #faf9f5; padding: 8px 12px; }
 .entry-row { display: grid; grid-template-columns: 26px minmax(0, 1fr) 102px minmax(0, 1fr) auto; gap: 8px; align-items: start; border-top: 1px solid var(--line); padding: 7px 0; font-size: 11px; }
 .entry-row:first-child { border-top: 0; }

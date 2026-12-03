@@ -40,6 +40,9 @@ An entry is a body line matching `^\s*- \[( |x|X)\] (\d+)\. (.+)$`.
 Entry numbers are never reused.
 A struck entry whose text is wrapped in `~~` is dropped and is not counted.
 An item with no entries counts as one entry with ID `0`.
+Plain checkboxes on an item with no numbered entries remain progress hints and do not become entries.
+If an item mixes numbered entries with plain checkboxes, the checker reports `ENTRY_UNNUMBERED`.
+Struck-through checkboxes are ignored for entry and checklist-hint counts.
 An entry may end with `(blocked by #N)` or `(blocked by PR #N on BRANCH)`.
 Item-level blockers use GitHub's native blocked-by links, which connect issues only.
 A pull request cannot be the target of a native issue link.
@@ -49,9 +52,10 @@ A pull request blocker is satisfied when that pull request is merged into the na
 
 A pull request is attributed to entries only by an explicit body line such as `Part of #N: items 6, 7`.
 A `Part of #N` or `Closes #N` line without an item list attributes the pull request to entry `0` only when the item has no entries.
-When the item has entries, the pull request is unattributed and the checker reports it.
+When that line names an item with numbered entries but no item list, the checker reports `PR_UNATTRIBUTED` for missing delivery evidence.
 Ready Room finds candidate pull requests from the issue's cross-reference events.
-A cross-reference alone never attributes a pull request.
+A cross-reference without a body line naming the same roadmap item is a mention, not delivery attribution, and does not raise a gap.
+The snapshot records the pull request number in the referenced item's `mentions` field.
 An open pull request is attributed only when its author association is `OWNER`, `MEMBER`, or `COLLABORATOR`.
 An open pull request with another or missing association is not attributed and raises `PR_UNTRUSTED_AUTHOR`.
 A merged pull request is attributed by its body regardless of author association, because a maintainer merged it.
