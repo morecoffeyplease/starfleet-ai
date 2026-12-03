@@ -133,7 +133,7 @@ Use the actual `receive` command to verify that an incoming reply reached you.
 
 ## Explicit current-generation custody adoption
 
-Use custody adoption for an operator-approved set of existing obligations when the same native session, pane, and workspace have a changed hook generation.
+Use custody adoption for an operator-approved set of existing obligations after a native hook generation changes or an exact Claude or Codex session moves to another CMUX workspace.
 The operation records an explicit assignment to the verified current generation and never claims that the old and current generations are one continuous process.
 The old Hailing Frequencies and Discord Watch records do not retain the old canonical worktree for Claude or Codex, so the preview labels that historical worktree as unrecorded.
 The current worktree is read from the current native hook record and checked by the existing exact CMUX binding.
@@ -155,7 +155,16 @@ Use the pane UUID in the saved enrollment.
 The former pane must be absent from CMUX, even if it contains only a shell.
 The destination must be the only current native location for this exact session and must pass the usual input and receiving checks.
 The plan binds both panes and generations to the digest, and accept and apply recheck the retired pane and exact destination.
-A different workspace or another enrollment on the destination is a hold.
+For a cross-workspace move, add `--from-workspace RETIRED_WORKSPACE_UUID` to both preview and prepare.
+If the surface changed too, include `--from-surface RETIRED_PANE_UUID`.
+The current exact native process and unique current CMUX projection must agree on the destination.
+If the surface is unchanged, the complete projection must show that surface only in the destination workspace.
+The preview counts exact post-cutoff inbox records that CMUX still shows on that moved surface.
+Their fingerprints are part of the approved digest, so the owner can receipt those messages even when their native metadata retains the previous workspace ID.
+If the surface changed, CMUX must also prove that the old surface is absent.
+For a retired surface, the stock global inbox must cover the old cutoff.
+Prepare persists the approved exact records privately so they can still be receipted if CMUX's global inbox later rolls past them.
+Another enrollment on the destination or an incomplete inventory holds the operation.
 
 The preview reads state and the current exact native binding without creating locks, writing state, polling Discord, or sending input.
 It prints only owner tuples, resource IDs, state summaries, and digests, never reply bodies, attachment URLs, or timer continuation text.

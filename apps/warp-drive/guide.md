@@ -253,6 +253,9 @@ Peak RSS is the maximum for that waited child set, not an aggregate across unrel
 Unsupported accounting, spawn failures, and owner reconciliation retain explicit missing-data reasons.
 The dedicated scheduler resolves the current owner and queues one native CMUX inbox message to that owner's exact Hailing-enrolled surface.
 Each scheduler sampling pass attempts at most one completion and one engineer incident message, so recovered backlogs drain at the scheduler cadence.
+An explicitly completed cross-workspace custody adoption can route a completion that finishes after the adoption began to the same session's exact enrolled destination.
+The scheduler checks that the destination is the only current CMUX projection for the session.
+The original reservation owner and completion evidence stay in the ledger, and historical completions keep their existing routing state.
 The sender stays the scheduler terminal, allowing Hailing's self-message filter to accept same-owner completion.
 CMUX delivers native agent messages through recipient hooks without typing into the terminal.
 The existing Hailing worker may also prompt from its monitored inbox, applying its exact session, surface, composer, lifecycle, and human-input checks.

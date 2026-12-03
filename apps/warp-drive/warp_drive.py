@@ -1474,6 +1474,81 @@ def hailing_target_for_owner(owner, targets):
                  item["surface"] == owner["surface"]), None)
 
 
+def completed_workspace_recoveries():
+    """Read the approved cross-workspace transitions from Hailing's custody journal."""
+    path = hailing_state_dir() / "receipts.sqlite3"
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_uid != os.getuid():
+            return []
+        with contextlib.closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro",
+                                                uri=True, timeout=0.25)) as db:
+            rows = db.execute("SELECT plan_json,plan_digest,apply_started_at "
+                              "FROM custody_adoption_operations WHERE state='complete' "
+                              "AND apply_started_at IS NOT NULL").fetchall()
+    except (OSError, sqlite3.Error):
+        return []
+    recoveries = []
+    for payload, digest, started_at in rows:
+        try:
+            if hashlib.sha256(payload.encode("utf-8")).hexdigest() != digest:
+                continue
+            plan = json.loads(payload)
+            previous, current = plan["old_owner_tuple"], plan["current_owner_tuple"]
+            if (plan.get("from_workspace") != previous["workspace"] or
+                    previous["workspace"] == current["workspace"] or
+                    (previous["harness"], previous["session"]) != (current["harness"], current["session"])):
+                continue
+            if type(started_at) in (int, float) and math.isfinite(started_at) and started_at >= 0:
+                recoveries.append((previous, current, started_at))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    return recoveries
+
+
+def recovered_completion_target(owner, ended_at, targets, recoveries):
+    """Follow only unique approved attachments for completions after recovery began."""
+    if type(ended_at) not in (int, float) or not math.isfinite(ended_at):
+        return None
+    fields = ("harness", "session", "surface", "workspace", "started_at")
+    current = owner
+    last_cutover = -1
+    while True:
+        matches = [(destination, start) for origin, destination, start in recoveries
+                   if last_cutover < start <= ended_at
+                   and all(origin.get(key) == value for key, value in current.items() if key in fields)]
+        if len(matches) != 1:
+            return None
+        current, last_cutover = matches[0]
+        if any(key not in current for key in fields):
+            return None
+        exact = [target for target in targets
+                 if all(target.get(key) == current[key] for key in fields)]
+        if exact:
+            return exact[0] if len(exact) == 1 else None
+
+
+def current_recovered_completion_target(cmux, target):
+    try:
+        result = subprocess.run([cmux, "--json", "current", "--limit", "200"],
+                                capture_output=True, text=True, timeout=15)
+        if result.returncode != 0:
+            return False
+        inventory = json.loads(result.stdout)
+        if (inventory.get("truncated", True) or
+                inventory.get("owner_availability", {}).get("agent_sessions") != "available"):
+            return False
+        matching = [(projection["panel_id"].upper(), projection["workspace_id"].upper(),
+                     item.get("freshness", {}).get("state"))
+                    for item in inventory["items"] if item.get("placement", {}).get("kind") == "local"
+                    for agent in item["agents"] if agent.get("kind") == target["harness"]
+                    and agent.get("state") != "ended"
+                    and str(agent.get("session_id") or "").upper() == target["session"]
+                    for projection in item["projections"]]
+        return matching == [(target["surface"], target["workspace"], "current")]
+    except (OSError, subprocess.SubprocessError, ValueError, WarpError, AttributeError, KeyError, TypeError):
+        return False
+
+
 def require_hailing_enrollment(owner, snapshot):
     if hailing_target_for_owner(owner, snapshot["targets"]) is not None:
         return
@@ -1725,7 +1800,8 @@ def deliver_completion_wake(db, state_dir, row, target, cmux, sender_surface):
                 current["owner_session"] != current_owner["session"] or
                 current["owner_surface"] != current_owner["surface"]):
             return {"outcome": "pending", "detail": "owner changed during dispatch; next scheduler pass will resolve it"}
-        if current["owner_surface"] == sender_surface or target["surface"] != current["owner_surface"]:
+        if target["surface"] == sender_surface or (target["harness"], target["session"]) != (
+                current["owner_harness"], current["owner_session"]):
             return {"outcome": "pending", "detail": "recipient no longer matches an eligible Hailing target"}
         cur = db.execute("""UPDATE reservations SET wake_status='attempting',
             wake_detail='native CMUX queue attempt started'
@@ -1735,10 +1811,10 @@ def deliver_completion_wake(db, state_dir, row, target, cmux, sender_surface):
             return {"outcome": current["wake_status"] or "pending", "detail": current["wake_detail"]}
         event(db, "completion_message_intent", current["id"], event_key=event_key,
               sender_surface=sender_surface, target_session=current_owner["session"],
-              target_surface=current_owner["surface"])
+              target_surface=target["surface"])
 
     try:
-        completed = subprocess.run([cmux, "agent", "message", current_owner["surface"], body],
+        completed = subprocess.run([cmux, "agent", "message", target["surface"], body],
                                    capture_output=True, text=True, timeout=15)
         if completed.returncode == 0:
             result = {"outcome": "queued", "detail": "native CMUX inbox message queued; Hailing prompt and receipt are separate"}
@@ -1753,7 +1829,7 @@ def deliver_completion_wake(db, state_dir, row, target, cmux, sender_surface):
         if cur.rowcount == 1:
             event(db, "completion_wake_result", request_id, outcome=result["outcome"],
                   attempted=True, target_session=current_owner["session"],
-                  target_surface=current_owner["surface"], detail=result.get("detail"))
+                  target_surface=target["surface"], detail=result.get("detail"))
     return result
 
 
@@ -1775,9 +1851,17 @@ def dispatch_pending_completions(state_dir, targets=NOT_PROVIDED, cmux=NOT_PROVI
         rows = db.execute("""SELECT * FROM reservations WHERE state='finished'
             AND wake_status IN ('pending','unavailable') ORDER BY ended_at,sequence""").fetchall()
         results = []
+        recoveries = None
         for row in rows:
             owner_key = (row["owner_harness"], row["owner_session"], row["owner_surface"])
             target = target_by_owner.get(owner_key)
+            if target is None:
+                if recoveries is None:
+                    recoveries = completed_workspace_recoveries()
+                owner = dict(zip(("harness", "session", "surface"), owner_key))
+                target = recovered_completion_target(owner, row["ended_at"], targets, recoveries)
+                if target is not None and not current_recovered_completion_target(cmux, target):
+                    continue
             if target is None or target["surface"] == sender_surface:
                 continue
             results.append(deliver_completion_wake(db, state_dir, row, target, cmux, sender_surface))

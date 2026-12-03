@@ -209,6 +209,7 @@ If a required check fails, keep the existing registration and follow the [explic
 
 An explicit current-generation custody adoption is a separate operation exposed by Discord Watch for an operator-approved, enumerated set of existing obligations.
 For an exact Claude or Codex session that resumed on another pane in the same workspace, use the adoption command's explicit `--from-surface` mode after the original pane is retired.
+For a verified move to another workspace, use `--from-workspace` with the prior workspace UUID and include `--from-surface` if the surface also changed.
 The adopted enrollment retains its cutoff and uses only the verified current pane and generation.
 It records an old-to-current assignment without claiming historical process continuity, and keeps the original cutoff and private receipt history.
 The current native owner must accept the exact immutable plan through the existing exact CMUX binding.
