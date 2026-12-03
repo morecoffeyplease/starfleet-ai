@@ -133,11 +133,56 @@ ready-room strategy set --project trailhead --file "$HOME/.config/ready-room/tra
 
 The snapshot includes `version`, `takenAt`, `project`, `milestones`, `items`, `prs`, `asks`, `lanes`, `strategy`, `watch`, `queue`, `proposed`, `parked`, `changes`, and `gaps`.
 `strategy` is `null` when no strategy file exists, and otherwise contains `path`, `ranking`, `direction`, `updatedAt`, and `approvedBy`.
+An item may include `checklistHint` with checked and total checkbox counts, and `mentions` with pull request numbers that are not attributed to the item.
+Plain checklists do not create entries or change progress, while a bare pull request cross-reference appears as a mention without delivery credit.
 `watch` contains `stuck`, `bottleneck`, `quiet`, `idleLane`, and `offStrategy` lists.
 `queue.todo` contains records with `number`, `reason`, `proposed`, and `moved`.
 `queue.inProgress` and `queue.done` contain issue number lists.
 `changes` contains `since`, `entriesDone`, `stageMoves`, `added`, `removed`, and `splits`.
 The [snapshot reference](snapshot.md) documents every field and derivation rule.
+
+Read an item with its checklist hint and mentions as JSON:
+
+<!-- example: ready-room show --project trailhead item 37 --json -->
+```json
+{
+  "number": 37,
+  "title": "Prepare the Trailhead map",
+  "url": "https://github.com/example-org/trailhead/issues/37",
+  "milestone": 7,
+  "parent": 7,
+  "lane": "Quiet lane",
+  "assigned": true,
+  "approval": "approved",
+  "pill": "To do",
+  "counts": {
+    "not_started": 1,
+    "building": 0,
+    "review": 0,
+    "landing": 0,
+    "merged_other": 0,
+    "on_integration": 0,
+    "on_main": 0
+  },
+  "total": 1,
+  "blockers": [],
+  "closedAt": null,
+  "entries": [
+    {
+      "id": 0,
+      "text": "Prepare the Trailhead map",
+      "stage": "not_started",
+      "unverified": false,
+      "blocker": null,
+      "prs": []
+    }
+  ],
+  "checklistHint": {
+    "checked": 6,
+    "total": 10
+  }
+}
+```
 
 ## State and safety
 
@@ -155,6 +200,8 @@ The `add`, `split`, `propose`, `baseline`, and `decide` commands are documented 
 The checker can report `PR_UNATTRIBUTED`, `PR_UNTRUSTED_AUTHOR`, `MARKER_UNTRUSTED_AUTHOR`, `ENTRY_UNNUMBERED`, `ENTRY_DUPLICATE_ID`, `MILESTONE_NO_KIND`, `MILESTONE_CHARTER_EMPTY`, `NO_MILESTONES`, `MILESTONE_NO_LANE`, `MILESTONE_NO_ITEMS`, `ITEM_UNCONFIRMED`, `ASK_NO_ISSUE`, `ROUND_COMMENT_MALFORMED`, `SPLIT_TOOK_NO_ENTRIES`, `DEPENDENCY_CYCLE`, `QUEUE_ORDER_STALE`, `STRATEGY_MISSING`, `STRATEGY_GOAL_UNRANKED`, `STRATEGY_GOAL_FINISHED`, and `STRATEGY_NAMES_CLOSED_MILESTONE`.
 `MARKER_UNTRUSTED_AUTHOR` means a Ready Room marker or fix-round comment was ignored because its author association was not trusted.
 `PR_UNTRUSTED_AUTHOR` means an open pull request by an author outside the trusted associations was not attributed.
+`PR_UNATTRIBUTED` means an attribution line names an item with numbered entries but omits the item list.
+`ENTRY_UNNUMBERED` means an item mixes numbered entries with unnumbered checkboxes.
 
 ## Conversations
 

@@ -105,6 +105,8 @@ Snapshot reads GitHub and saves `snapshot.json`, preserving the previous snapsho
 It also writes reconciled Queue order to `queue.json`.
 Check performs a fresh read, reports gaps and proposed Queue positions, and writes nothing.
 Exit code `0` means no contract gaps were found, and exit code `3` means one or more gaps were found.
+Bare pull request cross-references remain visible as mentions without delivery credit, and plain checklists appear as hints without changing item progress.
+An explicit attribution to an item with numbered entries still requires an item list, and mixed numbered and unnumbered checkboxes still raise gaps.
 When no milestone issue exists, check prints one sentence asking the maintainer to add the `ready-room:milestone` label.
 An error reading GitHub exits nonzero and names the failed query when applicable.
 
@@ -136,7 +138,7 @@ Conversation and acknowledgement files are local state outside Git repositories.
 ### Operator
 
 Read a saved roadmap with `ready-room show --project trailhead`, or use the local page to browse the Map, Queue, Proposed items, and parked items.
-Use the page to start comments and acknowledge additions when those controls become available.
+Use the page to start comments, acknowledge additions, and defer unacknowledged additions.
 
 ### Maintainer
 
@@ -201,6 +203,7 @@ Refresh applies the held update while preserving text in every text entry, and t
 The page shows the briefing and attention items above the Map, Queue, and Proposed views.
 Select a milestone on the Map to see its charter and item details.
 Map gate, workstream, and stretch cards list their issues with status marks and links, ordered with unfinished work first in Queue order and finished work last.
+Map issue lists, item details, and Queue rows show plain checklist hints, while item details show cross-referenced pull requests separately from attributed entry pull requests.
 Cards show up to eight issues and expand in place to show the rest, while the PDF always includes the full list.
 Issue and pull request references link to their GitHub records across the Map, drill-in, Queue, attention, watch list, lanes, conversations, proposals, parked items, and blocker or wait text.
 Outside Comment mode, these links open GitHub in a new tab without opening the drill-in; in Comment mode, clicking one starts a comment on that item without navigating.

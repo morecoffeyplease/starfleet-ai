@@ -59,6 +59,9 @@ Pass `--json` to commands that print data when a structured result is needed.
 A snapshot reads open and closed issues carrying any configured Ready Room label, then follows sub-issue trees under milestone-labeled issues to any depth.
 It reads pull requests referenced by those issues' cross-reference events or by an entry's blocked-by pull request suffix.
 Unlabelled issues outside those trees and pull requests without one of those references are never read.
+A pull request gets delivery credit only through the contract's explicit attribution rules; a bare cross-reference stays visible as a mention without moving stages or counts.
+Plain checklists without numbered entries stay one unit of work and appear as checkbox hints, while mixing numbered entries with unnumbered checkboxes remains a gap.
+See the [GitHub contract](docs/contract.md) and [snapshot reference](docs/snapshot.md) for the exact rules and fields.
 Blocker issues outside those trees are not queried for their own details.
 
 ## Queue and prioritization strategy
@@ -148,6 +151,7 @@ Refresh applies the held update while preserving text in every text entry.
 When none of those conditions remain, the page applies a held update automatically.
 It reads briefing, notes, queue, acknowledgement, conversation, and decision request files using their stored shapes, with empty defaults when they are absent.
 The page shows the briefing, attention items, watch list, lanes, milestone map, Queue, proposed items, and parked items.
+Map issue lists, item details, and Queue rows show plain checklist hints, and item details keep pull request mentions separate from attributed entry pull requests.
 Select a milestone card to see its charter, items, progress, blockers, and next steps.
 Map gate, workstream, and stretch cards list their issues with status marks and links, ordered with unfinished work first in Queue order and finished work last.
 Cards show up to eight issues and expand in place to show the rest, while the PDF always includes the full list.

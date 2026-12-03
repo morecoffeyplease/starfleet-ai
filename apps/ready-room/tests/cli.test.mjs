@@ -386,7 +386,7 @@ test("every documented JSON example is produced by its command with a pinned clo
   fs.writeFileSync(path.join(directory, "snapshot.json"), JSON.stringify(snapshotFixture(), null, 2) + "\n");
   const markdown = fs.readFileSync(path.join(TEST_ROOT, "docs/cli.md"), "utf8");
   const examples = [...markdown.matchAll(/<!-- example: (ready-room [^\n]+) -->\n```json\n([\s\S]*?)\n```/g)];
-  assert.equal(examples.length, 9, "Expected the snapshot, conversation, write command, and PDF JSON examples.");
+  assert.equal(examples.length, 10, "Expected the snapshot, conversation, write command, and PDF JSON examples.");
   const now = () => new Date("2026-12-01T12:00:00.000Z");
   for (const [, commandLine, expectedText] of examples) {
     const args = shellWords(commandLine.trim()).slice(1);
@@ -424,7 +424,7 @@ test("every documented JSON example is produced by its command with a pinned clo
 test("every documented JSON example runs just before and after UTC midnight", async (t) => {
   const markdown = fs.readFileSync(path.join(TEST_ROOT, "docs/cli.md"), "utf8");
   const examples = [...markdown.matchAll(/<!-- example: (ready-room [^\n]+) -->\n```json\n([\s\S]*?)\n```/g)];
-  assert.equal(examples.length, 9, "Expected every documented JSON example.");
+  assert.equal(examples.length, 10, "Expected every documented JSON example.");
   const seenDateCommands = new Set();
   for (const instant of ["2026-12-01T23:59:59.000Z", "2026-12-02T00:00:01.000Z"]) {
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-example-midnight-"));

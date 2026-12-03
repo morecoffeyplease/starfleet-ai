@@ -570,7 +570,7 @@
       "state": "OPEN",
       "closedAt": null,
       "updatedAt": "2026-12-01T21:45:00.000Z",
-      "body": "",
+      "body": "- [x] Mark the first section\n- [x] Check the route note\n- [x] Confirm the trail sign\n- [x] Review the map edge\n- [x] Walk the first turn\n- [x] Check the return marker\n- [ ] Verify the water point\n- [ ] Read the route summary\n- [ ] Ask a volunteer to review\n- [ ] Confirm the last crossing",
       "labels": [
         "ready-room:approved"
       ],
