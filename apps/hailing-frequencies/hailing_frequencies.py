@@ -2179,9 +2179,13 @@ def parser():
     temporal_sub.add_parser("quota-stop", help="Stop this exact owner's quota watch")
     inspect = temporal_sub.add_parser("inspect", help="Inspect a timer and its occurrence history")
     inspect.add_argument("timer_id")
+    preflight = temporal_sub.add_parser("cancel-preflight", help="Review metadata for one timer as coordinator")
+    preflight.add_argument("timer_id")
     cancel = temporal_sub.add_parser("cancel", help="Cancel a timer and any held occurrence")
     cancel.add_argument("timer_id")
     cancel.add_argument("--reason", help="Required when the enrolled coordinator cancels another owner's timer")
+    cancel.add_argument("--preflight-digest", help="Exact coordinator review digest from cancel-preflight")
+    cancel.add_argument("--approval-reference", help="Operator's approval for this exact foreign timer")
     temporal_sub.add_parser("receive", help="Output the current continuation and record its receipt")
     temporal_sub.choices["receive"].add_argument("--timer-id")
     temporal_doctor = temporal_sub.add_parser("doctor", help="Diagnose timer worker and delivery state")
@@ -2325,8 +2329,12 @@ def main(argv=None):
             return beacon.list(owner_key)
         if args.temporal_command == "inspect":
             return beacon.inspect(owner_key, args.timer_id)
+        if args.temporal_command == "cancel-preflight":
+            return beacon.cancel_preflight(owner_key, args.timer_id)
         if args.temporal_command == "cancel":
-            return beacon.cancel(owner_key, args.timer_id, reason=args.reason)
+            return beacon.cancel(owner_key, args.timer_id, reason=args.reason,
+                                 preflight_digest=args.preflight_digest,
+                                 approval_reference=args.approval_reference)
         if args.temporal_command == "receive":
             receipt = beacon.receive(owner_key, sys.stdout, args.timer_id)
             print(json.dumps(receipt), file=sys.stderr)

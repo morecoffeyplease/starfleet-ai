@@ -604,10 +604,14 @@ class TemporalBeaconTests(unittest.TestCase):
                                [(uid(), timer_id, index, float(index), status, "Private continuation")
                                 for index, status in enumerate(states, 1)])
         command = ["--state-dir", str(self.root), "temporal", "cancel", timer_id]
+        preflight = ["--state-dir", str(self.root), "temporal", "cancel-preflight", timer_id]
         reason = "Idle reminder belongs to an ended session"
+        approval = ["--reason", reason, "--approval-reference", "fixture exact timer approval"]
         with patch.object(hf, "Cmux", return_value=self.host), patch.dict("os.environ", actor_env):
             with self.assertRaisesRegex(ValueError, "currently enrolled Hailing Frequencies coordinator"):
-                hf.main([*command, "--reason", reason])
+                hf.main(preflight)
+            with self.assertRaisesRegex(ValueError, "currently enrolled Hailing Frequencies coordinator"):
+                hf.main([*command, *approval])
             config["coordinator"] = actor["session"]
             hf.atomic_json(config_path, config)
             for args in ([], ["--reason", " 	"]):
@@ -615,19 +619,44 @@ class TemporalBeaconTests(unittest.TestCase):
                     hf.main([*command, *args])
             self.host.hold = "Session generation changed"
             with self.assertRaisesRegex(ValueError, "Session generation changed"):
-                hf.main([*command, "--reason", reason])
+                hf.main(preflight)
             self.host.hold = None
+            with self.assertRaisesRegex(ValueError, "Timer belongs to another exact owner"):
+                hf.main([*preflight[:3], "inspect", timer_id])
+            unknown_id = uid().lower()
+            self.assertEqual(hf.main([*preflight[:-1], unknown_id]),
+                             {"timer_id": unknown_id, "status": "unknown"})
+            preview = hf.main(preflight)
+            self.assertEqual(preview["status"], "active")
+            self.assertEqual(preview["owner_session"], self.target["session"])
+            self.assertNotIn("Private continuation", json.dumps(preview))
+            self.assertNotIn("occurrences", preview)
+            with self.assertRaisesRegex(ValueError, "approval-reference"):
+                hf.main([*command, "--reason", reason, "--preflight-digest", preview["preflight_digest"]])
+            with self.assertRaisesRegex(ValueError, "preflight-digest"):
+                hf.main([*command, *approval])
             with contextlib.closing(self.beacon.database()) as db:
                 self.assertEqual(db.execute("SELECT status FROM timers WHERE id=?", (timer_id,)).fetchone(),
                                  ("active",))
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM timer_cancellations").fetchone(), (0,))
-            result = hf.main([*command, "--reason", reason])
+                with db:
+                    db.execute("UPDATE timers SET updated_at=updated_at+1 WHERE id=?", (timer_id,))
+            with self.assertRaisesRegex(ValueError, "changed after preflight"):
+                hf.main([*command, *approval, "--preflight-digest", preview["preflight_digest"]])
+            reviewed = hf.main(preflight)
+            arguments = [*command, *approval, "--preflight-digest", reviewed["preflight_digest"]]
+            result = hf.main(arguments)
             self.assertEqual(result["status"], "canceled")
             self.assertFalse(result["submitted_input_recallable"])
             audit = result["coordinator_cancellation"]
             self.assertEqual(audit["canceled_by_session"], actor["session"])
             self.assertEqual(audit["reason"], reason)
-            self.assertEqual(hf.main([*command, "--reason", "Retry"])["coordinator_cancellation"], audit)
+            self.assertEqual(audit["preflight_digest"], reviewed["preflight_digest"])
+            self.assertEqual(hf.main(arguments)["coordinator_cancellation"], audit)
+            inactive = hf.main(preflight)
+            self.assertEqual(inactive["status"], "canceled")
+            self.assertEqual(hf.main([*command, *approval, "--preflight-digest", inactive["preflight_digest"]])
+                             ["coordinator_cancellation"], audit)
         with patch.object(hf, "Cmux", return_value=self.host), patch.dict("os.environ", self.env):
             inspection = hf.main(["--state-dir", str(self.root), "temporal", "inspect", timer_id])
             self.assertEqual(inspection["coordinator_cancellation"], audit)
