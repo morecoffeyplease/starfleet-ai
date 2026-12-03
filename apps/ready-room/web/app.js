@@ -35,6 +35,7 @@ let currentPopoverAnchor = null;
 let heldStatePayload = null;
 let stateLoadSequence = 0;
 const entryRowStates = new Map();
+const expandedMapCards = new Set();
 
 function node(tag, text, className) {
   const result = document.createElement(tag);
@@ -157,6 +158,88 @@ function safeLink(value, label, className = "") {
   link.target = "_blank";
   link.rel = "noopener noreferrer";
   return link;
+}
+
+function trustedGitHubUrl(value) {
+  let url;
+  try { url = new URL(String(value)); } catch { return null; }
+  if (url.protocol !== "https:" || url.hostname !== "github.com" || url.username || url.password) return null;
+  return url.href;
+}
+
+function configuredGitHubUrl(record, kind) {
+  const number = Number(record?.number);
+  if (!Number.isSafeInteger(number) || number <= 0) return null;
+  if (record.url !== undefined && record.url !== null && String(record.url).trim() !== "")
+    return trustedGitHubUrl(record.url);
+  const repo = String(state?.config?.repo || "");
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repo)) return null;
+  return `https://github.com/${repo}/${kind === "pull" ? "pull" : "issues"}/${number}`;
+}
+
+function issueLabel(record, number = record?.number) {
+  const title = record?.title ? String(record.title) : `Issue #${number}`;
+  return `#${number} ${title}`;
+}
+
+function githubRecordLink(record, { kind = "issue", label, anchor, className = "" } = {}) {
+  const number = Number(record?.number);
+  const text = label || issueLabel(record, number);
+  const href = configuredGitHubUrl(record, kind);
+  if (!href) return node("span", text, "issue-reference");
+  const link = node("a", text, `issue-link ${className}`.trim());
+  link.href = href;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  const anchorKind = anchor?.kind || (kind === "pull" ? "item" : kind === "milestone" ? "milestone" : "item");
+  const anchorIssue = anchor?.issue ?? number;
+  anchorElement(link, anchorKind, Number(anchorIssue), anchor?.entry ?? null, anchor?.label || text);
+  return link;
+}
+
+function issueRecordByNumber(number) {
+  return itemByNumber(number) || milestoneByNumber(number) || null;
+}
+
+function issueLinkForNumber(number, options = {}) {
+  const record = options.kind === "milestone" ? milestoneByNumber(number) : issueRecordByNumber(number);
+  if (!record) return node("span", options.label || issueLabel(null, number), "issue-reference");
+  return githubRecordLink(record, { ...options, kind: options.kind === "milestone" ? "milestone" : "issue" });
+}
+
+function referenceFragment(numbers, { kind = "issue", anchor, separator = " · " } = {}) {
+  const fragment = document.createDocumentFragment();
+  valuesOf(numbers).forEach((number, index) => {
+    if (index) fragment.append(document.createTextNode(separator));
+    fragment.append(issueLinkForNumber(number, { kind, anchor }));
+  });
+  return fragment;
+}
+
+function appendReferences(parent, numbers, options = {}) {
+  const fragment = referenceFragment(numbers, options);
+  parent.append(fragment);
+  return parent;
+}
+
+function richIssueText(value, anchor = null) {
+  const text = String(value ?? "");
+  const fragment = document.createDocumentFragment();
+  const pattern = /#(\d+)\b/g;
+  let cursor = 0;
+  for (const match of text.matchAll(pattern)) {
+    const number = Number(match[1]);
+    const record = issueRecordByNumber(number);
+    if (!record) continue;
+    fragment.append(document.createTextNode(text.slice(cursor, match.index)));
+    const title = String(record.title || "");
+    let end = match.index + match[0].length;
+    if (title && text.slice(end).startsWith(` ${title}`)) end += title.length + 1;
+    fragment.append(githubRecordLink(record, { label: issueLabel(record, number), anchor }));
+    cursor = end;
+  }
+  fragment.append(document.createTextNode(text.slice(cursor)));
+  return fragment;
 }
 
 function formatTime(value, options = { dateStyle: "medium", timeStyle: "short" }) {
@@ -289,6 +372,74 @@ function issueRefs(value) {
   return value.map((record) => typeof record === "object" && record !== null ? record.number ?? record.issue : record).filter((number) => Number.isFinite(Number(number))).map(Number);
 }
 
+function itemFinished(item) {
+  const status = String(item?.pill || "").toLowerCase();
+  const closed = item?.closed === true || Boolean(item?.closedAt || item?.closed_at) || item?.state === "closed";
+  const counts = item?.counts || {};
+  const completed = safeNumber(counts.on_main) + safeNumber(counts.merged_other);
+  const total = safeNumber(item?.total, Object.values(counts).reduce((sum, count) => sum + safeNumber(count), 0));
+  return closed || /\b(done|complete|closed|finished)\b/.test(status) || (total > 0 && completed >= total);
+}
+
+function itemStatusLabel(item) {
+  if (!item) return "";
+  if (item.pill) return String(item.pill);
+  if (itemFinished(item)) return "Done";
+  const counts = item.counts || {};
+  const labels = [
+    ["review", "Review"],
+    ["building", "Building"],
+    ["landing", "Landing"],
+    ["on_integration", "On integration"],
+    ["not_started", "To do"],
+    ["on_main", "On main"],
+    ["merged_other", "Merged elsewhere"],
+  ];
+  return labels.find(([key]) => safeNumber(counts[key]) > 0)?.[1] || "To do";
+}
+
+function itemStatusStage(item) {
+  const status = itemStatusLabel(item).toLowerCase();
+  if (/\b(done|complete|closed|finished|on main)\b/.test(status)) return "stage-main";
+  if (/integration|release candidate/.test(status)) return "stage-integration";
+  if (/landing/.test(status)) return "stage-landing";
+  if (/review|needs you|decision/.test(status)) return "stage-review";
+  if (/build|progress|active/.test(status)) return "stage-building";
+  if (/to do|not started|queued/.test(status)) return "stage-none";
+  const counts = item?.counts || {};
+  return STAGES.find(([key]) => safeNumber(counts[key]) > 0)?.[2] || "stage-none";
+}
+
+function queueIssueRank() {
+  const order = [
+    ...valuesOf(state?.snapshot?.queue?.todo),
+    ...valuesOf(state?.snapshot?.queue?.inProgress),
+    ...valuesOf(state?.snapshot?.queue?.done),
+  ].map((value) => Number(typeof value === "object" && value !== null ? value.number ?? value.issue : value));
+  return new Map(order.map((number, index) => [number, index]));
+}
+
+function itemsForMilestone(milestone) {
+  const rank = queueIssueRank();
+  return valuesOf(state?.snapshot?.items)
+    .map((item, index) => ({ item, index }))
+    .filter(({ item }) => Number(item.milestone) === Number(milestone.number))
+    .sort((left, right) => {
+      const leftFinished = itemFinished(left.item);
+      const rightFinished = itemFinished(right.item);
+      if (leftFinished !== rightFinished) return leftFinished ? 1 : -1;
+      const leftRank = rank.get(Number(left.item.number));
+      const rightRank = rank.get(Number(right.item.number));
+      if (leftRank !== undefined || rightRank !== undefined) {
+        if (leftRank === undefined) return 1;
+        if (rightRank === undefined) return -1;
+        if (leftRank !== rightRank) return leftRank - rightRank;
+      }
+      return left.index - right.index;
+    })
+    .map(({ item }) => item);
+}
+
 function statusClass(value) {
   const status = String(value || "").toLowerCase();
   if (status.includes("done") || status === "closed") return "done";
@@ -387,7 +538,9 @@ function milestoneDependentItemCount(number) {
 function attentionCard(title, kind) {
   const card = node("article", null, "attention-card");
   append(card, "span", kind, `kind-chip ${kind === "New" ? "new" : kind === "Conversation" ? "thread" : ""}`.trim());
-  append(card, "h3", title);
+  const heading = append(card, "h3");
+  if (title instanceof Node) heading.append(title);
+  else heading.textContent = String(title ?? "");
   return card;
 }
 
@@ -395,7 +548,9 @@ function attentionLabeledRow(parent, label, value) {
   if (value === undefined || value === null || value === "") return null;
   const row = append(parent, "div", null, "attention-labeled-row");
   append(row, "span", label, "label");
-  append(row, "span", value);
+  const content = append(row, "span");
+  if (value instanceof Node) content.append(value);
+  else content.textContent = String(value);
   return row;
 }
 
@@ -416,13 +571,15 @@ function renderAttention() {
     if (ask.issue) {
       const matching = itemByNumber(ask.issue);
       const milestone = matching ? milestoneByNumber(matching.milestone) : milestoneByNumber(ask.issue);
-      const issueUrl = matching?.url || milestone?.url;
-      const issueTitle = matching?.title || milestone?.title || `Issue #${ask.issue}`;
+      const record = matching || milestone || null;
       const issueLine = append(card, "p", null, "meta");
       issueLine.append(document.createTextNode("Issue: "));
-      issueLine.append(safeLink(issueUrl, `#${ask.issue} ${issueTitle}`, "meta"));
+      issueLine.append(record ? githubRecordLink(record) : node("span", `#${ask.issue} Issue #${ask.issue}`, "issue-reference"));
       if (milestone) {
-        attentionLabeledRow(card, "Holds up", `${milestone.title} and ${milestoneDependentItemCount(milestone.number)} items waiting on it.`);
+        const holds = document.createDocumentFragment();
+        holds.append(githubRecordLink(milestone, { kind: "milestone" }));
+        holds.append(document.createTextNode(` and ${milestoneDependentItemCount(milestone.number)} items waiting on it.`));
+        attentionLabeledRow(card, "Holds up", holds);
       }
     }
     if (valuesOf(ask.options).length) {
@@ -438,7 +595,8 @@ function renderAttention() {
 
   for (const thread of threads) {
     const number = threadItemNumber(thread);
-    const title = thread.anchor?.label || (Number.isFinite(number) ? itemName(number) : "A conversation");
+    const record = Number.isFinite(number) ? issueRecordByNumber(number) : null;
+    const title = record ? githubRecordLink(record) : thread.anchor?.label || (Number.isFinite(number) ? itemName(number) : "A conversation");
     const card = attentionCard(title, "Conversation");
     if (thread.anchor) card.dataset.anchor = JSON.stringify(thread.anchor);
     const last = messageList(thread).at(-1);
@@ -454,8 +612,8 @@ function renderAttention() {
   }
 
   for (const item of blockerFixes) {
-    const card = attentionCard(item.title, "Blocker fix");
-    append(card, "p", `Issue #${item.number} was added to unblock other work.`, "meta");
+    const card = attentionCard(githubRecordLink(item), "Blocker fix");
+    append(card, "p", "Added to unblock other work.", "meta");
     anchorElement(card, "item", Number(item.number), null, item.title);
     const acknowledge = makeButton("Acknowledge", "button");
     acknowledge.addEventListener("click", () => acknowledgeAddition(`item:${item.number}`, acknowledge));
@@ -466,7 +624,8 @@ function renderAttention() {
   const remainingAdditions = additions.filter((number) => !acknowledged(number));
   if (remainingAdditions.length) {
     const card = attentionCard(`${remainingAdditions.length} new item${remainingAdditions.length === 1 ? "" : "s"} need a look`, "New");
-    append(card, "p", remainingAdditions.map((number) => `#${number} ${itemName(number)}`).join(" · "), "meta");
+    const list = append(card, "p", null, "meta new-item-list");
+    appendReferences(list, remainingAdditions, { separator: " · " });
     const acknowledge = makeButton("Acknowledge all", "button");
     acknowledge.addEventListener("click", () => acknowledgeAll(acknowledge));
     card.append(acknowledge);
@@ -494,19 +653,22 @@ function renderWatchCard(kind, signal) {
   const number = watchNumber(signal);
   const item = Number.isFinite(number) ? itemByNumber(number) : null;
   const lane = record.name || item?.lane || "";
-  const title = record.title || item?.title || (Number.isFinite(number) ? itemName(number) : "Roadmap signal");
+  const title = item?.title || record.title || (Number.isFinite(number) ? itemName(number) : "Roadmap signal");
   const note = Number.isFinite(number) ? noteFor(number) : {};
   const card = append($("#watch-list"), "article", null, "watch-card");
   anchorElement(card, "watch", Number.isFinite(number) ? number : null, null, title);
   append(card, "span", kind, "watch-kind");
-  append(card, "h3", title);
+  const heading = append(card, "h3");
+  if (item) heading.append(githubRecordLink(item));
+  else heading.textContent = title;
   const blocked = watchBlockedText(note);
-  if (blocked) anchorElement(detailLine(card, "Blocked by", blocked, "watch-detail"), "blocker", Number.isFinite(number) ? number : null, null, `Blocked by: ${blocked}`);
+  if (blocked) anchorElement(detailLine(card, "Blocked by", richIssueText(blocked)), "blocker", Number.isFinite(number) ? number : null, null, `Blocked by: ${blocked}`);
   const nextText = record.nextStep || note.next || "No next step recorded.";
-  anchorElement(detailLine(card, "Next step", nextText, "watch-detail"), "next", Number.isFinite(number) ? number : null, null, `Next step: ${nextText}`);
+  anchorElement(detailLine(card, "Next step", richIssueText(nextText)), "next", Number.isFinite(number) ? number : null, null, `Next step: ${nextText}`);
   const refs = append(card, "div", null, "watch-refs");
-  if (Number.isFinite(number)) {
-    refs.append(safeLink(item?.url, `#${number} ${item?.title || record.title || itemName(number)}`));
+  if (Number.isFinite(Number(record.pr))) {
+    const pr = valuesOf(state.snapshot.prs).find((candidate) => Number(candidate.number) === Number(record.pr));
+    if (pr) refs.append(githubRecordLink(pr, { kind: "pull", anchor: { kind: "watch", issue: number, label: title } }));
   }
   if (lane && lane !== title) append(refs, "span", lane, "watch-lane");
 }
@@ -548,7 +710,11 @@ function renderLanes() {
     anchorElement(row, "lane", Number(itemNumber) || null, null, lane.name || "Lane");
     append(row, "span", lane.name || "Lane", "lane-name");
     row.append(pill(lane.pill || (lane.item ? "Active" : "Idle")));
-    append(row, "span", itemNumber ? `#${itemNumber} ${itemName(itemNumber)}` : "No open item");
+    const current = append(row, "span", null, "lane-current-item");
+    if (itemNumber) {
+      const item = itemByNumber(itemNumber);
+      current.append(item ? githubRecordLink(item) : node("span", `#${itemNumber} ${itemName(itemNumber)}`, "issue-reference"));
+    } else current.textContent = "No open item";
   }
 }
 
@@ -560,21 +726,29 @@ function milestoneRows(milestone) {
   if (/^no blocker recorded\.?$/i.test(String(blocked || "").trim())) blocked = "";
   if (!blocked) {
     const blockedItems = valuesOf(state.snapshot.items).filter((item) => Number(item.milestone) === Number(milestone.number) && issueRefs(item.blockers).length);
-    if (blockedItems.length) blocked = blockedItems.map((item) => `${item.title} waits on ${issueRefs(item.blockers).map((number) => `#${number} ${itemName(number)}`).join(", ")}`).join("; ");
+    if (blockedItems.length) {
+      blocked = document.createDocumentFragment();
+      blockedItems.forEach((item, index) => {
+        if (index) blocked.append(document.createTextNode("; "));
+        blocked.append(githubRecordLink(item));
+        blocked.append(document.createTextNode(" waits on "));
+        blocked.append(referenceFragment(issueRefs(item.blockers), { separator: ", " }));
+      });
+    }
   }
-  if (milestone.kind !== "gate" && milestone.charter?.unlockedBy) rows.push(["Unlocked by", milestone.charter.unlockedBy, ""]);
-  if (blocked) rows.push(["Blocked by", blocked, "blocked"]);
+  if (milestone.kind !== "gate" && milestone.charter?.unlockedBy) rows.push(["Unlocked by", richIssueText(milestone.charter.unlockedBy), ""]);
+  if (blocked) rows.push(["Blocked by", typeof blocked === "string" ? richIssueText(blocked) : blocked, "blocked"]);
   if (milestone.kind === "gate") {
-    const upstream = issueRefs(milestone.waitsOn).map((number) => milestoneName(number));
-    if (upstream.length) rows.push(["Waits on", upstream.join(" · "), "waiting"]);
+    const upstream = issueRefs(milestone.waitsOn);
+    if (upstream.length) rows.push(["Waits on", referenceFragment(upstream, { kind: "milestone" }), "waiting"]);
   }
   const ageText = age(note.updatedAt);
-  rows.push(["Next step", `${note.next || "No next step recorded."}${ageText ? ` (${ageText})` : ""}`, "next"]);
+  rows.push(["Next step", richIssueText(`${note.next || "No next step recorded."}${ageText ? ` (${ageText})` : ""}`), "next"]);
   return rows;
 }
 
 function relatedAttentionCount(milestone) {
-  const itemNumbers = new Set(valuesOf(milestone.items).map(Number));
+  const itemNumbers = new Set(itemsForMilestone(milestone).map((item) => Number(item.number)));
   const asks = valuesOf(state.snapshot.asks).filter((ask) => ask.awaiting && (Number(ask.issue) === Number(milestone.number) || itemNumbers.has(Number(ask.issue))));
   const additions = valuesOf(state.snapshot.changes?.added).filter((value) => {
     const number = Number(typeof value === "object" ? value.number ?? value.issue : value);
@@ -589,15 +763,17 @@ function addMapLabelRows(parent, milestone) {
     const row = labelledRow(label, value, style);
     if (row) {
       const kind = label === "Blocked by" ? "blocker" : label === "Next step" ? "next" : "milestone";
-      anchorElement(row, kind, Number(milestone.number), null, `${label}: ${value}`);
+      anchorElement(row, kind, Number(milestone.number), null, label);
       parent.append(row);
     }
   }
 }
 
 function makeGateCard(milestone, position) {
-  const card = node("button", null, "map-card gate-card");
-  card.type = "button";
+  const card = node("article", null, "map-card gate-card");
+  card.tabIndex = 0;
+  card.setAttribute("role", "group");
+  card.setAttribute("aria-label", `Gate ${issueLabel(milestone)}. Press Enter or Space to open details.`);
   anchorElement(card, "milestone", Number(milestone.number), null, milestone.title);
   card.dataset.milestone = String(milestone.number);
   card.dataset.column = String(safeNumber(milestone.column));
@@ -605,13 +781,23 @@ function makeGateCard(milestone, position) {
   card.style.left = `${position.left}px`;
   card.style.top = `${position.top}px`;
   card.style.width = `${position.width}px`;
-  card.addEventListener("click", () => showDrill(Number(milestone.number)));
+  card.addEventListener("click", (event) => {
+    if (event.target instanceof Element && event.target.closest("a, button")) return;
+    showDrill(Number(milestone.number));
+  });
+  card.addEventListener("keydown", (event) => {
+    if (event.target !== card || !["Enter", " "].includes(event.key)) return;
+    event.preventDefault();
+    showDrill(Number(milestone.number));
+  });
   const head = append(card, "div", null, "map-card-head");
   append(head, "span", milestone.kind || "Gate", "kind");
   head.append(pill(milestone.pill));
-  append(card, "h3", milestone.title);
+  const title = append(card, "h3");
+  title.append(githubRecordLink(milestone, { kind: "milestone" }));
   card.append(stageBar(milestone));
   append(card, "div", `${safeNumber(milestone.counts?.on_main)} of ${safeNumber(milestone.total)} entries on main`, "map-count");
+  addMapIssueList(card, milestone);
   addMapLabelRows(card, milestone);
   addMapBadges(card, milestone);
   return card;
@@ -627,8 +813,10 @@ function addMapBadges(parent, milestone) {
 }
 
 function makeMilestoneBar(milestone, position) {
-  const button = node("button", null, `map-card milestone-bar ${milestone.kind === "stretch" ? "stretch" : ""}`.trim());
-  button.type = "button";
+  const button = node("article", null, `map-card milestone-bar ${milestone.kind === "stretch" ? "stretch" : ""}`.trim());
+  button.tabIndex = 0;
+  button.setAttribute("role", "group");
+  button.setAttribute("aria-label", `${milestone.kind === "workstream" ? "Workstream" : "Stretch"} ${issueLabel(milestone)}. Press Enter or Space to open details.`);
   anchorElement(button, "milestone", Number(milestone.number), null, milestone.title);
   button.dataset.milestone = String(milestone.number);
   button.dataset.span = valuesOf(milestone.span).map((value) => safeNumber(value)).join(",");
@@ -636,16 +824,61 @@ function makeMilestoneBar(milestone, position) {
   button.style.left = `${position.left}px`;
   button.style.top = `${position.top}px`;
   button.style.width = `${position.width}px`;
-  button.addEventListener("click", () => showDrill(Number(milestone.number)));
+  button.addEventListener("click", (event) => {
+    if (event.target instanceof Element && event.target.closest("a, button")) return;
+    showDrill(Number(milestone.number));
+  });
+  button.addEventListener("keydown", (event) => {
+    if (event.target !== button || !["Enter", " "].includes(event.key)) return;
+    event.preventDefault();
+    showDrill(Number(milestone.number));
+  });
   const top = append(button, "div", null, "map-card-head");
   append(top, "span", milestone.kind === "workstream" ? "Workstream" : "Stretch", "kind");
   top.append(pill(milestone.pill));
-  append(button, "h3", milestone.title);
+  const title = append(button, "h3");
+  title.append(githubRecordLink(milestone, { kind: "milestone" }));
   button.append(stageBar(milestone));
   append(button, "div", `${safeNumber(milestone.counts?.on_main)} of ${safeNumber(milestone.total)} entries on main`, "map-count");
+  addMapIssueList(button, milestone);
   addMapLabelRows(button, milestone);
   addMapBadges(button, milestone);
   return button;
+}
+
+function addMapIssueList(card, milestone) {
+  const items = itemsForMilestone(milestone);
+  const list = append(card, "div", null, "map-issue-list");
+  const expanded = printMode || expandedMapCards.has(Number(milestone.number));
+  const visibleCount = expanded ? items.length : Math.min(items.length, 8);
+  const rows = items.map((item, index) => {
+    const row = append(list, "div", null, "map-issue-row");
+    row.dataset.item = String(item.number);
+    const statusLabel = itemStatusLabel(item);
+    const mark = append(row, "span", null, `map-issue-status ${itemStatusStage(item)}`);
+    mark.setAttribute("role", "img");
+    mark.setAttribute("aria-label", `Status: ${statusLabel}`);
+    mark.title = statusLabel;
+    row.append(githubRecordLink(item));
+    append(row, "span", statusLabel, "issue-status-label");
+    if (index >= visibleCount) row.hidden = true;
+    return row;
+  });
+  if (!printMode && items.length > 8 && !expanded) {
+    const showAll = makeButton(`Show all ${items.length} issues`, "map-issue-toggle");
+    showAll.addEventListener("click", () => {
+      expandedMapCards.add(Number(milestone.number));
+      const scroll = $("#map-scroll");
+      const top = scroll.scrollTop;
+      const left = scroll.scrollLeft;
+      renderMapContents();
+      scroll.scrollTop = top;
+      scroll.scrollLeft = left;
+      syncAnchorTabStops();
+      decorateConversationBadges();
+    });
+    list.append(showAll);
+  }
 }
 
 function renderLegend() {
@@ -978,8 +1211,8 @@ function strategyContent() {
   }
   const columns = append(host, "div", null, "strategy-content");
   const ranking = append(columns, "ol");
-  for (const goal of valuesOf(strategy.ranking)) append(ranking, "li", goal);
-  append(columns, "p", strategy.direction || "No direction paragraph is recorded.");
+  for (const goal of valuesOf(strategy.ranking)) append(ranking, "li").append(richIssueText(goal));
+  append(columns, "p").append(richIssueText(strategy.direction || "No direction paragraph is recorded."));
   append(host, "p", `Last changed ${formatTime(strategy.updatedAt)}${strategy.approvedBy ? ` · approved by ${strategy.approvedBy}` : ""}.`, "strategy-meta");
 }
 
@@ -993,11 +1226,8 @@ function queueRecord(value) {
 function queueItemCell(row) {
   const td = node("td");
   const item = itemByNumber(row.number);
-  const title = node("a", `#${row.number} ${item?.title || `Issue #${row.number}`}`, "issue-title");
-  if (item?.url) {
-    const link = safeLink(item.url, `#${row.number} ${item.title}`, "issue-title");
-    td.append(link);
-  } else td.append(title);
+  const title = append(td, "span", null, "issue-title");
+  title.append(item ? githubRecordLink(item) : node("span", issueLabel(null, row.number), "issue-reference"));
   append(td, "div", item?.lane ? `Lane: ${item.lane}` : "Lane not set", "sub");
   return td;
 }
@@ -1006,14 +1236,19 @@ function milestoneChip(item) {
   const milestone = item ? milestoneByNumber(item.milestone) : null;
   const kind = milestone?.kind || "gate";
   const style = kind === "workstream" ? "workstream" : kind === "stretch" ? "stretch" : "";
-  return node("span", milestone ? milestone.title : item?.milestone ? `Milestone #${item.milestone}` : "No milestone", `milestone-chip ${style}`.trim());
+  const chip = node("span", null, `milestone-chip ${style}`.trim());
+  if (milestone) chip.append(githubRecordLink(milestone, { kind: "milestone" }));
+  else chip.textContent = item?.milestone ? `Milestone #${item.milestone}` : "No milestone";
+  return chip;
 }
 
 function detailLine(parent, label, value, className = "") {
   if (value === undefined || value === null || value === "") return;
   const row = append(parent, "div", null, `detail-row ${className}`.trim());
   append(row, "span", label, "label");
-  append(row, "span", value);
+  const content = append(row, "span");
+  if (value instanceof Node) content.append(value);
+  else content.textContent = String(value);
   return row;
 }
 
@@ -1021,12 +1256,13 @@ function renderQueueDetails(parent, item, section, placement) {
   const note = item ? noteFor(item.number) : {};
   if (section === "todo") {
     if (placement.moved) {
-      detailLine(parent, "Moved", `“${placement.reason}”`, "moved-detail");
+      detailLine(parent, "Moved", richIssueText(`“${placement.reason}”`), "moved-detail");
     } else {
-      detailLine(parent, "Why here", placement.reason);
+      detailLine(parent, "Why here", richIssueText(placement.reason));
     }
     if (placement.proposed) append(parent, "span", "Proposed place", "kind-chip new");
-    const next = detailLine(parent, "Goes to", note.next || "No next step recorded.");
+    const nextText = note.next || "No next step recorded.";
+    const next = detailLine(parent, "Goes to", richIssueText(nextText));
     if (next && item) anchorElement(next, "next", Number(item.number), null, `Next step: ${note.next || "No next step recorded."}`);
     return;
   }
@@ -1034,12 +1270,13 @@ function renderQueueDetails(parent, item, section, placement) {
     detailLine(parent, "Result", item?.closedAt ? `Closed ${formatTime(item.closedAt)}` : "Complete");
     return;
   }
-  const blockers = issueRefs(item?.blockers).map((number) => `#${number} ${itemName(number)}`).join(" · ");
+  const blockers = issueRefs(item?.blockers);
   if (placement.proposed) append(parent, "span", "Proposed place", "kind-chip new");
-  if (blockers) anchorElement(detailLine(parent, "Blocked by", blockers), "blocker", Number(item?.number), null, `Blocked by: ${blockers}`);
+  if (blockers.length) anchorElement(detailLine(parent, "Blocked by", referenceFragment(blockers)), "blocker", Number(item?.number), null, `Blocked by: ${blockers.map((number) => `#${number} ${itemName(number)}`).join(" · ")}`);
   const milestone = milestoneByNumber(item?.milestone);
-  if (milestone && issueRefs(milestone.waitsOn).length) detailLine(parent, "Waits on", issueRefs(milestone.waitsOn).map(milestoneName).join(" · "));
-  const next = detailLine(parent, "Next step", note.next || "No next step recorded.");
+  if (milestone && issueRefs(milestone.waitsOn).length) detailLine(parent, "Waits on", referenceFragment(issueRefs(milestone.waitsOn), { kind: "milestone" }));
+  const nextText = note.next || "No next step recorded.";
+  const next = detailLine(parent, "Next step", richIssueText(nextText));
   if (next && item) anchorElement(next, "next", Number(item.number), null, `Next step: ${note.next || "No next step recorded."}`);
 }
 
@@ -1067,7 +1304,7 @@ function renderQueue() {
       const item = itemByNumber(placement.number);
       anchorElement(row, "queue", Number(placement.number), null, item?.title || `Issue #${placement.number}`);
       const status = append(row, "td", null);
-      status.append(pill(item?.pill || (key === "done" ? "Done" : key === "in-progress" ? "In progress" : "To do")));
+      status.append(pill(itemStatusLabel(item) || (key === "done" ? "Done" : key === "in-progress" ? "In progress" : "To do")));
       if (edge) append(status, "span", key === "todo" ? "Next to assign" : "Closest to done", "edge-tag");
       row.append(queueItemCell(placement));
       const milestoneCell = append(row, "td", null);
@@ -1102,20 +1339,60 @@ function outcomeText(decision) {
   return "";
 }
 
+function outcomeContent(decision) {
+  const content = document.createDocumentFragment();
+  if (!decision) return content;
+  if (decision.action === "approve") {
+    content.append(document.createTextNode("Approved into "));
+    content.append(issueLinkForNumber(decision.milestone, { kind: "milestone" }));
+  } else if (decision.action === "park" && decision.until !== "planning") {
+    content.append(document.createTextNode("Parked until "));
+    content.append(issueLinkForNumber(decision.until, { kind: "milestone" }));
+  } else content.append(document.createTextNode(outcomeText(decision)));
+  return content;
+}
+
+function milestoneReferenceLink(number) {
+  const milestone = milestoneByNumber(number);
+  if (!milestone) return node("span", `#${number}`, "issue-reference");
+  return githubRecordLink(milestone, { kind: "milestone" });
+}
+
+function destinationContent(value) {
+  const match = String(value || "").match(/\bmilestone\s+#?(\d+)\b/i);
+  if (!match) return node("span", value || "Planning");
+  const content = document.createDocumentFragment();
+  content.append(document.createTextNode(String(value).slice(0, match.index)));
+  content.append(milestoneReferenceLink(Number(match[1])));
+  content.append(document.createTextNode(String(value).slice(match.index + match[0].length)));
+  return content;
+}
+
 function renderProposal(item, origin) {
   const details = node("article", null, "proposal");
   anchorElement(details, "proposal", Number(item.number), null, item.title);
   details.dataset.proposedItem = String(item.number);
   const summary = append(details, "header", null, "proposal-header");
   const summaryText = append(summary, "span", null, "proposal-summary");
-  append(summaryText, "b", item.title);
-  append(summaryText, "span", `#${item.number} · ${origin}`, "sub");
+  const title = append(summaryText, "b");
+  title.append(githubRecordLink(item, { anchor: { kind: "proposal", issue: item.number, label: item.title } }));
+  const originLine = append(summaryText, "span", null, "sub");
+  if (item.parent) {
+    originLine.append(document.createTextNode("Added under "));
+    originLine.append(milestoneReferenceLink(item.parent));
+  } else if (item.milestone) {
+    originLine.append(document.createTextNode("Suggested for "));
+    originLine.append(milestoneReferenceLink(item.milestone));
+  } else originLine.textContent = "Recently added";
   summary.append(node("span", "Proposed", "kind-chip new"));
   const currentThread = proposalThread(item.number);
   if (printMode && !messageList(currentThread).length) return details;
   const body = append(details, "div", null, "proposal-body");
-  const recorded = outcomeText(recordedOutcome(item.number));
-  if (recorded) append(body, "p", recorded, "proposal-outcome");
+  const recordedDecision = recordedOutcome(item.number);
+  if (recordedDecision) {
+    const outcome = append(body, "p", null, "proposal-outcome");
+    outcome.append(outcomeContent(recordedDecision));
+  }
   const thread = append(body, "section", null, "proposal-thread");
   renderInlineThread(currentThread, thread, item.proposerName || item.proposer?.name || item.proposer || "");
   if (!messageList(currentThread).length) {
@@ -1162,9 +1439,15 @@ function renderProposed() {
     const row = append(parked, "div", null, "parked-row");
     const item = record.item;
     anchorElement(row, "proposal", Number(record.number), null, item?.title || `Issue #${record.number}`);
-    append(row, "span", item ? `#${item.number} ${item.title}` : `Issue #${record.number}`, "issue-title");
-    const status = outcomeText(recordedOutcome(record.number)) || `Waiting for: ${destinationLabel(record.until)}`;
-    append(row, "span", status);
+    const issueTitle = append(row, "span", null, "issue-title");
+    issueTitle.append(item ? githubRecordLink(item, { anchor: { kind: "proposal", issue: record.number, label: item.title } }) : node("span", issueLabel(null, record.number), "issue-reference"));
+    const status = append(row, "span");
+    const decision = recordedOutcome(record.number);
+    if (decision) status.append(outcomeContent(decision));
+    else {
+      status.append(document.createTextNode("Waiting for: "));
+      status.append(destinationContent(record.until));
+    }
     const actions = append(row, "div", null, "parked-actions");
     const comment = makeButton("Comment", "button");
     comment.addEventListener("click", () => {
@@ -1182,17 +1465,23 @@ function itemEntryRow(item, entry, milestoneNumber) {
   append(row, "span", entry.id ?? 0, "num");
   const text = append(row, "span", entry.text || "");
   if (entry.blocker) {
-    const blocker = typeof entry.blocker === "object" ? entry.blocker.title || entry.blocker.text || entry.blocker.number : entry.blocker;
-    const blockerLine = append(text, "span", ` Blocked by ${blocker}`, "sub");
-    anchorElement(blockerLine, "blocker", Number(item.number), Number(entry.id), `Blocked by ${blocker}`);
+    const blockerLine = append(text, "span", null, "sub");
+    blockerLine.append(document.createTextNode(" Blocked by "));
+    if (typeof entry.blocker === "object" && entry.blocker !== null && Number.isFinite(Number(entry.blocker.number))) {
+      const blocker = issueRecordByNumber(entry.blocker.number) || entry.blocker;
+      blockerLine.append(githubRecordLink(blocker));
+    } else if (Number.isFinite(Number(entry.blocker)) && String(entry.blocker).trim() !== "") {
+      blockerLine.append(issueLinkForNumber(entry.blocker));
+    } else blockerLine.append(richIssueText(typeof entry.blocker === "object" ? entry.blocker.title || entry.blocker.text || "" : entry.blocker));
+    anchorElement(blockerLine, "blocker", Number(item.number), Number(entry.id), "Blocked by issue");
   }
   append(row, "span", entry.stage || "not started", `pill ${statusClass(entry.stage)}`);
   const prs = append(row, "span");
   for (const number of valuesOf(entry.prs)) {
     const pr = valuesOf(state.snapshot.prs).find((candidate) => Number(candidate.number) === Number(number));
     if (prs.childElementCount) prs.append(document.createTextNode(" · "));
-    if (pr?.url) prs.append(safeLink(pr.url, `PR #${number}`));
-    else prs.append(document.createTextNode(`PR #${number}`));
+    if (pr) prs.append(githubRecordLink(pr, { kind: "pull", anchor: { kind: "entry", issue: item.number, entry: entry.id, label: entry.text || `Entry ${entry.id}` } }));
+    else prs.append(node("span", `PR #${number}`, "issue-reference"));
   }
   const actions = append(row, "span", null, "entry-actions");
   actions.dataset.decisionIssue = String(item.number);
@@ -1220,24 +1509,27 @@ function itemEntryRow(item, entry, milestoneNumber) {
 function renderDrillItems(milestone) {
   const host = $("#drill-items");
   host.replaceChildren();
-  const items = valuesOf(state.snapshot.items).filter((item) => Number(item.milestone) === Number(milestone.number));
+  const items = itemsForMilestone(milestone);
   $("#drill-item-count").textContent = String(items.length);
   for (const item of items) {
     const row = append(host, "tr", null, "item-row");
+    row.dataset.item = String(item.number);
     anchorElement(row, "item", Number(item.number), null, item.title);
     const itemCell = append(row, "td");
-    const toggle = append(itemCell, "button", `#${item.number} ${item.title}`, "item-toggle");
+    itemCell.append(githubRecordLink(item));
+    const toggle = append(itemCell, "button", "Entries", "item-toggle");
     toggle.type = "button";
-    append(itemCell, "div", item.pill || item.approval || "", "sub");
+    toggle.setAttribute("aria-label", `Show entries for ${issueLabel(item)}`);
+    append(itemCell, "div", itemStatusLabel(item), "pill item-status");
     const lane = append(row, "td", item.lane || "Not assigned");
     lane.className = "sub";
     const progress = append(row, "td", null);
     progress.append(stageBar(item));
     const stateCell = append(row, "td");
-    const blockers = issueRefs(item.blockers).map((number) => `#${number} ${itemName(number)}`).join(" · ");
-    if (blockers) anchorElement(detailLine(stateCell, "Blocked by", blockers), "blocker", Number(item.number), null, `Blocked by: ${blockers}`);
+    const blockers = issueRefs(item.blockers);
+    if (blockers.length) anchorElement(detailLine(stateCell, "Blocked by", referenceFragment(blockers)), "blocker", Number(item.number), null, `Blocked by: ${blockers.map((number) => `#${number} ${itemName(number)}`).join(" · ")}`);
     const nextText = noteFor(item.number).next || "No next step recorded.";
-    anchorElement(detailLine(stateCell, "Next step", nextText), "next", Number(item.number), null, `Next step: ${nextText}`);
+    anchorElement(detailLine(stateCell, "Next step", richIssueText(nextText)), "next", Number(item.number), null, `Next step: ${nextText}`);
     const entryRow = append(host, "tr", null, "entries-row");
     entryRow.hidden = true;
     const entryCell = append(entryRow, "td");
@@ -1264,48 +1556,47 @@ function renderDrillItems(milestone) {
 function renderDrillAttention(milestone) {
   const host = $("#drill-attention");
   host.replaceChildren();
-  const itemNumbers = new Set(valuesOf(milestone.items).map(Number));
+  const milestoneItems = itemsForMilestone(milestone);
+  const itemNumbers = new Set(milestoneItems.map((item) => Number(item.number)));
   const asks = valuesOf(state.snapshot.asks).filter((ask) => ask.awaiting && (Number(ask.issue) === Number(milestone.number) || itemNumbers.has(Number(ask.issue))));
-  const items = valuesOf(state.snapshot.items).filter((item) => itemNumbers.has(Number(item.number)) && (["blocker_fix", "blocker-fix"].includes(item.approval) || !acknowledged(item.number)));
+  const items = milestoneItems.filter((item) => ["blocker_fix", "blocker-fix"].includes(item.approval) || !acknowledged(item.number));
   for (const ask of asks) {
     const card = append(host, "div", null, "aside-card");
     append(card, "b", ask.title || "Decision needed");
     append(card, "p", ask.question || "A decision is waiting.");
+    if (ask.issue) {
+      const issue = append(card, "p", null, "meta");
+      issue.append(document.createTextNode("Issue: "));
+      issue.append(issueLinkForNumber(ask.issue));
+    }
   }
   for (const item of items) {
     const card = append(host, "div", null, "aside-card");
-    append(card, "b", item.title);
-    append(card, "p", `#${item.number} · ${item.approval || "New item"}`);
+    const title = append(card, "b");
+    title.append(githubRecordLink(item));
+    append(card, "p", item.approval || "New item");
   }
   if (!host.childElementCount) append(host, "p", "No milestone-specific decisions are waiting.", "meta");
 }
 
 function renderDrill(milestone) {
   $("#drill-error").hidden = true;
-  $("#drill-title").textContent = milestone.title;
-  anchorElement($("#drill-title"), "milestone", Number(milestone.number), null, milestone.title);
+  const title = $("#drill-title");
+  title.replaceChildren(githubRecordLink(milestone, { kind: "milestone" }));
   $("#drill-kind").textContent = milestone.kind || "Milestone";
   const drillPill = $("#drill-pill");
   drillPill.replaceWith(pill(milestone.pill));
   const newPill = $("#drill-view .drill-heading .pill");
   newPill.id = "drill-pill";
-  const link = $("#drill-link");
-  if (milestone.url) {
-    const safe = safeLink(milestone.url, "Open milestone ↗");
-    if (safe instanceof HTMLAnchorElement) {
-      link.href = safe.href;
-      link.hidden = false;
-    } else link.hidden = true;
-  } else link.hidden = true;
   const rowHost = $("#drill-rows");
   rowHost.replaceChildren();
-    for (const [label, value, style] of milestoneRows(milestone)) {
+  for (const [label, value, style] of milestoneRows(milestone)) {
     const row = labelledRow(label, value, style);
-      if (row) {
-        const kind = label === "Blocked by" ? "blocker" : label === "Next step" ? "next" : "milestone";
-        anchorElement(row, kind, Number(milestone.number), null, `${label}: ${value}`);
-        rowHost.append(row);
-      }
+    if (row) {
+      const kind = label === "Blocked by" ? "blocker" : label === "Next step" ? "next" : "milestone";
+      anchorElement(row, kind, Number(milestone.number), null, `${label} for ${milestone.title}`);
+      rowHost.append(row);
+    }
   }
   $("#charter-done").textContent = milestone.charter?.doneMeans || "Not recorded.";
   $("#charter-belongs").textContent = milestone.charter?.belongs || "Not recorded.";
@@ -1424,8 +1715,10 @@ function positionActionPopover() {
   const rect = currentPopoverAnchor.getBoundingClientRect();
   const width = Math.min(380, window.innerWidth - 24);
   const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
+  const height = currentPopover.offsetHeight;
   let top = rect.bottom + 8;
-  if (top + currentPopover.offsetHeight > window.innerHeight - 12) top = Math.max(12, rect.top - currentPopover.offsetHeight - 8);
+  if (top + height > window.innerHeight - 12) top = rect.top - height - 8;
+  top = Math.max(12, Math.min(top, Math.max(12, window.innerHeight - height - 12)));
   currentPopover.style.left = `${left}px`;
   currentPopover.style.top = `${top}px`;
   currentPopover.style.width = `${width}px`;
@@ -1553,6 +1846,11 @@ async function sendThreadReply(threadId, textarea, control, anchor = null) {
 function showConversationThread(thread, element, { replyText = "", error = "", focus = true, popoverScrollTop = 0, messagesScrollTop = 0 } = {}) {
   if (!thread || !element) return;
   const popover = showActionPopover(element, thread.anchor?.label || "Conversation", (host) => {
+    const record = issueRecordByNumber(threadItemNumber(thread));
+    if (record) {
+      const subject = append(host, "p", null, "popover-anchor-label conversation-subject");
+      subject.append(githubRecordLink(record));
+    }
     const messages = append(host, "div", null, "popover-messages");
     renderInlineThread(thread, messages);
     const reply = append(host, "textarea", null, "reply popover-text");
@@ -1641,7 +1939,15 @@ function renderConversations() {
   if (!open.length) append(host, "p", "No open conversations.", "meta");
   for (const thread of open) {
     const row = append(host, "div", null, "conversation-menu-row");
-    append(row, "span", `${thread.anchor?.label || "Conversation"} · ${messageList(thread).length} messages`);
+    const summary = append(row, "span");
+    const record = issueRecordByNumber(threadItemNumber(thread));
+    if (record) {
+      summary.append(githubRecordLink(record));
+      if (thread.anchor?.label && thread.anchor.label !== record.title)
+        summary.append(document.createTextNode(` · ${thread.anchor.label}`));
+    }
+    else summary.append(document.createTextNode(thread.anchor?.label || "Conversation"));
+    summary.append(document.createTextNode(` · ${messageList(thread).length} messages`));
     const openButton = makeButton("Open on the item", "text-button");
     openButton.addEventListener("click", () => {
       setConversationsPanelOpen(false);
@@ -1979,13 +2285,13 @@ function renderBriefing() {
     }
   }
   const progress = $("#briefing-progress");
-  progress.textContent = briefing.progress || "No progress summary has been written.";
+  progress.replaceChildren(richIssueText(briefing.progress || "No progress summary has been written."));
   anchorElement(progress, "briefing", null, null, "Progress");
   const focus = $("#briefing-focus");
-  focus.textContent = briefing.focus || "No current focus has been written.";
+  focus.replaceChildren(richIssueText(briefing.focus || "No current focus has been written."));
   anchorElement(focus, "briefing", null, null, "Focus");
   const scope = $("#briefing-scope");
-  scope.textContent = briefing.scope || "No scope changes have been written.";
+  scope.replaceChildren(richIssueText(briefing.scope || "No scope changes have been written."));
   anchorElement(scope, "briefing", null, null, "Scope changes");
 }
 
