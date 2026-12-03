@@ -480,7 +480,8 @@ Dry runs show every planned call for every issue and send no GitHub writes.
 Move and remove refuse milestone issues.
 Remove leaves the issue open, preserves its non-Ready-Room labels and child links, and never touches the board.
 The `plan start` command writes one JSON file outside Git and marks every row undecided.
-The `plan preview` command exits nonzero when it finds missing, closed, conflicting, or otherwise invalid planned records.
+The `plan preview` command exits nonzero when it finds missing issues or milestones, non-milestone milestone targets, conflicts, or other invalid planned records.
+Closed issues and closed targets appear in the report for information and do not make preview fail.
 The `plan apply` command stops at the first failed call, reports what ran and what was not attempted, and can be rerun to continue from live state.
 
 ### Membership plan format
@@ -561,7 +562,9 @@ ready-room plan apply --project trailhead --file "$XDG_CONFIG_HOME/trailhead-pla
 
 The starting plan includes all configured board rows and every issue with a `ready-room:` label.
 It does not approve or place any row, including a row present on the board.
-Preview reports undecided rows, board issues absent from the plan, missing and closed issues, parent and child links it will keep, parent conflicts, every planned call, and all errors.
+Preview reports undecided rows, board issues absent from the plan, missing issues, closed issues and targets, parent and child links it will keep, parent conflicts, every planned call, and all errors.
+An existing issue used as a milestone target must carry the configured milestone label, while a missing milestone issue is reported as missing.
+Closed issues with decisions are previewed like other issues, and closed milestone targets may still hold items.
 The plan must name existing milestone issues because milestone issue creation remains manual.
 An omitted row removes membership but leaves the issue open, keeps its other labels and child links, and does not write to the board.
 Malformed JSON or fields are refused with the line number and reason.

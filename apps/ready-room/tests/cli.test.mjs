@@ -111,6 +111,20 @@ test("guide prints unchanged and doctor reads without creating state", (t) => {
   assert.deepEqual(treeSnapshot(temporary), before);
 });
 
+test("fake GitHub exits like gh when a queried issue does not exist", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-fake-gh-missing-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const fixture = path.join(temporary, "fixture.json");
+  fs.writeFileSync(fixture, JSON.stringify({ issues: [], pullRequests: [], lanesByIssue: {} }) + "\n");
+  const query = "query ReadyRoomIssue($number: Int!) { repository(owner: \"example-org\", name: \"trailhead\") { issue(number: $number) { number } } }";
+  const result = spawnSync(process.execPath, [path.join(TEST_ROOT, "tests/fake-gh.mjs"), "api", "graphql", "-f", `query=${query}`, "-F", "number=99999999"], {
+    encoding: "utf8",
+    env: { ...process.env, READY_ROOM_FAKE_GH_FIXTURE: fixture },
+  });
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr.trim(), "Could not resolve to an Issue with the number of 99999999.");
+});
+
 test("installed guide works from outside its source checkout without creating state", (t) => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-install-"));
   t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));

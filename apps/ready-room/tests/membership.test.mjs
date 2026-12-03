@@ -6,7 +6,7 @@ import path from "node:path";
 import { planPlacement, planRemoval } from "../lib/decisions.mjs";
 import { createStartingPlan, parseMembershipPlan, previewMembershipPlan } from "../lib/membership-plan.mjs";
 import { membershipCommand, membershipPlanCommand } from "../lib/membership-commands.mjs";
-import { configFixture } from "./helpers.mjs";
+import { configFixture, fakeGhRun } from "./helpers.mjs";
 
 const repo = "example-org/trailhead";
 const now = () => new Date("2026-12-01T12:00:00.000Z");
@@ -175,6 +175,77 @@ test("plan preview reports every category, keeps an in-milestone parent, and ref
   assert(preview.errors.some((error) => /would create a parent cycle/.test(error.message)));
   assert(preview.errors.some((error) => /Create milestone issues manually/.test(error.message)));
   assert(preview.calls.some((row) => row.issue === 17 && row.kind === "omit"));
+});
+
+test("plan preview reports a GitHub missing-issue response as a row error", async (t) => {
+  const state = createState();
+  t.after(() => fs.rmSync(state.root, { recursive: true, force: true }));
+  const number = 99999999;
+  const planPath = path.join(state.root, "missing-issue-plan.json");
+  fs.writeFileSync(planPath, JSON.stringify({
+    version: 1, project: "Trailhead", repo,
+    issues: [{ number, decision: null }], omitted: [],
+  }, null, 2) + "\n");
+  const run = fakeGhRun({ issues: [], pullRequests: [], lanesByIssue: {} });
+  let stdout = "";
+  const status = await membershipPlanCommand("preview", { project: "trailhead", state: state.root, file: planPath, json: true }, {
+    run,
+    now,
+    writeStdout: (value) => { stdout += value; },
+    writeStderr() {},
+  });
+  const preview = JSON.parse(stdout);
+  assert.equal(status, 1);
+  assert.deepEqual(preview.missing, [number]);
+  assert.deepEqual(preview.errors, [{ issue: number, message: `Issue #${number} does not exist.` }]);
+});
+
+test("closed issues and targets stay informational and decided issues are placed", () => {
+  const config = configFixture();
+  const closedMilestone = milestone(2, [3]);
+  closedMilestone.state = "CLOSED";
+  const raw = { issues: [
+    milestone(1),
+    closedMilestone,
+    issue(3, { state: "CLOSED", parent: { number: 2 } }),
+    issue(10, { state: "CLOSED" }),
+    issue(11, { state: "CLOSED" }),
+    issue(12),
+  ], boardByIssue: {} };
+  const plan = parseMembershipPlan(JSON.stringify({
+    version: 1, project: config.name, repo: config.repo,
+    issues: [
+      { number: 10, decision: { kind: "approved", milestone: 2, scope: "fix", ref: "Roadmap" } },
+      { number: 11, decision: null },
+      { number: 12, decision: { kind: "approved", parent: 3, scope: "fix", ref: "Roadmap" } },
+    ],
+    omitted: [],
+  }), config);
+  const { preview } = previewMembershipPlan(plan, raw, config, { now });
+  assert.deepEqual(preview.closed, [2, 3, 10, 11]);
+  assert.deepEqual(preview.undecided, [11]);
+  assert.deepEqual(preview.errors, []);
+  assert(preview.calls.some((row) => row.issue === 10 && row.kind === "approved"));
+  assert(preview.calls.some((row) => row.issue === 12 && row.parent === 3));
+});
+
+test("existing non-milestone targets name the missing label instead of appearing missing", () => {
+  const config = configFixture();
+  const raw = { issues: [milestone(1), issue(2), issue(3), issue(4), issue(5)], boardByIssue: {} };
+  const plan = parseMembershipPlan(JSON.stringify({
+    version: 1, project: config.name, repo: config.repo,
+    issues: [
+      { number: 3, decision: { kind: "approved", milestone: 2, scope: "fix", ref: "Roadmap" } },
+      { number: 4, decision: { kind: "proposed", suggestedMilestone: 2 } },
+      { number: 5, decision: { kind: "approved", milestone: 99999999, scope: "fix", ref: "Roadmap" } },
+    ],
+    omitted: [],
+  }), config);
+  const { preview } = previewMembershipPlan(plan, raw, config, { now });
+  assert.deepEqual(preview.missing, [99999999]);
+  assert(preview.errors.some((error) => error.issue === 3 && /Issue #2 exists but is not a milestone issue.*ready-room:milestone/.test(error.message)));
+  assert(preview.errors.some((error) => error.issue === 4 && /Issue #2 exists but is not a milestone issue.*ready-room:milestone/.test(error.message)));
+  assert(preview.errors.some((error) => error.issue === 5 && error.message === "Milestone #99999999 does not exist. Create milestone issues manually before apply."));
 });
 
 test("malformed plans report a line and a reason", () => {

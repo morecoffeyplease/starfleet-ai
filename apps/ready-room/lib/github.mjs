@@ -146,10 +146,18 @@ async function request(run, queryName, query, variables, repo) {
     result = await run("gh", args, { encoding: "utf8", timeout: 30000, maxBuffer: 8 * 1024 * 1024 });
   } catch (error) {
     const detail = error.stderr || error.message || "gh exited unsuccessfully";
-    throw new Error(`${queryName} failed: ${String(detail).trim()}`);
+    const failure = new Error(`${queryName} failed: ${String(detail).trim()}`);
+    const missingIssue = queryName === "QUERY_ISSUE" && String(detail).match(/Could not resolve to an Issue with the number of (\d+)\.?/i);
+    if (missingIssue && Number(missingIssue[1]) === Number(variables.number)) failure.code = "GITHUB_ISSUE_NOT_FOUND";
+    throw failure;
   }
-  if (result?.status !== undefined && result.status !== 0)
-    throw new Error(`${queryName} failed: ${String(result.stderr || "gh exited unsuccessfully").trim()}`);
+  if (result?.status !== undefined && result.status !== 0) {
+    const detail = String(result.stderr || "gh exited unsuccessfully");
+    const failure = new Error(`${queryName} failed: ${detail.trim()}`);
+    const missingIssue = queryName === "QUERY_ISSUE" && detail.match(/Could not resolve to an Issue with the number of (\d+)\.?/i);
+    if (missingIssue && Number(missingIssue[1]) === Number(variables.number)) failure.code = "GITHUB_ISSUE_NOT_FOUND";
+    throw failure;
+  }
   let value;
   try { value = JSON.parse(outputText(result)); }
   catch (error) { throw new Error(`${queryName} returned invalid JSON: ${error.message}`); }

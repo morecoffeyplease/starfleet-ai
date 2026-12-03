@@ -153,6 +153,10 @@ function addError(errors, number, message) {
   errors.push({ issue: number ?? null, message });
 }
 
+function isClosed(issue) {
+  return String(issue?.state || "OPEN").toUpperCase() !== "OPEN";
+}
+
 function recordKeptChildLinks(preview, issue, omittedNumbers) {
   for (const child of issue.subIssues || []) {
     const number = Number(child);
@@ -193,11 +197,7 @@ export function previewMembershipPlan(plan, raw, config, options = {}) {
       addError(preview.errors, row.number, `Issue #${row.number} does not exist.`);
       continue;
     }
-    if (String(issue.state || "OPEN").toUpperCase() !== "OPEN") {
-      preview.closed.push(row.number);
-      addError(preview.errors, row.number, `Issue #${row.number} is closed.`);
-      continue;
-    }
+    if (isClosed(issue)) preview.closed.push(row.number);
     if (labelsOf(issue).has(milestoneLabel)) {
       if (row.decision?.kind === "omit" || row.decision?.kind === "approved" || row.decision?.kind === "investigate-only" || row.decision?.kind === "proposed")
         addError(preview.errors, row.number, `Issue #${row.number} is a milestone issue; milestone issues cannot be placed or removed by a membership plan.`);
@@ -222,9 +222,18 @@ export function previewMembershipPlan(plan, raw, config, options = {}) {
       continue;
     }
     if (decision.kind === "proposed") {
-      if (decision.suggestedMilestone && !milestoneByNumber.has(decision.suggestedMilestone)) {
-        addError(preview.errors, row.number, `Milestone #${decision.suggestedMilestone} does not exist. Create milestone issues manually before apply.`);
-        continue;
+      if (decision.suggestedMilestone) {
+        const suggestedMilestone = byNumber.get(decision.suggestedMilestone);
+        if (!suggestedMilestone) {
+          preview.missing.push(decision.suggestedMilestone);
+          addError(preview.errors, row.number, `Milestone #${decision.suggestedMilestone} does not exist. Create milestone issues manually before apply.`);
+          continue;
+        }
+        if (!milestoneByNumber.has(decision.suggestedMilestone)) {
+          addError(preview.errors, row.number, `Issue #${decision.suggestedMilestone} exists but is not a milestone issue. It lacks the "${milestoneLabel}" label.`);
+          continue;
+        }
+        if (isClosed(suggestedMilestone)) preview.closed.push(decision.suggestedMilestone);
       }
       const result = planProposal({ repo: config.repo, config, issue });
       const action = { number: row.number, kind: "proposed", operations: result.operations, expected: { proposed: true } };
@@ -238,10 +247,18 @@ export function previewMembershipPlan(plan, raw, config, options = {}) {
     }
 
     const targetNumber = intendedParent(decision, decision.milestone);
-    if (decision.milestone && !milestoneByNumber.has(decision.milestone)) {
-      preview.missing.push(decision.milestone);
-      addError(preview.errors, row.number, `Milestone #${decision.milestone} does not exist. Create milestone issues manually before apply.`);
-      continue;
+    if (decision.milestone) {
+      const milestone = byNumber.get(decision.milestone);
+      if (!milestone) {
+        preview.missing.push(decision.milestone);
+        addError(preview.errors, row.number, `Milestone #${decision.milestone} does not exist. Create milestone issues manually before apply.`);
+        continue;
+      }
+      if (!milestoneByNumber.has(decision.milestone)) {
+        addError(preview.errors, row.number, `Issue #${decision.milestone} exists but is not a milestone issue. It lacks the "${milestoneLabel}" label.`);
+        continue;
+      }
+      if (isClosed(milestone)) preview.closed.push(decision.milestone);
     }
     const target = byNumber.get(targetNumber);
     if (!target) {
@@ -249,11 +266,7 @@ export function previewMembershipPlan(plan, raw, config, options = {}) {
       addError(preview.errors, row.number, `Target issue #${targetNumber} does not exist.`);
       continue;
     }
-    if (String(target.state || "OPEN").toUpperCase() !== "OPEN") {
-      preview.closed.push(targetNumber);
-      addError(preview.errors, row.number, `Target issue #${targetNumber} is closed.`);
-      continue;
-    }
+    if (isClosed(target)) preview.closed.push(targetNumber);
     const targetIsMilestone = labelsOf(target).has(milestoneLabel);
     let targetMilestone = targetIsMilestone ? targetNumber : nearestMilestone(targetNumber, parents, byNumber, milestoneLabel);
     if (!targetMilestone) {

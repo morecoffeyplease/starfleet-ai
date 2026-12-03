@@ -1529,6 +1529,7 @@ function renderProposed() {
   });
   $("#proposed-tab-count").textContent = String(proposedItems.length);
   if (!unplacedItems.length) append(unplaced, "p", "No approved items are waiting for a milestone.", "meta");
+  else append(unplaced, "p", "These issues are approved but not yet under a milestone, so they are not in the Queue or offered to a lane.", "meta");
   for (const item of unplacedItems) {
     const row = append(unplaced, "div", null, "parked-row unplaced-row");
     anchorElement(row, "proposal", Number(item.number), null, item.title || `Issue #${item.number}`);
@@ -1538,7 +1539,8 @@ function renderProposed() {
     const facts = [`${item.approval === "investigate_only" ? "Investigate-only" : "Approved"}`];
     if (item.parent) facts.push(`Parent #${item.parent}`);
     if (item.lane) facts.push(`Lane: ${item.lane}`);
-    if (item.dispatch) facts.push(`Dispatch: ${item.dispatch}`);
+    const dispatch = itemDispatchLabel(item);
+    if (dispatch) facts.push(`Dispatch: ${dispatch}`);
     if (item.waitingOn) facts.push(`Waiting on: ${item.waitingOn}`);
     if (typeof item.priority === "number") facts.push(`Priority: ${item.priority}`);
     for (const field of valuesOf(item.boardFields)) facts.push(`${field.name}: ${field.value}`);
