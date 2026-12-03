@@ -247,7 +247,7 @@ h1, h2, h3, h4, p { margin: 0; }
 .items-table th:nth-child(2) { width: 15%; }
 .items-table th:nth-child(3) { width: 150px; }
 .items-table th:nth-child(4) { width: auto; }
-.item-toggle { border: 0; background: none; padding: 0; color: var(--accent); text-align: left; font-weight: 700; }
+.item-toggle { border: 0; background: none; margin-left: 8px; padding: 0; color: var(--accent); text-align: left; font-weight: 700; }
 .entries-row td { background: #faf9f5; padding: 8px 12px; }
 .entry-row { display: grid; grid-template-columns: 26px minmax(0, 1fr) 102px minmax(0, 1fr) auto; gap: 8px; align-items: start; border-top: 1px solid var(--line); padding: 7px 0; font-size: 11px; }
 .entry-row:first-child { border-top: 0; }
