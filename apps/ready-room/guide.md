@@ -6,6 +6,8 @@ The page is for reading the roadmap, commenting, acknowledging additions, and as
 For proposal outcomes, the page never writes to GitHub; only the roadmap maintainer's outcome commands do.
 The explicit `add`, `move`, `remove`, `plan apply`, `split`, `propose`, `baseline`, `approve`, `park`, `decline`, `bring-back`, and `decide` commands can write approved changes.
 Print this guide with `ready-room guide --print` without GitHub login, project state, locks, or writes.
+To set up a project from nothing, follow [setup](docs/setup.md) in order.
+To keep a roadmap current, including what the maintainer may decide alone, follow [maintenance](docs/maintenance.md).
 
 ## Prerequisites and reuse
 
@@ -208,7 +210,8 @@ Use `ready-room split PARENT --into CHILD --entries 3,4 --project trailhead --dr
 Use `ready-room propose ISSUE --suggest MILESTONE --message TEXT --project trailhead --dry-run` to label a candidate and return an opening message for the caller to store.
 Use `ready-room baseline MILESTONE --project trailhead --dry-run` to preview a milestone baseline marker.
 The `add`, `split`, `propose`, and `baseline` commands write to GitHub only when `--dry-run` is omitted and the project config does not set `readOnly` to true.
-The orchestrator registers work with `add` and `split`, while the maintainer uses `propose` and `baseline`.
+The orchestrator registers approved work with `add`, while the maintainer uses `propose` and `baseline`.
+Splitting an issue needs the operator's agreement first; `split` records a split that was agreed.
 After discussing a proposal, the maintainer records the agreed outcome with one of these commands:
 
 ```sh

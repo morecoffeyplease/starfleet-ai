@@ -9,6 +9,8 @@ Keep state outside Git repositories.
 Use Node.js 22 or newer and GitHub CLI for commands that read GitHub.
 If the command is not installed, run `npm --prefix apps/ready-room run verify` and `node apps/ready-room/install.mjs`.
 Print the installed guide with `ready-room guide --print`.
+For a new project, follow [setup](../../docs/setup.md) in order.
+For every later update, and for what the maintainer may decide without asking, follow [maintenance](../../docs/maintenance.md).
 
 ## Operator
 
@@ -95,7 +97,8 @@ Use `ready-room add ISSUE... --blocker-fix --blocks N --project trailhead` only 
 Use `ready-room move ISSUE... --milestone N --project trailhead` or `ready-room move ISSUE... --parent N --project trailhead` to move approved work while keeping child links.
 Use `ready-room remove ISSUE... --project trailhead` to remove roadmap membership while keeping issues open and their child links.
 Use `ready-room plan start --project trailhead --out "$XDG_CONFIG_HOME/trailhead-plan.json"`, then preview and apply the reviewed plan with the plan file commands.
-Use `ready-room split PARENT --into CHILD --entries N,N` to register a split and receive the parent body edit to apply.
+Splitting an issue needs the operator's agreement first.
+After that agreement, use `ready-room split PARENT --into CHILD --entries N,N` to register the split and receive the parent body edit to apply.
 Pass `--dry-run` to inspect a GitHub call plan before a write.
 Use `ready-room show --project trailhead` and `ready-room check --project trailhead` to review the resulting roadmap.
 Report gap codes without copying private issue text into a handoff.
