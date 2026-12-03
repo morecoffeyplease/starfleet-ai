@@ -380,6 +380,53 @@ try {
   check(
     "Click/Comment interaction toggle, viewport-height mockup stability, and parent isolation",
   );
+
+  const longSource = path.join(dir, "long-review.html");
+  fs.writeFileSync(
+    longSource,
+    `<!doctype html><html lang="en"><body><h1>Long review</h1>
+    ${Array.from({ length: 40 }, (_, i) => `<p>Review section ${i + 1}</p>`).join("")}
+    <button onclick="this.textContent='Activated'">Try the action</button></body></html>`,
+  );
+  const longReview = await command(
+    "create", longSource, "--owner", owner, "--worktree", worktree,
+  );
+  for (const viewport of [{ width: 1280, height: 900 }, { width: 320, height: 740 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto(longReview.url);
+    await page.locator('.review-surface[aria-busy="false"]').waitFor();
+    const target = page.frameLocator("#document").getByRole("button", {
+      name: "Try the action",
+    });
+    await target.scrollIntoViewIfNeeded();
+    assert.ok(
+      await page.evaluate(() => window.scrollY > 400),
+      "test must switch modes well inside the document",
+    );
+    const mode = page.getByRole("group", { name: "Document interaction mode" });
+    const box = await mode.boundingBox();
+    assert.ok(
+      box && box.y >= 0 && box.y + box.height <= viewport.height,
+      `mode switch must stay visible after scrolling at width ${viewport.width}`,
+    );
+    assert.equal(await page.locator(".topbar").getByRole("group", {
+      name: "Document interaction mode",
+    }).count(), 1);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), viewport.width);
+    await mode.getByText("Click", { exact: true }).click();
+    assert.ok(await page.evaluate(() => window.scrollY > 400), "switching must keep the reader scrolled");
+    await page.screenshot({ path: path.join(evidence, `scrolled-navigation-${viewport.width}.png`) });
+    await target.click();
+    const activated = page.frameLocator("#document").getByRole("button", { name: "Activated" });
+    await activated.waitFor();
+    await mode.getByText("Comment", { exact: true }).click();
+    await activated.click();
+    await page.locator("#editor[open]").waitFor();
+    await page.locator("#cancel-editor").click();
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  check("sticky navigation switches modes without scrolling back on desktop and narrow screens");
+
   const checklistSource = path.join(dir, "checklist.md");
   fs.writeFileSync(
     checklistSource,

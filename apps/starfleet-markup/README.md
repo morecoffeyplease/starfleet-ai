@@ -129,6 +129,7 @@ Backend-dependent apps, external embeds, arbitrary websites, and live applicatio
 
 ## Review in the browser
 
+Use the persistent review header to switch between `Click` and `Comment` while scrolling.
 Choose `Comment` to select a paragraph, image, or element with one click, or drag across text to annotate an exact passage.
 Choose `Click` to use a mockup's links and controls normally.
 Enter feedback and optionally choose `Discuss in chat` or `New version of document`; the two choices are mutually exclusive and neither is required.

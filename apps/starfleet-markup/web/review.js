@@ -379,11 +379,13 @@
     if (m.type === "height" && Number.isFinite(m.height))
       frame.style.height =
         Math.min(200000, Math.max(250, Math.ceil(m.height))) + "px";
-    if (m.type === "located" && Number.isFinite(m.top))
+    if (m.type === "located" && Number.isFinite(m.top)) {
+      const topOffset = Math.max(115, $(".topbar").offsetHeight + 16);
       window.scrollTo({
-        top: frame.getBoundingClientRect().top + window.scrollY + m.top - 115,
+        top: frame.getBoundingClientRect().top + window.scrollY + m.top - topOffset,
         behavior: "smooth",
       });
+    }
     if (m.type === "missing")
       error(
         "This target is unavailable in the current interactive state. Its original selection is preserved in the comment.",
