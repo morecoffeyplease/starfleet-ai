@@ -7,6 +7,11 @@ The local page is for reading the roadmap, commenting, acknowledging additions, 
 For proposal outcomes, the page never writes to GitHub; only the roadmap maintainer's commands do.
 The `add`, `move`, `remove`, `plan apply`, `split`, `propose`, `baseline`, `approve`, `park`, `decline`, `bring-back`, and `decide` commands carry out explicit GitHub writes.
 
+## Start here
+
+- [Setup](docs/setup.md) takes a project from nothing to a working roadmap page, in order.
+- [Maintenance](docs/maintenance.md) lists what to do for each kind of change, and what the roadmap maintainer may decide alone.
+
 ## Roles
 
 Operators own the prioritization strategy, browse the roadmap, discuss proposals and anchored details, acknowledge additions, and ask to defer an unacknowledged addition.
