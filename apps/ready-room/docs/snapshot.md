@@ -18,6 +18,7 @@ Blocker issues outside those trees are not queried for their own details.
 | `project` | The configured project name. |
 | `milestones` | Milestone charter, dependency, lane, count, status, and layout records. |
 | `items` | Items assigned to their nearest milestone, including entries and blockers. |
+| `unplaced` | Approval-labelled issues with no milestone ancestor, including approval, labels, parent, and board facts. |
 | `prs` | Candidate pull requests and their derived stages. |
 | `asks` | Configured asks with question, options, matching issue, and awaiting state. |
 | `lanes` | Lane names in configured order with current activity. |
@@ -69,6 +70,18 @@ A checked entry without a pull request is `on_main` with `unverified: true`.
 Otherwise its stage is `not_started`.
 An item is done when every entry is `on_main` or when its issue is closed.
 Approval is `approved`, `investigate_only`, `blocker_fix`, `proposed`, `parked`, `declined`, or `unconfirmed`.
+
+## Unplaced issue fields
+
+`unplaced` contains issues with one of the approval-kind labels `ready-room:approved`, `ready-room:investigate-only`, `ready-room:proposed`, or `ready-room:parked` and no milestone ancestor.
+Each record has `number`, `title`, `url`, `approval`, `labels`, `parent`, `milestone`, `lane`, `dispatch`, `waitingOn`, `priority`, `boardFields`, `state`, `pill`, and `unplaced`.
+`approval` is `approved`, `investigate_only`, `proposed`, or `parked`.
+`parent` is the current parent issue number or `null`, and `milestone` is always `null` for this list.
+Board fields use the same meaning and availability rules as item board fields.
+Approved and investigate-only rows raise `ITEM_APPROVED_UNPLACED` or `ITEM_INVESTIGATE_ONLY_UNPLACED` gaps.
+Proposed and parked rows do not raise unplaced gaps.
+Unplaced issues stay out of `items`, Queue, lane lists, and `ready-room next`.
+Unplaced proposals are included in `proposed`, and unplaced parked rows are included in `parked`.
 
 ## Pull request stages
 
@@ -148,7 +161,7 @@ When `snapshot.briefing.json` exists, `since` and the comparisons use that snaps
 `STRATEGY_NAMES_CLOSED_MILESTONE` means the Direction paragraph refers to a closed milestone.
 `PR_UNATTRIBUTED` means an attribution line names an item with numbered entries but does not include an item list.
 `ENTRY_UNNUMBERED` means an item has at least one numbered entry and at least one unnumbered checkbox.
-The other gap codes are `ENTRY_DUPLICATE_ID`, `MILESTONE_NO_KIND`, `MILESTONE_CHARTER_EMPTY`, `MILESTONE_NO_LANE`, `MILESTONE_NO_ITEMS`, `ITEM_UNCONFIRMED`, `ASK_NO_ISSUE`, `ROUND_COMMENT_MALFORMED`, `SPLIT_TOOK_NO_ENTRIES`, and `DEPENDENCY_CYCLE`.
+The other gap codes are `ENTRY_DUPLICATE_ID`, `MILESTONE_NO_KIND`, `MILESTONE_CHARTER_EMPTY`, `MILESTONE_NO_LANE`, `MILESTONE_NO_ITEMS`, `ITEM_UNCONFIRMED`, `ITEM_APPROVED_UNPLACED`, `ITEM_INVESTIGATE_ONLY_UNPLACED`, `ASK_NO_ISSUE`, `ROUND_COMMENT_MALFORMED`, `SPLIT_TOOK_NO_ENTRIES`, and `DEPENDENCY_CYCLE`.
 `BOARD_FIELD_MISSING` names a configured board field that does not exist.
 `BOARD_FIELD_RENAMED` names a configured board field whose saved GitHub field ID now has another name.
 `BOARD_PRIORITY_UNRANKED` names open approved dispatchable work without a number in the configured priority field.

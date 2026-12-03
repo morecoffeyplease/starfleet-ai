@@ -187,7 +187,11 @@ async function readIssue(run, issue, repo) {
     for (const key of keys) variables[`${key}After`] = cursors[key];
     const data = await request(run, "QUERY_ISSUE", QUERY_ISSUE, variables, repo);
     const value = data?.repository?.issue;
-    if (!value) throw new Error(`QUERY_ISSUE returned no issue #${issue.number}.`);
+    if (!value) {
+      const error = new Error(`QUERY_ISSUE returned no issue #${issue.number}.`);
+      error.code = "GITHUB_ISSUE_NOT_FOUND";
+      throw error;
+    }
     if (!base) base = value;
     let more = false;
     for (const key of keys) {
@@ -221,6 +225,12 @@ async function readIssue(run, issue, repo) {
     };
   }
   throw new Error(`QUERY_ISSUE exceeded the pagination safety limit for issue #${issue.number}.`);
+}
+
+export async function readIssueRecord(run, number, repo) {
+  const value = Number(number);
+  if (!Number.isSafeInteger(value) || value < 1) throw new Error("Issue number must be a positive integer.");
+  return readIssue(run, { number: value }, repo);
 }
 
 async function readPullRequest(run, pullRequest, repo) {
@@ -443,7 +453,21 @@ export async function readProject(config, run, options = {}) {
   for (const number of pullRequestNumbers)
     detailedPullRequests.push(await readPullRequest(run, { number }, config.repo));
   const board = await readProjectBoards(run, config, options.boardFieldIds || {});
-  return { issues: detailedIssues, pullRequests: detailedPullRequests, ...board, asks: [] };
+  const requested = new Set((options.includeIssueNumbers || []).map(Number).filter((number) => Number.isSafeInteger(number) && number > 0));
+  if (options.includeBoardIssues) for (const number of Object.keys(board.boardByIssue)) requested.add(Number(number));
+  const missingIssues = [];
+  for (const number of requested) {
+    if (issuesByNumber.has(number)) continue;
+    try {
+      const issue = await readIssueRecord(run, number, config.repo);
+      issuesByNumber.set(number, issue);
+      detailedIssues.push(issue);
+    } catch (error) {
+      if (error.code === "GITHUB_ISSUE_NOT_FOUND") missingIssues.push(number);
+      else throw error;
+    }
+  }
+  return { issues: detailedIssues, pullRequests: detailedPullRequests, missingIssues, ...board, asks: [] };
 }
 
 export function readFailureDetails(error) {

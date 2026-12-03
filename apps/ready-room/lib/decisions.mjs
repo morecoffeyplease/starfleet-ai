@@ -1,4 +1,4 @@
-import { addComment, addLabel, attachSubIssue, ensureLabel, issueIdReference, readIssueId, removeLabel, assertWritable } from "./write.mjs";
+import { addComment, addLabel, attachSubIssue, ensureLabel, issueIdReference, readIssueId, removeLabel, removeSubIssue, assertWritable } from "./write.mjs";
 import { dateInTimeZone, systemClock } from "./clock.mjs";
 
 const DEFAULT_LABELS = Object.freeze({
@@ -45,6 +45,64 @@ function label(config, key) {
   return typeof value === "string" && value.trim() ? value.trim() : DEFAULT_LABELS[key];
 }
 
+function issueLabels(issue) {
+  return new Set((issue?.labels || []).map((value) => typeof value === "string" ? value : value?.name).filter(Boolean));
+}
+
+function markerMatches(issue, scope, ref) {
+  return (issue?.comments || []).some((comment) => {
+    if (!["OWNER", "MEMBER", "COLLABORATOR"].includes(String(comment.authorAssociation || "").toUpperCase())) return false;
+    const body = String(comment.body || "");
+    return body.split(/\r?\n/)[0].trim() === "ready-room: approved" &&
+      body.match(/^scope:\s*(fix|investigate)\s*$/m)?.[1] === scope &&
+      body.match(/^ref:\s*(.+)\s*$/m)?.[1]?.trim() === ref;
+  });
+}
+
+export function planPlacement(context) {
+  const { repo, number, config } = prepare(context, context.issue, "Issue", true);
+  const milestone = positiveNumber(context.milestone, "Milestone");
+  const scope = context.scope;
+  if (scope !== undefined && !["fix", "investigate"].includes(scope)) throw new Error("Placement scope must be fix, investigate, or omitted.");
+  const ref = scope === undefined ? null : cleanLine(context.ref, "Reference");
+  const parent = context.parent === undefined || context.parent === null
+    ? milestone
+    : assertIssueRepository(repo, context.parent, "Parent issue");
+  const statusLabel = scope === undefined ? context.statusLabel || null : label(config, scope === "investigate" ? "investigateOnly" : "approved");
+  const labels = issueLabels(context.issue);
+  const hasLabelState = Array.isArray(context.issue?.labels);
+  const hasCommentState = Array.isArray(context.issue?.comments);
+  const operations = [];
+  let markerComment = null;
+  let needsMarker = false;
+
+  if (statusLabel && (!hasLabelState || !labels.has(statusLabel))) {
+    if (!hasLabelState) operations.push(...labelAdditions(repo, number, statusLabel));
+    else operations.push(...labelAdditions(repo, number, statusLabel));
+  }
+  const proposedLabel = label(config, "proposed");
+  if (!hasLabelState || labels.has(proposedLabel)) operations.push(removeLabel(repo, number, proposedLabel));
+  if (scope !== undefined && (!hasCommentState || !markerMatches(context.issue, scope, ref))) {
+    markerComment = approvalMarker({ scope, ref, by: context.by || "Roadmap operator", on: context.on, now: context.now, timeZone: config.timeZone });
+    needsMarker = true;
+  }
+
+  const currentParent = Number(context.issue?.parent?.number || context.currentParent || 0) || null;
+  const currentMilestone = Number(context.currentMilestone || context.issue?.milestone || 0) || null;
+  let keptParent = null;
+  if (currentParent === parent) {
+    keptParent = currentParent;
+  } else if (currentMilestone === milestone && currentParent && context.replaceParent !== true) {
+    keptParent = currentParent;
+  } else if (currentParent && context.replaceParent !== true) {
+    throw new Error(`Issue #${number} already has parent #${currentParent}; placing it under #${parent} would replace that parent link.`);
+  } else {
+    operations.push(...attachment(repo, parent, number, context.replaceParent === true));
+  }
+  if (needsMarker) operations.push(addComment(repo, number, markerComment));
+  return { operations, markerComment, parent, keptParent, number, statusLabel, scope, ref };
+}
+
 function issueNumber(issue, labelName = "Issue") {
   if (typeof issue === "number" || typeof issue === "string") return positiveNumber(issue, labelName);
   if (!issue || typeof issue !== "object") throw new Error(`${labelName} is required.`);
@@ -68,10 +126,10 @@ export function assertIssueRepository(repo, issue, labelName = "Issue") {
   return issueNumber(issue, labelName);
 }
 
-function prepare(context, issue, labelName = "Issue") {
+function prepare(context, issue, labelName = "Issue", allowReadOnlyPlan = false) {
   if (!context || typeof context !== "object") throw new Error("Decision context is required.");
   const config = context.config || context;
-  assertWritable(config);
+  if (!allowReadOnlyPlan) assertWritable(config);
   if (config.repo && context.repo && config.repo.toLowerCase() !== context.repo.toLowerCase())
     throw new Error(`Project config repository ${config.repo} does not match write target ${context.repo}.`);
   const number = assertIssueRepository(context.repo, issue, labelName);
@@ -174,22 +232,34 @@ export function deferAddition(context) {
 }
 
 export function addIssue(context) {
-  const { repo, number, config } = prepare(context, context.issue);
-  const milestone = positiveNumber(context.milestone, "Milestone");
-  const scope = context.scope;
-  if (!["fix", "investigate"].includes(scope)) throw new Error("Add requires --scope fix or --scope investigate.");
-  if (context.issue?.approval === "approved" && Number(context.issue.milestone) === milestone)
-    throw new Error(`Issue #${number} is already approved under milestone #${milestone}.`);
-  const ref = cleanLine(context.ref, "Reference");
-  const parent = context.parent === undefined || context.parent === null ? milestone : assertIssueRepository(repo, context.parent, "Parent issue");
-  const statusLabel = label(config, scope === "investigate" ? "investigateOnly" : "approved");
-  const markerComment = approvalMarker({ by: context.by || "Roadmap operator", on: context.on, scope, ref, now: context.now, timeZone: config.timeZone });
-  return result([
-    ...labelAdditions(repo, number, statusLabel),
-    removeLabel(repo, number, label(config, "proposed")),
-    ...attachment(repo, parent, number, context.replaceParent === true),
-    addComment(repo, number, markerComment),
-  ], markerComment);
+  const placement = planPlacement(context);
+  return result(placement.operations, placement.markerComment, { placement: {
+    number: placement.number, parent: placement.parent, keptParent: placement.keptParent,
+    statusLabel: placement.statusLabel, scope: placement.scope, ref: placement.ref,
+  } });
+}
+
+export function planRemoval(context) {
+  const { repo, number, config } = prepare(context, context.issue, "Issue", true);
+  const labels = [...issueLabels(context.issue)].filter((name) => name.startsWith("ready-room:")).sort();
+  const parent = Number(context.issue?.parent?.number || 0) || null;
+  const operations = [];
+  if (parent) operations.push(readIssueId(repo, number), removeSubIssue(repo, parent, issueIdReference(number)));
+  for (const name of labels) operations.push(removeLabel(repo, number, name));
+  return result(operations, null, { membership: { number, parent: null, readyRoomLabels: [] } });
+}
+
+export function planProposal(context) {
+  const { repo, number, config } = prepare(context, context.issue, "Issue", true);
+  const labels = issueLabels(context.issue);
+  const operations = [];
+  const proposedLabel = label(config, "proposed");
+  if (!labels.has(proposedLabel)) operations.push(...labelAdditions(repo, number, proposedLabel));
+  for (const key of ["approved", "investigateOnly", "blockerFix", "parked", "declined"]) {
+    const name = label(config, key);
+    if (labels.has(name)) operations.push(removeLabel(repo, number, name));
+  }
+  return result(operations, null, { number, proposed: true });
 }
 
 export function addBlockerFix(context) {

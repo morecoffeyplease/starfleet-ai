@@ -292,6 +292,12 @@ try {
   firstGate.counts = { ...firstGate.counts, not_started: 9, on_main: 1 };
   snapshot.queue.todo.push(99999);
   snapshot.items.find((item) => Number(item.number) === 4001).milestone = null;
+  snapshot.unplaced = [
+    { number: 6501, title: "Review the sample route signs", url: "https://github.com/example-org/trailhead/issues/6501", approval: "proposed", labels: ["ready-room:proposed"], parent: null, milestone: null, lane: "", dispatch: null, waitingOn: "", priority: null, boardFields: [], state: "OPEN", pill: "Unplaced", unplaced: true },
+    { number: 6502, title: "Confirm the route map owner", url: "https://github.com/example-org/trailhead/issues/6502", approval: "approved", labels: ["ready-room:approved"], parent: null, milestone: null, lane: "Available", dispatch: "ready", waitingOn: "Waiting for the sample route", priority: 8, boardFields: [{ name: "Status", value: "In pilot" }], state: "OPEN", pill: "Unplaced", unplaced: true },
+  ];
+  snapshot.proposed.push(6501);
+  snapshot.gaps.push({ code: "ITEM_APPROVED_UNPLACED", ref: "issue #6502", message: "Approved work is not under a milestone issue." });
   fs.writeFileSync(snapshotPath, JSON.stringify(snapshot, null, 2) + "\n");
   const commandCalls = [];
   const decisionPosts = [];
@@ -518,8 +524,26 @@ try {
   check(true, "completed queue rows do not receive an edge highlight");
 
   await page.locator('.tab[data-view="proposed"]').click();
-  assert.equal(await page.locator("#proposed-items [data-proposed-item]").count(), 3);
+  assert.equal(await page.locator("#proposed-items [data-proposed-item]").count(), 4);
   assert.equal(await page.locator("#parked-items .parked-row").count(), 2);
+  assert.equal(await page.locator("#unplaced-items .unplaced-row").count(), 1);
+  assert.equal(await page.locator('#proposed-items [data-proposed-item="6501"] .proposal-summary .sub').textContent(), "Not yet placed");
+  await expectGithubLink(page.locator('#proposed-items [data-proposed-item="6501"] .proposal-summary b .issue-link'), "https://github.com/example-org/trailhead/issues/6501", "unplaced proposal");
+  const unplacedApproved = page.locator('#unplaced-items .unplaced-row').filter({ hasText: "Confirm the route map owner" });
+  assert.match(await unplacedApproved.textContent(), /Approved/);
+  assert.match(await unplacedApproved.textContent(), /Lane: Available/);
+  assert.match(await unplacedApproved.textContent(), /Dispatch: ready/);
+  assert.match(await unplacedApproved.textContent(), /Priority: 8/);
+  assert.match(await unplacedApproved.textContent(), /Status: In pilot/);
+  await expectGithubLink(unplacedApproved.locator(".issue-title .issue-link"), "https://github.com/example-org/trailhead/issues/6502", "unplaced approved issue");
+  await page.locator("#comment-mode").click();
+  const unplacedPageUrl = page.url();
+  await page.locator('#proposed-items [data-proposed-item="6501"] .proposal-summary b .issue-link').click();
+  await page.getByRole("dialog", { name: "Start a conversation" }).waitFor({ state: "visible" });
+  assert.equal(page.url(), unplacedPageUrl);
+  await page.keyboard.press("Escape");
+  await page.locator("#finish-comment-mode").click();
+  check(true, "Unplaced shows approved board facts and an unplaced proposal, and comment mode anchors to the proposal");
   assert.equal(await page.locator('#proposed-view button[disabled][title="Available in a later version"]').count(), 0);
   assert.match(await page.locator('#proposed-items [data-proposed-item="4001"]').textContent(), /Added under #104 Complete the trail/);
   await expectGithubLink(page.locator('#proposed-items [data-proposed-item="4001"] .proposal-summary b .issue-link'), "https://github.com/example-org/trailhead/issues/4001", "proposal");
@@ -529,7 +553,7 @@ try {
   assert.match(await returningParkedItem.textContent(), /Waiting for: #104 Complete the trail/);
   await expectGithubLink(returningParkedItem.locator(".issue-title .issue-link"), "https://github.com/example-org/trailhead/issues/5001", "parked item");
   await expectGithubLink(returningParkedItem.locator(":scope > span").nth(1).locator(".issue-link"), "https://github.com/example-org/trailhead/issues/104", "parked destination milestone");
-  check(true, "Proposed lists three proposals and two parked items with their milestone waiting points");
+  check(true, "Proposed lists four proposals and two parked items with their milestone waiting points");
   const proposal = page.locator('#proposed-items [data-proposed-item="4001"]');
   assert.equal(await proposal.count(), 1);
   assert.equal(await proposal.locator(".proposal-thread").isVisible(), true);
@@ -616,6 +640,12 @@ try {
   await pushAcknowledgementState(page, context, app, "entry:5002:1");
   assert.equal(await page.getByRole("dialog").count(), 0);
   check(true, "a parked row opens its thread and labels the operator's comment You");
+  const proposalBadgeTarget = page.locator('#proposed-items [data-proposed-item="4001"]');
+  await proposalBadgeTarget.scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => {
+    const target = document.querySelector('#proposed-items [data-proposed-item="4001"]');
+    return [...document.querySelectorAll(".conversation-marker")].some((item) => item.anchorTarget === target);
+  });
   const badgeVisibility = await page.evaluate(() => {
     const target = document.querySelector('#proposed-items [data-proposed-item="4001"]');
     const badge = [...document.querySelectorAll(".conversation-marker")].find((item) => item.anchorTarget === target);
@@ -1099,6 +1129,8 @@ try {
   assert.equal(await printPage.title(), "Ready Room roadmap");
   for (const selector of ["#briefing", "#map-view", "#queue-view", "#proposed-view"])
     assert.equal(await printPage.locator(selector).isVisible(), true, `${selector} should be visible in print mode`);
+  assert.equal(await printPage.locator('#unplaced-items .unplaced-row').filter({ hasText: "Confirm the route map owner" }).count(), 1);
+  assert.equal(await printPage.locator('#proposed-items [data-proposed-item="6501"]').count(), 1);
   const printGate = printPage.locator('#map-view .gate-card[data-milestone="100"]');
   assert.equal(await printGate.locator(".map-issue-row:visible").count(), 11);
   assert.equal(await printGate.locator(".map-issue-toggle").count(), 0);
@@ -1165,6 +1197,7 @@ try {
   assert.ok(new Set(pdfPages.map((page) => `${page.width.toFixed(2)}x${page.height.toFixed(2)}`)).size > 1, "PDF page sizes vary with view content");
   const expectedMapLinks = [1001, ...Array.from({ length: 9 }, (_, index) => 6000 + index)].map((number) => `https://github.com/example-org/trailhead/issues/${number}`);
   assert.ok(expectedMapLinks.every((url) => pdfLinks.includes(url)), "the PDF contains working GitHub links for every safe issue shown on the expanded Map card");
+  assert.ok([6501, 6502].every((number) => pdfLinks.includes(`https://github.com/example-org/trailhead/issues/${number}`)), "the PDF contains links for the unplaced proposal and approved issue");
   assert.equal(pdfLinks.some((url) => url.includes("unsafe.example")), false, "unsafe issue URLs do not become PDF links");
   check(true, `real PDF export has ${pdfPages.length} nonblank pages with per-view sizes: ${pdfPages.map((page) => `${page.width.toFixed(2)} x ${page.height.toFixed(2)} pt`).join(", ")}`);
   check(true, "real PDF links include every safe issue on the full Map card");

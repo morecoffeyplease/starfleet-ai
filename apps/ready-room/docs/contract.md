@@ -81,6 +81,39 @@ The page, `show`, `doctor`, and PDF report the snapshot age and latest failure s
 | `ready-room:parked` | The operator saw the item and set it aside. |
 | `ready-room:declined` | The item is outside this roadmap. |
 
+An issue with an approval-kind label and no milestone ancestor appears in `snapshot.unplaced`.
+Approved and investigate-only unplaced issues raise `ITEM_APPROVED_UNPLACED` and `ITEM_INVESTIGATE_ONLY_UNPLACED` gaps.
+Proposed and parked issues without a milestone remain visible without raising those gaps.
+Board rows provide lane, dispatch, waiting-on, priority, and extra display facts only; a board row never approves or places an issue.
+
+## Membership commands and reviewed plans
+
+`ready-room add ISSUE...` registers several issues in one run under one milestone or parent with a shared approval scope and reference.
+An issue already carrying the intended label, trusted approval marker with the same scope and reference, and parent link is reported as already done.
+Partial placements receive only the missing calls, and real runs read back the label, marker, parent, and child links after each issue.
+An existing parent already inside the requested milestone is kept, and the report names the link it kept.
+`ready-room move ISSUE...` changes an approved item's milestone or parent while preserving its own child links.
+`ready-room remove ISSUE...` detaches an item's parent and removes its `ready-room:` labels, while keeping the issue open, preserving other labels and child links, and leaving the board untouched.
+Move and remove refuse milestone issues.
+`--dry-run` lists every planned call for every issue without sending writes.
+
+A membership plan is a local JSON file outside Git repositories.
+It identifies the project and repository, then gives each issue an approved placement with scope and reference, an investigate-only placement, a proposed status with an optional suggested milestone, or no decision.
+It can separately name issues to omit with a reason.
+The starting plan includes every configured board row and every labelled issue with its current title, labels, parent, milestone, and board facts, with every decision set to null.
+Plan preview compares those decisions with live GitHub state and reports undecided and unmentioned rows, missing and closed issues, parent and child links to keep, parent conflicts, and each call apply would make.
+Plan apply refuses all preview errors, stops on its first failed call, reports completed and unattempted work, and reads each result back.
+Rerunning apply uses current GitHub state and skips completed placements.
+Milestone issue creation remains manual, and a plan that names a missing milestone cannot be applied.
+
+The reviewed plan format is version `1` and uses `project`, `repo`, `issues`, and `omitted` top-level fields.
+An approved decision has `kind: "approved"`, exactly one of `milestone` or `parent`, `scope: "fix"` or `scope: "investigate"`, and a non-empty `ref`.
+An investigate-only decision has `kind: "investigate-only"`, exactly one of `milestone` or `parent`, and a non-empty `ref`.
+A proposed decision has `kind: "proposed"` and may include `suggestedMilestone`.
+An undecided row uses `decision: null`.
+Each omitted row has an issue `number` and a non-empty `reason`.
+Malformed JSON and invalid rows are refused with a line number and reason.
+
 ## Milestones
 
 A milestone is an issue with `ready-room:milestone` and exactly one kind label.
@@ -168,7 +201,18 @@ When board priority is configured, the board field supplies order and these two 
 
 The optional project config field `readOnly` disables Ready Room GitHub write commands when its value is `true`.
 If omitted, `readOnly` defaults to `false`.
-The `add`, `split`, `propose`, and `baseline` commands accept `--dry-run` to show their planned calls without sending them.
+The `add`, `move`, `remove`, `split`, `propose`, and `baseline` commands accept `--dry-run` to show their planned calls without sending them.
+`plan preview` is read-only and reports the calls `plan apply` would make.
 Ready Room does not edit board fields or board items.
-Ready Room does not edit issue bodies, close issues, reopen issues, or delete GitHub resources.
-Removing a label from an issue is the only delete operation supported.
+Ready Room does not edit issue bodies, close issues, reopen issues, or delete issues or other GitHub resources.
+It can remove issue labels and detach the supported parent link for roadmap membership.
+
+Membership placement uses these GitHub REST request shapes, with `owner`, `repo`, and issue numbers supplied by the configured repository and plan.
+The add-label request is `POST /repos/{owner}/{repo}/issues/{number}/labels` with `{ "labels": ["ready-room:approved"] }` or the configured status label.
+The remove-label request is `DELETE /repos/{owner}/{repo}/issues/{number}/labels/{name}` with no body.
+The issue-id lookup is `GET /repos/{owner}/{repo}/issues/{number}` with no body and supplies the numeric database ID for sub-issue requests.
+The attach request is `POST /repos/{owner}/{repo}/issues/{parent}/sub_issues` with `{ "sub_issue_id": <numeric issue database ID>, "replace_parent": false }` for add, or `replace_parent: true` for an explicit move.
+The detach request is `DELETE /repos/{owner}/{repo}/issues/{parent}/sub_issue` with `{ "sub_issue_id": <numeric issue database ID> }`.
+The create-label request is `POST /repos/{owner}/{repo}/labels` with `{ "name": "ready-room:approved", "color": "ededed" }` or the configured status label.
+The approval-marker request is `POST /repos/{owner}/{repo}/issues/{number}/comments` with `{ "body": "ready-room: approved\\nby: ...\\non: YYYY-MM-DD\\nscope: fix|investigate\\nref: ..." }`.
+The `DELETE .../sub_issue` route and its JSON body are the assumed GitHub shape used by the executor and fake tests; no membership write has been run against the live GitHub service.

@@ -386,7 +386,7 @@ test("every documented JSON example is produced by its command with a pinned clo
   fs.writeFileSync(path.join(directory, "snapshot.json"), JSON.stringify(snapshotFixture(), null, 2) + "\n");
   const markdown = fs.readFileSync(path.join(TEST_ROOT, "docs/cli.md"), "utf8");
   const examples = [...markdown.matchAll(/<!-- example: (ready-room [^\n]+) -->\n```json\n([\s\S]*?)\n```/g)];
-  assert.equal(examples.length, 10, "Expected the snapshot, conversation, write command, and PDF JSON examples.");
+  assert.equal(examples.length, 12, "Expected the snapshot, conversation, membership, plan, write command, and PDF JSON examples.");
   const now = () => new Date("2026-12-01T12:00:00.000Z");
   for (const [, commandLine, expectedText] of examples) {
     const args = shellWords(commandLine.trim()).slice(1);
@@ -399,6 +399,40 @@ test("every documented JSON example is produced by its command with a pinned clo
       now,
       ...(input === undefined ? {} : { readStdin: () => input }),
     };
+    if (args[0] === "show" && args.includes("unplaced")) {
+      const snapshot = snapshotFixture();
+      snapshot.unplaced = [{
+        number: 41, title: "Review the sample route", url: "https://github.com/example-org/trailhead/issues/41",
+        approval: "approved", labels: ["ready-room:approved"], parent: null, milestone: null,
+        lane: "Release path", dispatch: null, waitingOn: "", priority: null, boardFields: [],
+        state: "OPEN", pill: "Unplaced", unplaced: true,
+      }];
+      fs.writeFileSync(path.join(directory, "snapshot.json"), JSON.stringify(snapshot, null, 2) + "\n");
+    }
+    if (args[0] === "add") {
+      const records = new Map([
+        [1, { number: 1, title: "Trailhead milestone", state: "OPEN", labels: ["ready-room:milestone"], parent: null, comments: [], subIssues: [] }],
+        ...[999, 1000].map((number) => [number, { number, title: `Trailhead issue ${number}`, state: "OPEN", labels: [], parent: null, comments: [], subIssues: [] }]),
+      ]);
+      dependencies.readIssue = async (_run, number) => structuredClone(records.get(Number(number)));
+      dependencies.run = async () => { throw new Error("A dry-run example attempted a GitHub request."); };
+    }
+    if (args[0] === "plan" && args[1] === "preview") {
+      const planPath = path.join(temporary, "trailhead-plan.json");
+      fs.writeFileSync(planPath, JSON.stringify({
+        version: 1, project: "Trailhead", repo: "example-org/trailhead",
+        issues: [{ number: 41, decision: { kind: "approved", milestone: 7, scope: "fix", ref: "Roadmap intake" } }],
+        omitted: [],
+      }, null, 2) + "\n");
+      args[args.indexOf("--file") + 1] = planPath;
+      dependencies.readProject = async () => ({
+        issues: [
+          { number: 7, title: "Trailhead milestone", url: "https://github.com/example-org/trailhead/issues/7", state: "OPEN", labels: ["ready-room:milestone"], parent: null, subIssues: [], comments: [] },
+          { number: 41, title: "Review the sample route", url: "https://github.com/example-org/trailhead/issues/41", state: "OPEN", labels: [], parent: null, subIssues: [], comments: [] },
+        ],
+        pullRequests: [], boardByIssue: {}, lanesByIssue: {}, asks: [],
+      });
+    }
     if (args[0] === "pdf") {
       dependencies.pdf = {
           browserExists: () => true,
@@ -424,7 +458,7 @@ test("every documented JSON example is produced by its command with a pinned clo
 test("every documented JSON example runs just before and after UTC midnight", async (t) => {
   const markdown = fs.readFileSync(path.join(TEST_ROOT, "docs/cli.md"), "utf8");
   const examples = [...markdown.matchAll(/<!-- example: (ready-room [^\n]+) -->\n```json\n([\s\S]*?)\n```/g)];
-  assert.equal(examples.length, 10, "Expected every documented JSON example.");
+  assert.equal(examples.length, 12, "Expected every documented JSON example.");
   const seenDateCommands = new Set();
   for (const instant of ["2026-12-01T23:59:59.000Z", "2026-12-02T00:00:01.000Z"]) {
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-example-midnight-"));
@@ -444,6 +478,40 @@ test("every documented JSON example runs just before and after UTC midnight", as
         if (commandLine.includes("reply")) input = "The map follows the marked river route.\n";
       }
       const dependencies = { now, ...(input === undefined ? {} : { readStdin: () => input }) };
+      if (args[0] === "show" && args.includes("unplaced")) {
+        const snapshot = snapshotFixture();
+        snapshot.unplaced = [{
+          number: 41, title: "Review the sample route", url: "https://github.com/example-org/trailhead/issues/41",
+          approval: "approved", labels: ["ready-room:approved"], parent: null, milestone: null,
+          lane: "Release path", dispatch: null, waitingOn: "", priority: null, boardFields: [],
+          state: "OPEN", pill: "Unplaced", unplaced: true,
+        }];
+        fs.writeFileSync(path.join(directory, "snapshot.json"), JSON.stringify(snapshot, null, 2) + "\n");
+      }
+      if (args[0] === "add") {
+        const records = new Map([
+          [1, { number: 1, title: "Trailhead milestone", state: "OPEN", labels: ["ready-room:milestone"], parent: null, comments: [], subIssues: [] }],
+          ...[999, 1000].map((number) => [number, { number, title: `Trailhead issue ${number}`, state: "OPEN", labels: [], parent: null, comments: [], subIssues: [] }]),
+        ]);
+        dependencies.readIssue = async (_run, number) => structuredClone(records.get(Number(number)));
+        dependencies.run = async () => { throw new Error("A dry-run example attempted a GitHub request."); };
+      }
+      if (args[0] === "plan" && args[1] === "preview") {
+        const planPath = path.join(temporary, "trailhead-plan.json");
+        fs.writeFileSync(planPath, JSON.stringify({
+          version: 1, project: "Trailhead", repo: "example-org/trailhead",
+          issues: [{ number: 41, decision: { kind: "approved", milestone: 7, scope: "fix", ref: "Roadmap intake" } }],
+          omitted: [],
+        }, null, 2) + "\n");
+        args[args.indexOf("--file") + 1] = planPath;
+        dependencies.readProject = async () => ({
+          issues: [
+            { number: 7, title: "Trailhead milestone", url: "https://github.com/example-org/trailhead/issues/7", state: "OPEN", labels: ["ready-room:milestone"], parent: null, subIssues: [], comments: [] },
+            { number: 41, title: "Review the sample route", url: "https://github.com/example-org/trailhead/issues/41", state: "OPEN", labels: [], parent: null, subIssues: [], comments: [] },
+          ],
+          pullRequests: [], boardByIssue: {}, lanesByIssue: {}, asks: [],
+        });
+      }
       if (args[0] === "pdf") {
         dependencies.pdf = {
           browserExists: () => true,
@@ -510,7 +578,7 @@ test("human item output strips terminal control characters while JSON preserves 
   assert.equal(JSON.parse(json.stdout).title, "Trailhead \u001b[31mroute\u001b[0m");
 });
 
-test("write commands dry-run from fixture state and enforce configured repository and readOnly guards", (t) => {
+test("write commands dry-run from fixture state and enforce configured repository and readOnly guards", async (t) => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-write-cli-"));
   t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
   const directory = path.join(temporary, "trailhead");
@@ -523,7 +591,14 @@ test("write commands dry-run from fixture state and enforce configured repositor
   assert.equal(JSON.parse(dryRun.stdout).dryRun, true);
   assert.equal(JSON.parse(dryRun.stdout).calls.length, 2);
   assert.match(runCli(["add", "elsewhere/project#998", "--milestone", "1", "--scope", "fix", "--ref", "Ready Room", "--project", "trailhead", "--dry-run", "--state", temporary], { cwd: temporary, env }).stderr, /not the configured repository/);
-  assert.match(runCli(["add", "18", "--milestone", "1", "--scope", "fix", "--ref", "Ready Room", "--project", "trailhead", "--dry-run", "--state", temporary], { cwd: temporary, env }).stderr, /already approved under milestone #1/);
+  const alreadyApproved = await invokeMain(["add", "18", "--milestone", "1", "--scope", "fix", "--ref", "Ready Room", "--project", "trailhead", "--dry-run", "--json", "--state", temporary], {
+    readIssue: async (_run, number) => Number(number) === 1
+      ? { number: 1, state: "OPEN", labels: ["ready-room:milestone"], parent: null, comments: [], subIssues: [] }
+      : { number: 18, state: "OPEN", labels: ["ready-room:approved"], parent: { number: 1 }, comments: [{ authorAssociation: "OWNER", body: "ready-room: approved\nby: Roadmap operator\non: 2026-12-01\nscope: fix\nref: Ready Room" }], subIssues: [] },
+  });
+  assert.equal(alreadyApproved.status, 0, alreadyApproved.stderr);
+  assert.equal(JSON.parse(alreadyApproved.stdout).issues[0].status, "already done");
+  assert.deepEqual(JSON.parse(alreadyApproved.stdout).issues[0].calls, []);
   assert.match(runCli(["split", "18", "--into", "998", "--entries", "999", "--project", "trailhead", "--dry-run", "--state", temporary], { cwd: temporary, env }).stderr, /missing from parent #18: 999/);
   const readonlyConfig = configFixture();
   readonlyConfig.readOnly = true;

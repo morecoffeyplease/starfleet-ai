@@ -723,6 +723,10 @@ export function deriveProject(raw, config, options = {}) {
   const milestoneByNumber = new Map(milestonesRaw.map((issue) => [issue.number, issue]));
   const itemIssues = (raw.issues || []).filter((issue) => !milestoneByNumber.has(issue.number) && nearestMilestone(issue.number, parentNumbers, milestoneByNumber, issueByNumber));
   const itemIssueNumbers = new Set(itemIssues.map((issue) => issue.number));
+  const approvalLabels = ["ready-room:approved", "ready-room:investigate-only", "ready-room:proposed", "ready-room:parked"];
+  const unplacedRaw = (raw.issues || []).filter((issue) => !milestoneByNumber.has(issue.number) &&
+    !nearestMilestone(issue.number, parentNumbers, milestoneByNumber, issueByNumber) &&
+    approvalLabels.some((name) => labelsFor(issue).has(name)));
   const referencedIssueNumbers = new Map();
   for (const issue of raw.issues || []) {
     const referencedPullRequests = new Set(issue.crossReferences || []);
@@ -815,6 +819,23 @@ export function deriveProject(raw, config, options = {}) {
     if (split && !/entries\s+\d+(?:\s*,\s*\d+)*/i.test(split)) addGap(gaps, "SPLIT_TOOK_NO_ENTRIES", `issue #${issue.number}`, "The split marker does not name any entry IDs.");
     items.push(item);
   }
+  const unplaced = unplacedRaw.map((issue) => {
+    const itemApproval = approval(issue, gaps);
+    const boardRecord = raw.boardByIssue?.[issue.number] || {};
+    const parent = parentNumbers.get(issue.number) || issue.parent?.number || null;
+    if (itemApproval === "approved") addGap(gaps, "ITEM_APPROVED_UNPLACED", `issue #${issue.number}`, "Approved work is not under a milestone issue.");
+    if (itemApproval === "investigate_only") addGap(gaps, "ITEM_INVESTIGATE_ONLY_UNPLACED", `issue #${issue.number}`, "Investigate-only work is not under a milestone issue.");
+    return {
+      number: issue.number, title: issue.title || "", url: issue.url || "", approval: itemApproval,
+      labels: [...labelsFor(issue)].sort(), parent, milestone: null,
+      lane: raw.lanesByIssue?.[issue.number] || boardRecord.lane || "",
+      dispatch: dispatchAvailable ? dispatchMeaning(boardRecord.dispatch, config.projectBoard) : null,
+      waitingOn: waitingOnAvailable && typeof boardRecord.waitingOn === "string" ? boardRecord.waitingOn : "",
+      priority: priorityAvailable && typeof boardRecord.priority === "number" && Number.isFinite(boardRecord.priority) ? boardRecord.priority : null,
+      boardFields: Array.isArray(boardRecord.boardFields) ? boardRecord.boardFields : [],
+      state: issue.state || "OPEN", pill: "Unplaced", unplaced: true,
+    };
+  });
   buildItemRelations(items, issueByNumber, parentNumbers);
   relationCycleGaps(items, gaps);
   if (priorityAvailable) {
@@ -888,8 +909,9 @@ export function deriveProject(raw, config, options = {}) {
   deriveMilestoneColumns(milestones, gaps);
 
   const itemByNumber = new Map(items.map((item) => [item.number, item]));
-  const proposed = items.filter((item) => item.approval === "proposed").map((item) => item.number);
-  const parked = items.filter((item) => item.approval === "parked").map((item) => {
+  const proposalItems = [...items, ...unplaced];
+  const proposed = proposalItems.filter((item) => item.approval === "proposed").map((item) => item.number);
+  const parked = proposalItems.filter((item) => item.approval === "parked").map((item) => {
     const parkedMarker = latestMarkers(issueByNumber.get(item.number), gaps).parked || "";
     const until = parkedMarker.match(/until\s+(.+)$/)?.[1] || "planning";
     return { number: item.number, until };
@@ -936,6 +958,7 @@ export function deriveProject(raw, config, options = {}) {
       ...item,
       entries: item.entries.map(({ blockers: _entryBlockers, ...entry }) => entry),
     })),
+    unplaced,
     prs: prs.map(({ isDraft, isInMergeQueue, mergeQueueAttempts, mergedAt, round, of, ...pr }) => ({ ...pr, ...(round ? { round } : {}), ...(of ? { of } : {}) })),
     asks,
     lanes,

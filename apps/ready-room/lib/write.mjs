@@ -4,6 +4,7 @@ const GH_SHAPE_REMOVE_LABEL = Object.freeze({ method: "DELETE", path: "/repos/{o
 const GH_SHAPE_ADD_COMMENT = Object.freeze({ method: "POST", path: "/repos/{owner}/{repo}/issues/{number}/comments", body: { body: "{body}" } });
 const GH_SHAPE_GET_ISSUE_ID = Object.freeze({ method: "GET", path: "/repos/{owner}/{repo}/issues/{number}" });
 const GH_SHAPE_ATTACH_SUB_ISSUE = Object.freeze({ method: "POST", path: "/repos/{owner}/{repo}/issues/{parent}/sub_issues", body: { sub_issue_id: "{database id}", replace_parent: false } });
+const GH_SHAPE_REMOVE_SUB_ISSUE = Object.freeze({ method: "DELETE", path: "/repos/{owner}/{repo}/issues/{parent}/sub_issue", body: { sub_issue_id: "{database id}" } });
 
 export const GITHUB_WRITE_SHAPES = Object.freeze({
   createLabel: GH_SHAPE_CREATE_LABEL,
@@ -12,6 +13,7 @@ export const GITHUB_WRITE_SHAPES = Object.freeze({
   addComment: GH_SHAPE_ADD_COMMENT,
   getIssueId: GH_SHAPE_GET_ISSUE_ID,
   attachSubIssue: GH_SHAPE_ATTACH_SUB_ISSUE,
+  removeSubIssue: GH_SHAPE_REMOVE_SUB_ISSUE,
 });
 
 function repositoryParts(repo) {
@@ -76,6 +78,17 @@ export function attachSubIssue(repo, parentNumber, childDatabaseId, replaceParen
   });
 }
 
+export function removeSubIssue(repo, parentNumber, childDatabaseId) {
+  const databaseId = typeof childDatabaseId === "number"
+    ? issueNumber(childDatabaseId)
+    : childDatabaseId;
+  if (typeof databaseId !== "number" && !(databaseId && Number.isSafeInteger(databaseId.issueNumber)))
+    throw new Error("Sub-issue removal needs the child's numeric database id or an issue-id reference.");
+  return call(GH_SHAPE_REMOVE_SUB_ISSUE.method, `${repoPath(repo)}/issues/${issueNumber(parentNumber)}/sub_issue`, {
+    sub_issue_id: databaseId,
+  });
+}
+
 export function assertWritable(config) {
   if (config?.readOnly === true) throw new Error("This Ready Room project is read-only; GitHub writes are disabled.");
 }
@@ -87,6 +100,7 @@ function shapeName(callDescription) {
   if (callDescription.method === GH_SHAPE_REMOVE_LABEL.method && /\/issues\/\d+\/labels\//.test(callDescription.path)) return "GH_SHAPE_REMOVE_LABEL";
   if (callDescription.method === GH_SHAPE_ADD_COMMENT.method && /\/issues\/\d+\/comments$/.test(callDescription.path)) return "GH_SHAPE_ADD_COMMENT";
   if (callDescription.method === GH_SHAPE_ATTACH_SUB_ISSUE.method && /\/issues\/\d+\/sub_issues$/.test(callDescription.path)) return "GH_SHAPE_ATTACH_SUB_ISSUE";
+  if (callDescription.method === GH_SHAPE_REMOVE_SUB_ISSUE.method && /\/issues\/\d+\/sub_issue$/.test(callDescription.path)) return "GH_SHAPE_REMOVE_SUB_ISSUE";
   return "UNKNOWN_GITHUB_WRITE_SHAPE";
 }
 

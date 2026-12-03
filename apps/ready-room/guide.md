@@ -4,7 +4,7 @@ Ready Room reads GitHub roadmap issues, derives a consistent snapshot, and check
 The reader commands and page do not write to GitHub.
 The page is for reading the roadmap, commenting, acknowledging additions, and asking the roadmap maintainer to defer one.
 For proposal outcomes, the page never writes to GitHub; only the roadmap maintainer's outcome commands do.
-The explicit `add`, `split`, `propose`, `baseline`, `approve`, `park`, `decline`, `bring-back`, and `decide` commands can write approved changes.
+The explicit `add`, `move`, `remove`, `plan apply`, `split`, `propose`, `baseline`, `approve`, `park`, `decline`, `bring-back`, and `decide` commands can write approved changes.
 Print this guide with `ready-room guide --print` without GitHub login, project state, locks, or writes.
 
 ## Prerequisites and reuse
@@ -50,10 +50,12 @@ ready-room show --project trailhead queue
 ready-room show --project trailhead strategy
 ready-room show --project trailhead milestone 1
 ready-room show --project trailhead item 37
+ready-room show --project trailhead unplaced
 ```
 
 The local snapshot records what the reader observed at its timestamp.
 It does not prove that a GitHub user, pull request reviewer, or notification recipient observed anything.
+`show unplaced` lists approval-labelled issues that have no milestone ancestor.
 
 ## Maintainer
 
@@ -123,6 +125,9 @@ Bare pull request cross-references remain visible as mentions without delivery c
 An explicit attribution to an item with numbered entries still requires an item list, and mixed numbered and unnumbered checkboxes still raise gaps.
 When no milestone issue exists, check prints one sentence asking the maintainer to add the `ready-room:milestone` label.
 An error reading GitHub exits nonzero and names the failed query when applicable.
+Approved and investigate-only items without a milestone ancestor appear in the snapshot's Unplaced list and raise `ITEM_APPROVED_UNPLACED` or `ITEM_INVESTIGATE_ONLY_UNPLACED`.
+Proposed items without a milestone stay in Proposed and say `Not yet placed`, while parked items stay in the parked list.
+Unplaced issues do not enter the Queue, lane lists, or `ready-room next`.
 
 ## Orchestrator
 
@@ -131,6 +136,17 @@ Use GitHub as the source of work and use Ready Room to inspect the derived view.
 Run `ready-room check --project trailhead` after a roadmap change and report gap codes without copying private issue text into a handoff.
 The operator and maintainer discuss proposal outcomes in the page conversation before the maintainer records the agreed outcome with the maintainer commands below.
 Agents continue to register work through the documented contract and commands.
+
+Use the reviewed membership commands after the operator and roadmap maintainer agree on each issue and its placement.
+Batch approved issues with `ready-room add ISSUE... --milestone N --scope fix|investigate --ref TEXT [--parent N] --project trailhead` or use `ready-room add ISSUE... --blocker-fix --blocks N --project trailhead` for a blocker fix.
+Move an existing approved item with `ready-room move ISSUE... --milestone N --project trailhead` or `ready-room move ISSUE... --parent N --project trailhead`.
+Remove membership with `ready-room remove ISSUE... --project trailhead`, which leaves the issue open with its other labels and sub-issues.
+Pass `--dry-run` to add, move, or remove to preview every call for every issue.
+Use `ready-room plan start --project trailhead --out "$XDG_CONFIG_HOME/trailhead-plan.json"` to write an undecided plan from current board rows and labelled issues.
+Board rows do not approve a placement.
+Edit the plan, review `ready-room plan preview --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"`, and run `ready-room plan apply --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"` only after the preview is error-free.
+Plan files must stay outside Git repositories, and milestone issue creation remains manual.
+See the [CLI reference](docs/cli.md) for the complete Trailhead plan format and tested JSON examples.
 
 ## Read-only diagnostics
 

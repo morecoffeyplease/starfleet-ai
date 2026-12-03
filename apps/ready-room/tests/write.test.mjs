@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   addBlockerFix, addIssue, approveIssue, baselineMilestone, bringBackIssue, deferAddition,
-  markNotForRoadmap, parkIssue, proposeIssue, splitIssue,
+  markNotForRoadmap, parkIssue, planPlacement, planRemoval, proposeIssue, splitIssue,
 } from "../lib/decisions.mjs";
 import { addComment, addLabel, attachSubIssue, ensureLabel, executeWrites, issueIdReference, readIssueForWrite, readIssueId, removeLabel } from "../lib/write.mjs";
 
@@ -37,7 +37,8 @@ function allowedRunner({ failAt = -1, errors = new Map(), issueId = 918273 } = {
       || method === "POST" && /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/\d+\/labels$/.test(resource)
       || method === "DELETE" && /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/\d+\/labels\/.+$/.test(resource)
       || method === "POST" && /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/\d+\/comments$/.test(resource)
-      || method === "POST" && /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/\d+\/sub_issues$/.test(resource);
+      || method === "POST" && /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/\d+\/sub_issues$/.test(resource)
+      || method === "DELETE" && /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/\d+\/sub_issue$/.test(resource);
     assert.equal(allowed, true, `fake runner rejected ${method} ${resource}`);
     const index = calls.length;
     calls.push({ method, resource, body: options.input ? JSON.parse(options.input) : undefined });
@@ -126,9 +127,53 @@ test("add investigate work under an optional parent uses the investigation label
   ]);
 });
 
+test("placement planning skips completed labels, marker, and parent calls on a repeat run", () => {
+  const existing = issue(10, {
+    labels: ["ready-room:approved"], parent: { number: 4 }, milestone: 4,
+    comments: [{ authorAssociation: "OWNER", body: "ready-room: approved\nby: Operator\non: 2026-12-01\nscope: fix\nref: Roadmap", createdAt: "2026-12-01T00:00:00Z" }],
+  });
+  const plan = planPlacement({ repo, config: { repo, readOnly: false }, issue: existing, milestone: 4, scope: "fix", ref: "Roadmap", on: "2026-12-01" });
+  assert.deepEqual(plan.operations, []);
+  assert.equal(plan.keptParent, 4);
+});
+
+test("placement planning repairs only a missing approval label and keeps a nested parent inside the target milestone", async () => {
+  const existing = issue(10, {
+    labels: [], parent: { number: 6 }, milestone: 4,
+    comments: [{ authorAssociation: "MEMBER", body: "ready-room: approved\nscope: fix\nref: Roadmap", createdAt: "2026-12-01T00:00:00Z" }],
+  });
+  const plan = planPlacement({ repo, config: { repo, readOnly: false }, issue: existing, milestone: 4, scope: "fix", ref: "Roadmap", currentMilestone: 4, on: "2026-12-01" });
+  await assertDryRun(plan, [postLabelCreate("ready-room:approved"), postLabel(10, "ready-room:approved")]);
+  assert.equal(plan.keptParent, 6);
+});
+
 test("add blocker-fix work attaches the issue under the issue it blocks", async () => {
   const plan = addBlockerFix({ repo, issue: issue(10), blocks: issue(8) });
   await assertDryRun(plan, [postLabelCreate("ready-room:blocker-fix"), postLabel(10, "ready-room:blocker-fix"), getIssue(10), postSubIssue(8, 10)]);
+});
+
+test("remove planning detaches only the selected item and removes its Ready Room labels", async () => {
+  const plan = planRemoval({ repo, config: { repo, readOnly: false }, issue: issue(10, {
+    labels: ["ready-room:approved", "ready-room:parked", "keep-this"], parent: { number: 4 },
+  }) });
+  await assertDryRun(plan, [
+    getIssue(10),
+    { method: "DELETE", path: path("issues/4/sub_issue"), body: { sub_issue_id: { issueNumber: 10 } } },
+    deleteLabel(10, "ready-room:approved"), deleteLabel(10, "ready-room:parked"),
+  ]);
+  const fake = allowedRunner({ issueId: 501 });
+  const result = await executeWrites(plan.operations, fake.run, false, { config: { repo, readOnly: false } });
+  assert.equal(result.failed, null);
+  assert.deepEqual(fake.calls[1], { method: "DELETE", resource: path("issues/4/sub_issue"), body: { sub_issue_id: 501 } });
+});
+
+test("move placement replaces only the selected issue parent and preserves child links", () => {
+  const existing = issue(10, { labels: ["ready-room:approved"], parent: { number: 4 }, subIssues: [11, 12] });
+  const plan = planPlacement({ repo, config: { repo, readOnly: false }, issue: existing, milestone: 7, scope: "fix", ref: "Roadmap", currentMilestone: 4, replaceParent: true, on: "2026-12-01" });
+  const attachmentCall = plan.operations.find((call) => call.path.endsWith("/sub_issues"));
+  assert.deepEqual(attachmentCall, postSubIssue(7, 10, true));
+  assert.deepEqual(existing.subIssues, [11, 12]);
+  assert.equal(plan.operations.some((call) => /\/issues\/(11|12)\/sub_issues/.test(call.path)), false);
 });
 
 test("split returns the exact dry-run call order, marker, and parent body edit", async () => {
@@ -249,7 +294,8 @@ test("readOnly refuses decisions and executor writes", async () => {
 test("repository, duplicate approval, split entry, and baseline guards explain the refusal", () => {
   assert.throws(() => proposeIssue({ repo, issue: { number: 5, repo: "elsewhere/project" }, suggest: 1, openingMessage: "Message" }), /not the configured repository/);
   assert.throws(() => proposeIssue({ repo, config: { repo: "elsewhere/project" }, issue: issue(5), suggest: 1, openingMessage: "Message" }), /does not match write target/);
-  assert.throws(() => addIssue({ repo, issue: issue(5, { approval: "approved", milestone: 4 }), milestone: 4, scope: "fix", ref: "Ready Room" }), /already approved under milestone #4/);
+  const marker = "ready-room: approved\nby: Operator\non: 2026-12-01\nscope: fix\nref: Ready Room";
+  assert.deepEqual(addIssue({ repo, issue: issue(5, { approval: "approved", milestone: 4, labels: ["ready-room:approved"], parent: { number: 4 }, comments: [{ authorAssociation: "OWNER", body: marker }] }), milestone: 4, scope: "fix", ref: "Ready Room", on: "2026-12-01" }).operations, []);
   assert.throws(() => splitIssue({ repo, parent: issue(18), child: issue(50), entries: [3, 9], parentEntries: [{ id: 3, text: "Prepare map" }] }), /missing from parent #18: 9/);
   assert.throws(() => baselineMilestone({ repo, issue: issue(1), labels: [], total: 4 }), /does not have the milestone label/);
 });
