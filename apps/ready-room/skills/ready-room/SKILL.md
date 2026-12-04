@@ -18,6 +18,8 @@ Read the saved Trailhead roadmap with `ready-room show --project trailhead`, add
 Read conversations through `ready-room threads --project trailhead [--status STATE]`.
 Conversation and acknowledgement state is revision checked and stored outside Git repositories.
 Use `ready-room serve --project trailhead` for the local roadmap page, and `ready-room pdf --project trailhead` for a PDF of the saved briefing, Map, Queue, Unplaced, and Proposed views with each page sized to its view.
+Use `ready-room plan page --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"` to see a clean plan on the same page before applying it.
+The command reads GitHub, simulates the result in memory, and does not write to GitHub or project state.
 In Browse mode, use Ask about this on an attention card to start a conversation.
 Choose Comment on anything to comment on a milestone, Queue row, drill-in item or entry, blocker or next step, lane, watch item, briefing section, or proposal.
 Open a conversation badge to read its messages, reply, or close it, and use the header's Conversations list to open a thread on its item or close all open threads.
@@ -114,6 +116,7 @@ Use `ready-room remove ISSUE... --project trailhead` to remove roadmap labels an
 Preview `add`, `move`, and `remove` with `--dry-run` before applying them; `plan preview` is read-only.
 Start a reviewed plan with `ready-room plan start --project trailhead --out "$XDG_CONFIG_HOME/trailhead-plan.json"`.
 After filling in decisions, run `ready-room plan preview --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"` and apply only when it has no errors.
+Use `ready-room plan page --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"` to show the simulated result and undecided issues on the roadmap page.
 Apply a reviewed plan with `ready-room plan apply --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"`.
 The plan file format and complete Trailhead example are in the [CLI reference](../../docs/cli.md).
 The board never approves placement, and plan files must be outside Git repositories.

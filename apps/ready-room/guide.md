@@ -147,6 +147,10 @@ Pass `--dry-run` to add, move, or remove to preview every call for every issue.
 Use `ready-room plan start --project trailhead --out "$XDG_CONFIG_HOME/trailhead-plan.json"` to write an undecided plan from current board rows and labelled issues.
 Board rows do not approve a placement.
 Edit the plan, review `ready-room plan preview --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"`, and run `ready-room plan apply --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"` only after the preview is error-free.
+Run `ready-room plan page --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"` to inspect the clean plan on the ordinary roadmap page before applying it.
+The command simulates the plan in memory and writes nothing to GitHub or the project's state files.
+Its banner shows the plan file and decided, undecided, and omitted counts, and its undecided list includes issue links and board facts.
+Comments, decisions, deferrals, acknowledgements, and refreshes are unavailable on this preview page.
 Plan files must stay outside Git repositories, and milestone issue creation remains manual.
 See the [CLI reference](docs/cli.md) for the complete Trailhead plan format and tested JSON examples.
 

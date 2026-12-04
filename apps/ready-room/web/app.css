@@ -48,6 +48,31 @@ h1, h2, h3, h4, p { margin: 0; }
 .wrap { width: 100%; max-width: 1440px; margin: 0 auto; padding: 20px 24px 42px; }
 .refresh-notice { position: sticky; top: 72px; z-index: 11; display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; border: 1px solid var(--accent); border-radius: 8px; background: var(--tint); padding: 9px 12px; color: var(--accent); font-weight: 700; box-shadow: 0 3px 10px rgba(32,43,56,.12); }
 .snapshot-failure { margin-bottom: 14px; border: 1px solid var(--amber-line); border-radius: 8px; background: var(--amber-bg); padding: 9px 12px; color: var(--ink); font-size: 13px; }
+.plan-preview-banner { margin-bottom: 14px; border: 1px solid var(--accent); border-radius: 9px; background: var(--tint); padding: 13px 16px; color: var(--ink); }
+.plan-preview-banner h1 { margin-bottom: 3px; color: var(--accent); font-size: 16px; }
+.plan-preview-banner p { overflow-wrap: anywhere; }
+.plan-undecided { margin-bottom: 14px; }
+.plan-undecided-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.plan-undecided-heading h2 { font-size: 16px; }
+.plan-undecided-list { margin: 9px 0 0; padding-left: 25px; }
+.plan-undecided-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 5px 18px; border-top: 1px solid var(--line); padding: 7px 4px; }
+.plan-undecided-title, .plan-undecided-facts { min-width: 0; overflow-wrap: anywhere; }
+.plan-undecided-title { font-weight: 700; }
+.plan-undecided-facts { color: var(--muted); font-size: 12px; }
+#app[data-plan-preview="true"] #comment-mode,
+#app[data-plan-preview="true"] #conversation-count,
+#app[data-plan-preview="true"] #conversations-panel,
+#app[data-plan-preview="true"] #comment-mode-bar,
+#app[data-plan-preview="true"] .conversation-marker,
+#app[data-plan-preview="true"] .action-popover,
+#app[data-plan-preview="true"] .entry-actions,
+#app[data-plan-preview="true"] .parked-actions,
+#app[data-plan-preview="true"] .proposal-thread textarea,
+#app[data-plan-preview="true"] .proposal-thread button,
+#app[data-plan-preview="true"] .attention-card button,
+#app[data-plan-preview="true"] .attention-card textarea,
+#app[data-plan-preview="true"] .defer-reason,
+#app[data-plan-preview="true"] .decision-confirm { display: none !important; }
 .panel { min-width: 0; background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
 .button { border: 1px solid var(--line); border-radius: 6px; background: var(--paper); padding: 5px 11px; font-size: 12px; font-weight: 700; white-space: nowrap; }
 .button.primary { border-color: var(--accent); background: var(--accent); color: #fff; }
@@ -293,6 +318,7 @@ h1, h2, h3, h4, p { margin: 0; }
   .parked-row { grid-template-columns: 1fr; gap: 4px; }
   .entry-row { grid-template-columns: 25px minmax(0, 1fr); }
   .entry-row > :nth-child(n+3) { grid-column: 2; }
+  .plan-undecided-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }
 
 

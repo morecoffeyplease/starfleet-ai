@@ -40,6 +40,7 @@ Errors are written to standard error with a nonzero exit code.
 | `ready-room remove` | `ISSUE... --project NAME [--dry-run] [--json]` | Removes roadmap membership while leaving the issue open and preserving its sub-issues. |
 | `ready-room plan start` | `--project NAME --out FILE [--json]` | Writes an undecided plan from board rows and labelled issues outside Git. |
 | `ready-room plan preview` | `--project NAME --file FILE [--json]` | Reads live state and reports planned calls, gaps, and links to keep without writing. |
+| `ready-room plan page` | `--project NAME --file FILE [--port N] [--json]` | Reads GitHub and local state, simulates a clean plan in memory, and serves the resulting roadmap page without writing. |
 | `ready-room plan apply` | `--project NAME --file FILE [--json]` | Applies a plan only when preview has no errors, then reads back each result. |
 | `ready-room split` | `PARENT --into CHILD --entries N,N [--dry-run] [--json]` | Registers a split issue and prints the parent body edit. |
 | `ready-room propose` | `ISSUE --suggest MILESTONE [--message TEXT \| -] [--dry-run] [--json]` | Labels a candidate as proposed and returns an opening message for the caller to store. |
@@ -461,6 +462,7 @@ If a call fails, the command says which calls completed, which call failed, and 
 | `ready-room remove` | `ISSUE... [--dry-run] [--json]` | Detaches each item from its parent and removes its `ready-room:` labels. |
 | `ready-room plan start` | `--project NAME --out FILE [--json]` | Writes a starting plan from current board rows and labelled issues. |
 | `ready-room plan preview` | `--project NAME --file FILE [--json]` | Reports all planned changes and validation errors without writes. |
+| `ready-room plan page` | `--project NAME --file FILE [--port N] [--json]` | Opens the ordinary roadmap page with the clean plan simulated in memory; it writes nothing. |
 | `ready-room plan apply` | `--project NAME --file FILE [--json]` | Applies a clean preview and verifies each issue by reading it back. |
 | `ready-room split` | `PARENT --into CHILD --entries N,N [--dry-run] [--json]` | Attaches the child, labels it approved, writes a split marker, and prints the body edit for the parent. |
 | `ready-room propose` | `ISSUE --suggest MILESTONE [--message TEXT \| -] [--dry-run] [--json]` | Labels an issue proposed and returns the opening message for its caller to store. |
@@ -481,6 +483,11 @@ Move and remove refuse milestone issues.
 Remove leaves the issue open, preserves its non-Ready-Room labels and child links, and never touches the board.
 The `plan start` command writes one JSON file outside Git and marks every row undecided.
 The `plan preview` command exits nonzero when it finds missing issues or milestones, non-milestone milestone targets, conflicts, or other invalid planned records.
+The `plan page` command uses the same plan validation and stops with the preview errors before it starts a server.
+When the plan is clean, it applies the preview operations to an in-memory copy of the GitHub read and runs the same snapshot derivation used by `snapshot`.
+It does not write GitHub or project state, and the page refuses comments, decisions, deferrals, acknowledgements, and refreshes.
+The page banner names the plan file and counts decided, undecided, and omitted issues, and the page lists undecided issues with their links and board facts.
+The banner and undecided list are included when the page is printed or saved as a PDF.
 Closed issues and closed targets appear in the report for information and do not make preview fail.
 The `plan apply` command stops at the first failed call, reports what ran and what was not attempted, and can be rerun to continue from live state.
 
@@ -557,6 +564,7 @@ Create, review, and apply a plan with:
 ```sh
 ready-room plan start --project trailhead --out "$XDG_CONFIG_HOME/trailhead-plan.json"
 ready-room plan preview --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"
+ready-room plan page --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"
 ready-room plan apply --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"
 ```
 
@@ -636,6 +644,7 @@ The CLI JSON example previews one approved Trailhead placement:
   "keptChildLinks": [],
   "parentConflicts": [],
   "undecided": [],
+  "undecidedIssues": [],
   "errors": []
 }
 ```

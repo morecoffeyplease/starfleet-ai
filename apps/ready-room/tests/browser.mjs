@@ -6,8 +6,11 @@ import { spawnSync } from "node:child_process";
 import { inflateSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { deriveProject } from "../lib/derive.mjs";
+import { applyMembershipPlan, previewMembershipPlan } from "../lib/membership-plan.mjs";
 import { resolveBrowser } from "../lib/pdf.mjs";
 import { startServer } from "../lib/server.mjs";
+import { configFixture, rawFixture } from "./helpers.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixture = path.join(here, "fixtures");
@@ -21,6 +24,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-browser-"));
 const sourceNames = ["config", "snapshot", "briefing", "notes", "queue", "acks", "threads"];
 let app;
 let emptyApp;
+let previewApp;
 let browser;
 
 function makeState(name) {
@@ -1527,9 +1531,116 @@ try {
     assert.equal(emptyPdfText.includes("These issues are approved but not yet under a milestone"), false);
     check(true, "the PDF keeps the empty Unplaced line and omits the explanation when no rows are present");
   }
+
+  const planStateDirectory = path.join(root, "plan-preview-state");
+  fs.mkdirSync(planStateDirectory, { recursive: true });
+  const planConfig = configFixture();
+  fs.writeFileSync(path.join(planStateDirectory, "config.json"), JSON.stringify(planConfig, null, 2) + "\n");
+  const planRaw = rawFixture();
+  delete planRaw.takenAt;
+  planRaw.boardByIssue = {
+    37: {
+      lane: "Quiet lane",
+      dispatch: "Ready",
+      waitingOn: "Review the route handoff",
+      priority: 4,
+      boardFields: [{ name: "Launch window", value: "After route review" }],
+    },
+  };
+  const plan = {
+    version: 1,
+    project: planConfig.name,
+    repo: planConfig.repo,
+    issues: [
+      { number: 20, decision: { kind: "approved", milestone: 2, scope: "fix", ref: "Reviewed plan" } },
+      { number: 37, decision: null },
+    ],
+    omitted: [{ number: 21, reason: "Outside this sample plan." }],
+  };
+  const previewNow = () => new Date("2026-12-03T12:00:00.000Z");
+  const { preview, actions } = previewMembershipPlan(plan, planRaw, planConfig, { now: previewNow });
+  assert.deepEqual(preview.errors, []);
+  const simulatedRaw = applyMembershipPlan(planRaw, actions, { now: previewNow });
+  const planSnapshot = deriveProject(simulatedRaw, planConfig, { now: previewNow });
+  const planPreview = {
+    fileName: "reviewed-plan.json",
+    counts: { decided: 1, undecided: 1, omitted: 1 },
+    undecidedIssues: preview.undecidedIssues,
+  };
+  previewApp = await startServer({ stateDirectory: planStateDirectory, port: 0, snapshot: planSnapshot, planPreview });
+  const screenshots = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-plan-preview-shots-"));
+  const wideScreenshot = path.join(screenshots, "plan-preview-1440.png");
+  const narrowScreenshot = path.join(screenshots, "plan-preview-420.png");
+  const planPage = await browser.newPage({ viewport: { width: 1440, height: 1200 }, deviceScaleFactor: 1 });
+  await planPage.goto(previewApp.url);
+  await planPage.locator('#app[data-ready="true"]').waitFor();
+  const banner = planPage.locator("#plan-preview-banner");
+  assert.equal(await banner.isVisible(), true);
+  assert.match(await banner.textContent(), /Nothing shown here has been sent to GitHub/);
+  assert.match(await banner.textContent(), /reviewed-plan\.json.*1 decided, 1 undecided, 1 omitted/);
+  const undecidedRow = planPage.locator("#plan-undecided-list > li");
+  assert.equal(await undecidedRow.count(), 1);
+  assert.match(await undecidedRow.textContent(), /#37 Prepare the Trailhead map/);
+  assert.match(await undecidedRow.textContent(), /Quiet lane.*Ready.*Review the route handoff.*Launch window: After route review/);
+  assert.equal(await undecidedRow.locator("a").getAttribute("href"), "https://github.com/example-org/trailhead/issues/37");
+  assert.equal(await undecidedRow.locator("a").getAttribute("target"), "_blank");
+  const plannedMilestone = planPage.locator('#map-view .map-card[data-milestone="2"]');
+  assert.equal(await plannedMilestone.count(), 1);
+  assert.match(await plannedMilestone.textContent(), /#20 Repair the sample checklist/);
+  assert.equal(await planPage.locator("#comment-mode").isVisible(), false);
+  for (const label of ["Comment", "Defer it", "Acknowledge", "Reply"]) {
+    assert.equal(await planPage.getByRole("button", { name: label, exact: true }).count(), 0, `${label} control is absent`);
+  }
+  assert.equal(await planPage.locator("#app textarea, #app input[type=text], .conversation-marker, .entry-actions, .parked-actions").count(), 0);
+  for (const view of ["map", "queue", "proposed"]) {
+    await planPage.locator(`.tab[data-view="${view}"]`).click();
+    assert.equal(await banner.isVisible(), true, `the plan banner stays visible in ${view}`);
+    assert.equal(await planPage.locator("#plan-undecided").isVisible(), true, `the undecided list stays visible in ${view}`);
+  }
+  await planPage.locator('.tab[data-view="map"]').click();
+  await planPage.screenshot({ path: wideScreenshot, fullPage: true });
+  await planPage.setViewportSize({ width: 420, height: 1000 });
+  assert.equal(await planPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "the preview page has no sideways scroll at 420 pixels");
+  await planPage.screenshot({ path: narrowScreenshot, fullPage: true });
+  const refusedPost = await planPage.evaluate(async () => {
+    const response = await fetch("/api/threads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ anchor: { kind: "item", issue: 37, label: "Prepare the Trailhead map" }, text: "Test message", revision: 0 }),
+    });
+    return response.status;
+  });
+  assert.equal(refusedPost, 403);
+  assert.equal(fs.existsSync(path.join(planStateDirectory, "acks.json")), false, "preview page reads do not create acknowledgement state");
+  check(true, "plan preview shows its banner, planned milestone, undecided issue facts, and no page actions at 1440 and 420 pixels");
+
+  const planPrintPage = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  const planPrintUrl = new URL(previewApp.url);
+  planPrintUrl.searchParams.set("print", "1");
+  await planPrintPage.goto(planPrintUrl.toString());
+  await planPrintPage.locator('#app[data-ready="true"]').waitFor();
+  assert.equal(await planPrintPage.locator("#plan-preview-banner").isVisible(), true);
+  assert.equal(await planPrintPage.locator("#plan-undecided-list > li").count(), 1);
+  const planPdf = path.join(root, "plan-preview.pdf");
+  await planPrintPage.pdf({ path: planPdf, printBackground: true });
+  assert.ok(readPdfPages(planPdf).every((page) => page.hasText));
+  if (pdftotextPath) {
+    const extracted = spawnSync(pdftotextPath, [planPdf, "-"], { encoding: "utf8" });
+    assert.equal(extracted.status, 0, extracted.stderr);
+    const pdfText = extracted.stdout.replace(/\s+/g, " ");
+    assert.ok(pdfText.includes("Nothing shown here has been sent to GitHub"));
+    assert.ok(pdfText.includes("reviewed-plan.json"));
+    assert.ok(pdfText.includes("#37 Prepare the Trailhead map"));
+  }
+  check(true, "the plan banner and undecided issue are included in the printed PDF");
+  console.log(`SCREENSHOT ${wideScreenshot}`);
+  console.log(`SCREENSHOT ${narrowScreenshot}`);
+  await planPrintPage.close();
+  await planPage.close();
 } finally {
   await browser?.close().catch(() => {});
   await app?.close().catch(() => {});
   await emptyApp?.close().catch(() => {});
+  await previewApp?.close().catch(() => {});
   fs.rmSync(root, { recursive: true, force: true });
 }

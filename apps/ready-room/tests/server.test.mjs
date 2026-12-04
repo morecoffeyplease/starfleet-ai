@@ -57,6 +57,30 @@ test("state assembly reads all optional files and supplies empty defaults", (t) 
   assert.equal(empty.snapshotFailure, null);
 });
 
+test("plan preview state is read-only and refuses every page write route", async (t) => {
+  const directory = stateDirectory(t, false);
+  const snapshot = snapshotFixture();
+  const planPreview = {
+    fileName: "sample-plan.json",
+    counts: { decided: 1, undecided: 2, omitted: 1 },
+    undecidedIssues: [{ number: 1001, title: "Undecided item", url: "https://github.com/example-org/trailhead/issues/1001", board: { lane: "Trail crew" } }],
+  };
+  const routes = createRouteHandler({ stateDirectory: directory, credential: "plan-preview-key", snapshot, planPreview });
+  const before = fs.readdirSync(directory).sort().map((name) => [name, fs.readFileSync(path.join(directory, name))]);
+  const headers = { authorization: "Bearer plan-preview-key" };
+  const state = await routes.dispatch({ method: "GET", url: "/api/state", headers });
+  assert.equal(state.status, 200);
+  assert.deepEqual(JSON.parse(state.body).snapshot, snapshot);
+  assert.deepEqual(JSON.parse(state.body).planPreview, planPreview);
+  assert.equal(fs.existsSync(path.join(directory, "acks.json")), false, "preview assembly does not create the acknowledgement baseline");
+  for (const route of ["/api/threads", "/api/threads/close-all", "/api/acks", "/api/acks/all", "/api/decisions", "/api/decisions/sample/withdraw", "/api/refresh"]) {
+    const result = await routes.dispatch({ method: "POST", url: route, headers, body: {} });
+    assert.equal(result.status, 403, `${route} is refused`);
+    assert.match(JSON.parse(result.body).error, /plan preview is read-only/);
+  }
+  assert.deepEqual(fs.readdirSync(directory).sort().map((name) => [name, fs.readFileSync(path.join(directory, name))]), before);
+});
+
 test("refresh is rate limited and announces successful state changes", async (t) => {
   const directory = stateDirectory(t);
   let timestamp = 100_000;

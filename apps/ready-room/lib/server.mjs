@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { clearSnapshotFailure, saveSnapshot, saveSnapshotFailure } from "./store.mjs";
 import { readFailureDetails } from "./github.mjs";
-import { getUnacknowledgedAdditions } from "./acks.mjs";
+import { getUnacknowledgedAdditions, snapshotAdditionIds, unacknowledgedAdditions } from "./acks.mjs";
 import { handlePageAction } from "./page-actions.mjs";
 import { clockDate, systemClock } from "./clock.mjs";
 
@@ -29,10 +29,10 @@ function escapeInlineJson(value) {
   return JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
-function pageHtml({ print = false, stateDirectory } = {}) {
+function pageHtml({ print = false, stateDirectory, snapshot, planPreview } = {}) {
   let html = fs.readFileSync(path.join(webRoot, "index.html"), "utf8");
   if (!print) return html;
-  const state = assembleState(stateDirectory);
+  const state = assembleState(stateDirectory, { snapshot, planPreview });
   html = html.replace("<title>Ready Room</title>", "<title>Ready Room (not drawn)</title>");
   const initialState = `<script type="application/json" id="initial-state">${escapeInlineJson(state)}</script>`;
   return html.replace('<script type="module" src="/app.js"></script>', `${initialState}\n    <script type="module" src="/app.js"></script>`);
@@ -47,15 +47,22 @@ function readJson(file, fallback) {
   }
 }
 
-export function assembleState(stateDirectory) {
-  const snapshot = readJson(path.join(stateDirectory, "snapshot.json"), null);
+export function assembleState(stateDirectory, overrides = {}) {
+  const snapshot = overrides.snapshot || readJson(path.join(stateDirectory, "snapshot.json"), null);
   if (!snapshot) throw Object.assign(new Error("No saved snapshot is available."), { status: 404 });
   const config = readJson(path.join(stateDirectory, "config.json"), {});
   const state = { snapshot, config, snapshotFailure: readJson(path.join(stateDirectory, "snapshot.failure.json"), null) };
   for (const [key, [file, fallback]] of Object.entries(stateFiles)) {
     state[key] = readJson(path.join(stateDirectory, file), fallback);
   }
-  state.unacknowledged = getUnacknowledgedAdditions(stateDirectory, snapshot);
+  if (overrides.planPreview) {
+    state.planPreview = overrides.planPreview;
+    const acknowledgements = readJson(path.join(stateDirectory, "acks.json"), null) || {
+      revision: 0,
+      acknowledged: snapshotAdditionIds(snapshot),
+    };
+    state.unacknowledged = unacknowledgedAdditions(snapshot, acknowledgements);
+  } else state.unacknowledged = getUnacknowledgedAdditions(stateDirectory, snapshot);
   return state;
 }
 
@@ -74,7 +81,7 @@ function requestBytes(body) {
   catch { return MAX_ACTION_BODY_BYTES + 1; }
 }
 
-export function createRouteHandler({ stateDirectory, credential = crypto.randomBytes(32).toString("base64url"), refreshSnapshot, run = async () => { throw new Error("No command runner is configured."); }, projectName, now = systemClock }) {
+export function createRouteHandler({ stateDirectory, credential = crypto.randomBytes(32).toString("base64url"), refreshSnapshot, run = async () => { throw new Error("No command runner is configured."); }, projectName, now = systemClock, snapshot, planPreview }) {
   let lastRefreshAt = null;
   const subscribers = new Set();
   let ownOrigin = "http://127.0.0.1";
@@ -106,6 +113,9 @@ export function createRouteHandler({ stateDirectory, credential = crypto.randomB
     }
     if (!authenticated) return json({ error: "Open the Ready Room URL printed by the serve command." }, 401);
 
+    if (planPreview && method === "POST" && route.startsWith("/api/"))
+      return json({ error: "This plan preview is read-only; page actions are unavailable." }, 403);
+
     if (method === "POST" && route.startsWith("/api/") && route !== "/api/refresh") {
       if (headers.origin !== undefined && headers.origin !== ownOrigin)
         return json({ error: "This request came from another website." }, 403);
@@ -116,7 +126,7 @@ export function createRouteHandler({ stateDirectory, credential = crypto.randomB
         return json({ error: "Page action bodies must be 64 KB or smaller." }, 413);
       if (parseError) return json({ error: "Page action body must be valid JSON." }, 400);
       try {
-        const current = assembleState(stateDirectory);
+        const current = assembleState(stateDirectory, { snapshot, planPreview });
         const result = await handlePageAction({ method, route, body }, {
           stateDirectory,
           projectName: projectName || current.config?.name || current.snapshot.project,
@@ -140,7 +150,7 @@ export function createRouteHandler({ stateDirectory, credential = crypto.randomB
           "Cache-Control": "no-store",
           "Content-Security-Policy": "default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
         },
-        body: pageHtml({ print: requestUrl.searchParams.get("print") === "1", stateDirectory }),
+        body: pageHtml({ print: requestUrl.searchParams.get("print") === "1", stateDirectory, snapshot, planPreview }),
       };
     }
     if (method === "GET" && ["/app.js", "/app.css"].includes(route)) {
@@ -149,7 +159,7 @@ export function createRouteHandler({ stateDirectory, credential = crypto.randomB
     }
     if (method === "GET" && route === "/api/state") {
       try {
-        return json(assembleState(stateDirectory));
+        return json(assembleState(stateDirectory, { snapshot, planPreview }));
       } catch (error) {
         return json({ error: error.message }, error.status || 500);
       }
@@ -224,8 +234,8 @@ async function readJsonBody(req) {
   }
 }
 
-export async function startServer({ stateDirectory, port = 0, credential, refreshSnapshot, run, projectName, now = systemClock }) {
-  const routes = createRouteHandler({ stateDirectory, credential, refreshSnapshot, run, projectName, now });
+export async function startServer({ stateDirectory, port = 0, credential, refreshSnapshot, run, projectName, now = systemClock, snapshot, planPreview }) {
+  const routes = createRouteHandler({ stateDirectory, credential, refreshSnapshot, run, projectName, now, snapshot, planPreview });
   let origin;
   const server = http.createServer(async (req, res) => {
     try {

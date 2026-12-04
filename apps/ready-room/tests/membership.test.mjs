@@ -4,9 +4,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { planPlacement, planRemoval } from "../lib/decisions.mjs";
-import { createStartingPlan, parseMembershipPlan, previewMembershipPlan } from "../lib/membership-plan.mjs";
+import { deriveProject } from "../lib/derive.mjs";
+import { applyMembershipPlan, createStartingPlan, parseMembershipPlan, previewMembershipPlan } from "../lib/membership-plan.mjs";
 import { membershipCommand, membershipPlanCommand } from "../lib/membership-commands.mjs";
-import { configFixture, fakeGhRun } from "./helpers.mjs";
+import { configFixture, fakeGhRun, rawFixture } from "./helpers.mjs";
+import { main } from "../bin/ready-room.mjs";
 
 const repo = "example-org/trailhead";
 const now = () => new Date("2026-12-01T12:00:00.000Z");
@@ -395,6 +397,177 @@ test("plan apply handles investigate-only, proposed, and omitted decisions and r
   assert.equal(second.status, 0, JSON.stringify(second.result));
   assert.equal(gh.calls.length, calls);
   assert.deepEqual(second.result.applied.map((row) => row.status), ["already done", "already done", "already done"]);
+});
+
+test("the in-memory plan result matches the snapshot after fake plan apply", async (t) => {
+  const state = createState();
+  t.after(() => fs.rmSync(state.root, { recursive: true, force: true }));
+  const config = configFixture();
+  const raw = {
+    issues: [
+      milestone(1, [13]),
+      issue(10),
+      issue(11),
+      issue(12, { labels: ["ready-room:approved"] }),
+      issue(13, { labels: ["ready-room:approved", "keep-this"], parent: { number: 1 }, subIssues: [14] }),
+      issue(14, { parent: { number: 13 } }),
+      issue(15),
+    ],
+    pullRequests: [],
+    boardByIssue: { 15: { lane: "Quiet lane", dispatch: "Ready", priority: 4 } },
+    lanesByIssue: {},
+    asks: [],
+  };
+  const plan = {
+    version: 1,
+    project: config.name,
+    repo: config.repo,
+    issues: [
+      { number: 10, decision: { kind: "approved", milestone: 1, scope: "fix", ref: "Reviewed plan" } },
+      { number: 11, decision: { kind: "investigate-only", milestone: 1, ref: "Reviewed plan" } },
+      { number: 12, decision: { kind: "proposed", suggestedMilestone: 1 } },
+      { number: 15, decision: null },
+    ],
+    omitted: [{ number: 13, reason: "Outside the agreed roadmap." }],
+  };
+  const timestamp = () => new Date("2026-12-01T12:00:00.000Z");
+  const before = JSON.stringify(raw);
+  const { preview, actions } = previewMembershipPlan(plan, raw, config, { now: timestamp });
+  assert.deepEqual(preview.undecidedIssues, [{
+    number: 15,
+    title: "Trailhead issue 15",
+    url: `https://github.com/${repo}/issues/15`,
+    board: { lane: "Quiet lane", dispatch: "Ready", priority: 4 },
+  }]);
+  const simulatedRaw = applyMembershipPlan(raw, actions, { now: timestamp });
+  assert.equal(JSON.stringify(raw), before, "simulation does not mutate the GitHub read");
+  const directlyDerivedSimulation = deriveProject(simulatedRaw, config, { now: timestamp });
+
+  const planFile = path.join(state.root, "plan.json");
+  fs.writeFileSync(planFile, JSON.stringify(plan, null, 2) + "\n");
+  const gh = statefulGitHub(raw.issues);
+  const readFakeIssues = gh.readProject;
+  gh.readProject = async () => ({ ...structuredClone(raw), issues: (await readFakeIssues()).issues });
+  let simulatedSnapshot = null;
+  let pageOutput = "";
+  let pageError = "";
+  const pageStatus = await main(["plan", "page", "--project", "trailhead", "--file", planFile, "--state", state.root], {
+    run: gh.run,
+    readProject: gh.readProject,
+    now: timestamp,
+    servePlanPage: async (_flags, value) => { simulatedSnapshot = value.snapshot; },
+    writeStdout: (value) => { pageOutput += value; },
+    writeStderr: (value) => { pageError += value; },
+  });
+  assert.equal(pageStatus, 0, pageError || pageOutput);
+  assert.ok(simulatedSnapshot);
+  assert.deepEqual(simulatedSnapshot, directlyDerivedSimulation);
+  let stdout = "";
+  let stderr = "";
+  const applied = await membershipPlanCommand("apply", { project: "trailhead", state: state.root, file: planFile, json: true }, {
+    run: gh.run,
+    readIssue: gh.readIssue,
+    readProject: gh.readProject,
+    now: timestamp,
+    writeStdout: (value) => { stdout += value; },
+    writeStderr: (value) => { stderr += value; },
+  });
+  assert.equal(applied, 0, stderr || stdout);
+  let snapshotOutput = "";
+  let snapshotError = "";
+  const snapshotStatus = await main(["snapshot", "--project", "trailhead", "--state", state.root, "--json"], {
+    run: gh.run,
+    readProject: gh.readProject,
+    now: timestamp,
+    writeStdout: (value) => { snapshotOutput += value; },
+    writeStderr: (value) => { snapshotError += value; },
+  });
+  assert.equal(snapshotStatus, 0, snapshotError || snapshotOutput);
+  const realSnapshot = JSON.parse(snapshotOutput);
+  const ignoredSnapshotFields = ["takenAt"];
+  const withoutIgnoredFields = (snapshot) => {
+    const value = structuredClone(snapshot);
+    for (const field of ignoredSnapshotFields) delete value[field];
+    return value;
+  };
+  assert.deepEqual(withoutIgnoredFields(simulatedSnapshot), withoutIgnoredFields(realSnapshot));
+  assert.deepEqual(ignoredSnapshotFields, ["takenAt"]);
+});
+
+test("plan page reads a read-only project, serves the simulated snapshot, and requests no write shape", async (t) => {
+  const state = createState();
+  t.after(() => fs.rmSync(state.root, { recursive: true, force: true }));
+  const config = configFixture();
+  config.readOnly = true;
+  fs.writeFileSync(path.join(state.directory, "config.json"), JSON.stringify(config, null, 2) + "\n");
+  const planFile = path.join(state.root, "page-plan.json");
+  fs.writeFileSync(planFile, JSON.stringify({
+    version: 1,
+    project: config.name,
+    repo: config.repo,
+    issues: [
+      { number: 20, decision: { kind: "approved", milestone: 2, scope: "fix", ref: "Reviewed plan" } },
+      { number: 37, decision: null },
+    ],
+    omitted: [],
+  }, null, 2) + "\n");
+  const fixture = rawFixture();
+  const calls = [];
+  const ghRun = fakeGhRun(fixture, 100, calls);
+  const before = fs.readdirSync(state.directory).map((name) => [name, fs.readFileSync(path.join(state.directory, name))]);
+  let served = null;
+  let stdout = "";
+  const status = await main(["plan", "page", "--project", "trailhead", "--file", planFile, "--state", state.root, "--json"], {
+    run: ghRun,
+    now,
+    servePlanPage: async (_flags, preview) => { served = preview; },
+    writeStdout: (value) => { stdout += value; },
+    writeStderr() {},
+  });
+  assert.equal(status, 0, stdout);
+  assert.ok(served);
+  assert.equal(served.snapshot.items.find((item) => item.number === 20).approval, "approved");
+  assert.deepEqual(served.planPreview.counts, { decided: 1, undecided: 1, omitted: 0 });
+  assert.equal(served.planPreview.undecidedIssues[0].number, 37);
+  assert.ok(calls.length > 0, "the page reads GitHub data");
+  assert.ok(calls.every(({ args }) => args[0] === "api" && args[1] === "graphql" && args.some((argument) => argument.startsWith("query="))));
+  assert.equal(calls.some(({ args }) => args.some((argument) => argument.startsWith("query=") && /\bmutation\b/i.test(argument))), false);
+  assert.equal(calls.some(({ args }) => args.some((argument) => ["--method", "-X", "--input", "-f", "-F"].includes(argument) && /^(?:POST|PUT|PATCH|DELETE)$/.test(args[args.indexOf(argument) + 1] || ""))), false);
+  assert.deepEqual(fs.readdirSync(state.directory).map((name) => [name, fs.readFileSync(path.join(state.directory, name))]), before);
+});
+
+test("plan page stops on preview errors and prints the same errors as plan preview", async (t) => {
+  const state = createState();
+  t.after(() => fs.rmSync(state.root, { recursive: true, force: true }));
+  const planFile = path.join(state.root, "bad-plan.json");
+  fs.writeFileSync(planFile, JSON.stringify({
+    version: 1,
+    project: "Trailhead",
+    repo,
+    issues: [{ number: 10, decision: { kind: "approved", milestone: 999, scope: "fix", ref: "Reviewed plan" } }],
+    omitted: [],
+  }, null, 2) + "\n");
+  const raw = { issues: [milestone(1), issue(10)], pullRequests: [], boardByIssue: {}, lanesByIssue: {}, asks: [] };
+  const common = { readProject: async () => structuredClone(raw), now };
+  let previewOutput = "";
+  const previewStatus = await main(["plan", "preview", "--project", "trailhead", "--file", planFile, "--state", state.root], {
+    ...common,
+    writeStdout: (value) => { previewOutput += value; },
+    writeStderr() {},
+  });
+  let pageOutput = "";
+  let served = false;
+  const pageStatus = await main(["plan", "page", "--project", "trailhead", "--file", planFile, "--state", state.root], {
+    ...common,
+    servePlanPage: async () => { served = true; },
+    writeStdout: (value) => { pageOutput += value; },
+    writeStderr() {},
+  });
+  assert.equal(previewStatus, 1);
+  assert.equal(pageStatus, 1);
+  assert.equal(served, false);
+  assert.equal(pageOutput, previewOutput);
+  assert.match(pageOutput, /Milestone #999 does not exist/);
 });
 
 test("a readback mismatch fails the batch with the mismatch fields", async (t) => {

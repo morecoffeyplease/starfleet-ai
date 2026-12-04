@@ -10,11 +10,12 @@ import { parseStrategyText, readStrategy, strategyFileContents } from "../lib/st
 import { atomicWrite, clearSnapshotFailure, outsideGit, projectHome, readJson, saveSnapshot, saveSnapshotFailure, starterConfig, stateRoot, validateConfig } from "../lib/store.mjs";
 import { executeConversationCommand } from "../lib/conversation-commands.mjs";
 import { runWriteCommand } from "../lib/write-commands.mjs";
-import { membershipCommand, membershipPlanCommand } from "../lib/membership-commands.mjs";
+import { membershipCommand, membershipPlanCommand, prepareMembershipPlan, previewText } from "../lib/membership-commands.mjs";
+import { applyMembershipPlan } from "../lib/membership-plan.mjs";
 import { carryOutDecisionRequest, listDecisionRequests, recordMaintainerOutcome } from "../lib/decision-commands.mjs";
 import { readDecisionRequests } from "../lib/decision-requests.mjs";
 import { writeHuman } from "../lib/terminal.mjs";
-import { serveCommand } from "../lib/serve.mjs";
+import { serveCommand, servePlanPageCommand } from "../lib/serve.mjs";
 import { pdfCommand, resolveBrowser } from "../lib/pdf.mjs";
 import { clockDate, clockTimestamp, systemClock } from "../lib/clock.mjs";
 
@@ -42,7 +43,7 @@ export const COMMAND_TABLE = Object.freeze([
   { name: "add", usage: "add ISSUE... [--milestone N --scope fix|investigate --ref TEXT [--parent N] | --blocker-fix --blocks N] --project NAME [--dry-run] [--json]", description: "Register one or more approved issues in GitHub." },
   { name: "move", usage: "move ISSUE... (--milestone N | --parent N) --project NAME [--dry-run] [--json]", description: "Move roadmap items while keeping their own sub-issues attached." },
   { name: "remove", usage: "remove ISSUE... --project NAME [--dry-run] [--json]", description: "Remove roadmap membership while leaving issues open." },
-  { name: "plan", usage: "plan start --project NAME --out FILE [--json] | plan preview|apply --project NAME --file FILE [--json]", description: "Create, preview, or apply a reviewed membership plan." },
+  { name: "plan", usage: "plan start --project NAME --out FILE [--json] | plan preview|apply --project NAME --file FILE [--json] | plan page --project NAME --file FILE [--port N] [--json]", description: "Create, preview, display, or apply a reviewed membership plan." },
   { name: "split", usage: "split PARENT --into CHILD --entries N,N [--dry-run] [--json]", description: "Register a split issue and print the parent body edit." },
   { name: "propose", usage: "propose ISSUE --suggest MILESTONE [--message TEXT | -] [--dry-run] [--json]", description: "Label an issue proposed and return an opening message for the caller." },
   { name: "baseline", usage: "baseline MILESTONE [--dry-run] [--json]", description: "Write the milestone's current entry baseline marker." },
@@ -223,9 +224,7 @@ function askData(config) {
   }
 }
 
-async function freshSnapshot(location, config, run = ghRun, now = systemClock) {
-  const previous = readJson(stateFile(location, "snapshot.json"));
-  const raw = await readProject(config, run, { boardFieldIds: previous?.board?.fieldIdsByProject || {} });
+function deriveSnapshot(location, config, raw, now = systemClock) {
   raw.asks = askData(config);
   raw.notes = { ...(raw.notes || {}), ...(readJson(path.join(location.directory, "notes.json")) || {}) };
   const strategyFile = path.join(location.directory, "prioritization-strategy.md");
@@ -236,6 +235,12 @@ async function freshSnapshot(location, config, run = ghRun, now = systemClock) {
     briefingSnapshot: readJson(path.join(location.directory, "snapshot.briefing.json")),
     now,
   });
+}
+
+async function freshSnapshot(location, config, run = ghRun, now = systemClock, liveProject = readProject) {
+  const previous = readJson(stateFile(location, "snapshot.json"));
+  const raw = await liveProject(config, run, { boardFieldIds: previous?.board?.fieldIdsByProject || {} });
+  return deriveSnapshot(location, config, raw, now);
 }
 
 function commandExists(command, pathValue = process.env.PATH || "") {
@@ -423,7 +428,34 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
       return await membershipCommand(command, flags, positionals.slice(1), { run: dependencies.run || ghRun, readIssue: dependencies.readIssue, now, writeStdout, writeStderr });
     if (command === "plan") {
       const action = positionals[1];
-      if (!action || positionals.length !== 2) throw new Error("Use plan start --project NAME --out FILE, plan preview --project NAME --file FILE, or plan apply --project NAME --file FILE.");
+      if (!action || positionals.length !== 2)
+        throw new Error("Use plan start --project NAME --out FILE, plan preview|apply --project NAME --file FILE, or plan page --project NAME --file FILE [--port N] [--json].");
+      if (action === "page") {
+        const prepared = await prepareMembershipPlan(flags, {
+          run: dependencies.run || ghRun,
+          readProject: dependencies.readProject,
+          now,
+        });
+        if (prepared.preview.errors.length) {
+          if (flags.json) printJson(prepared.preview, writeStdout);
+          else writeStdout(previewText(prepared.preview));
+          return 1;
+        }
+        const simulatedRaw = applyMembershipPlan(prepared.raw, prepared.actions, { now });
+        const snapshot = deriveSnapshot({ directory: prepared.directory }, prepared.config, simulatedRaw, now);
+        const planPreview = {
+          fileName: path.basename(prepared.file),
+          counts: {
+            decided: prepared.plan.issues.filter((row) => row.decision !== null && row.decision !== undefined).length,
+            undecided: prepared.preview.undecided.length,
+            omitted: prepared.plan.omitted.length,
+          },
+          undecidedIssues: prepared.preview.undecidedIssues,
+        };
+        const servePreview = dependencies.servePlanPage || servePlanPageCommand;
+        await servePreview(flags, { stateDirectory: prepared.directory, snapshot, planPreview }, { now, writeStdout });
+        return 0;
+      }
       return await membershipPlanCommand(action, flags, { run: dependencies.run || ghRun, readIssue: dependencies.readIssue, readProject: dependencies.readProject, now, writeStdout, writeStderr });
     }
     if (["split", "propose", "baseline"].includes(command))
@@ -453,7 +485,7 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
       return 0;
     }
     if (command === "serve") {
-      await serveCommand(flags, (config, directory) => freshSnapshot({ directory }, config, dependencies.run || ghRun, now), dependencies.run || ghRun, now);
+      await serveCommand(flags, (config, directory) => freshSnapshot({ directory }, config, dependencies.run || ghRun, now, dependencies.readProject || readProject), dependencies.run || ghRun, now);
       return 0;
     }
     if (command === "pdf") {
@@ -465,7 +497,7 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
     if (command === "snapshot") {
       const { config } = loadConfig(flags);
       let snapshot;
-      try { snapshot = await freshSnapshot(location, config, dependencies.run || ghRun, now); }
+      try { snapshot = await freshSnapshot(location, config, dependencies.run || ghRun, now, dependencies.readProject || readProject); }
       catch (error) {
         saveSnapshotFailure(location.directory, readFailureDetails(error), clockTimestamp(now));
         throw error;
@@ -478,7 +510,7 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
     }
     if (command === "check") {
       const { config } = loadConfig(flags);
-      const snapshot = await freshSnapshot(location, config, dependencies.run || ghRun, now);
+      const snapshot = await freshSnapshot(location, config, dependencies.run || ghRun, now, dependencies.readProject || readProject);
       const gaps = checkGaps(snapshot);
       if (flags.json) printJson({
         gaps,

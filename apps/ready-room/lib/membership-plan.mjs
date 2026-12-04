@@ -1,5 +1,5 @@
 import { planPlacement, planProposal, planRemoval } from "./decisions.mjs";
-import { dateInTimeZone, systemClock } from "./clock.mjs";
+import { clockTimestamp, dateInTimeZone, systemClock } from "./clock.mjs";
 
 function labelsOf(issue) {
   return new Set((issue?.labels || []).map((value) => typeof value === "string" ? value : value?.name).filter(Boolean));
@@ -320,7 +320,74 @@ export function previewMembershipPlan(plan, raw, config, options = {}) {
   }
   preview.alreadyPlanned.sort((a, b) => a - b);
   preview.undecided.sort((a, b) => a - b);
+  preview.undecidedIssues = preview.undecided.map((number) => {
+    const issue = byNumber.get(number);
+    return {
+      number,
+      title: issue?.title || "",
+      url: issue?.url || "",
+      board: raw.boardByIssue?.[number] || null,
+    };
+  });
   preview.missing = [...new Set(preview.missing)].sort((a, b) => a - b);
   preview.closed = [...new Set(preview.closed)].sort((a, b) => a - b);
   return { preview, actions };
+}
+
+function issueByNumber(raw, number) {
+  return (raw.issues || []).find((issue) => Number(issue.number) === Number(number)) || null;
+}
+
+function setParent(raw, issue, parentNumber) {
+  const previous = Number(issue.parent?.number || 0) || null;
+  if (previous === parentNumber) return;
+  if (previous) {
+    const oldParent = issueByNumber(raw, previous);
+    if (oldParent) oldParent.subIssues = (oldParent.subIssues || []).filter((number) => Number(number) !== Number(issue.number));
+  }
+  issue.parent = parentNumber ? { number: parentNumber } : null;
+  if (parentNumber) {
+    const parent = issueByNumber(raw, parentNumber);
+    if (parent) parent.subIssues = [...new Set([...(parent.subIssues || []), Number(issue.number)])];
+  }
+}
+
+function applyOperation(raw, operation, now) {
+  const issuePath = operation.path.match(/\/issues\/(\d+)(?:\/|$)/);
+  const parentPath = operation.path.match(/\/issues\/(\d+)\/sub_issues?$/);
+  if (operation.method === "POST" && issuePath && /\/labels$/.test(operation.path)) {
+    const issue = issueByNumber(raw, Number(issuePath[1]));
+    if (issue) issue.labels = [...new Set([...(issue.labels || []).map((label) => typeof label === "string" ? label : label?.name).filter(Boolean), ...(operation.body?.labels || [])])];
+    return;
+  }
+  if (operation.method === "DELETE" && issuePath && /\/labels\//.test(operation.path)) {
+    const issue = issueByNumber(raw, Number(issuePath[1]));
+    const label = decodeURIComponent(operation.path.split("/labels/").at(-1));
+    if (issue) issue.labels = (issue.labels || []).map((value) => typeof value === "string" ? value : value?.name).filter((name) => name && name !== label);
+    return;
+  }
+  if (operation.method === "POST" && issuePath && /\/comments$/.test(operation.path)) {
+    const issue = issueByNumber(raw, Number(issuePath[1]));
+    if (issue) issue.comments = [...(issue.comments || []), {
+      authorAssociation: "OWNER",
+      body: operation.body?.body || "",
+      createdAt: clockTimestamp(now),
+    }];
+    return;
+  }
+  if ((operation.method === "POST" || operation.method === "DELETE") && parentPath) {
+    const parentNumber = Number(parentPath[1]);
+    const childNumber = Number(operation.body?.sub_issue_id?.issueNumber || operation.body?.sub_issue_id || 0);
+    const child = issueByNumber(raw, childNumber);
+    if (!child) return;
+    if (operation.method === "POST") setParent(raw, child, parentNumber);
+    else if (Number(child.parent?.number) === parentNumber) setParent(raw, child, null);
+  }
+}
+
+export function applyMembershipPlan(raw, actions, options = {}) {
+  const result = structuredClone(raw);
+  const now = options.now || systemClock;
+  for (const action of actions) for (const operation of action.operations || []) applyOperation(result, operation, now);
+  return result;
 }
