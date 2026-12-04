@@ -153,7 +153,15 @@ Do not leave rows empty because the operator has not ruled on them: an issue the
 Use `"parent": N` in place of `"milestone"` to put an issue under another item.
 `ref` records where the approval came from, in a few words.
 Finished, closed issues get a decision too, because finished work counts toward a milestone's progress.
-`"decision": null` means "not looked at yet"; a plan is ready to show the operator when no row is left that way.
+`"decision": null` means "not looked at yet"; a plan is ready to show the operator when `plan preview` reports an undecided count of zero.
+
+Two kinds of row are handled differently:
+
+- **Milestone issues.** The plan lists them, and they keep `"decision": null`. A milestone is not placed by a plan, any decision on one is refused, and they are not counted as undecided.
+- **Board facts.** The lane, dispatch, waiting-on and priority values in the file are a record of what `plan start` read. Editing them changes nothing; change them on the board.
+
+To refresh a plan after the board or the issues have changed, run `plan start` again with a new file name and copy each decision across by issue number.
+Keep the old file until the new one previews with no errors.
 The complete file format, with an example, is in the [CLI reference](cli.md).
 
 ## 7. Show the operator the page the plan would produce
