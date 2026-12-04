@@ -102,6 +102,8 @@ It identifies the project and repository, then gives each issue an approved plac
 It can separately name issues to omit with a reason.
 The starting plan includes every configured board row and every labelled issue with its current title, labels, parent, milestone, and board facts, with every decision set to null.
 Plan preview compares those decisions with live GitHub state and reports undecided and unmentioned rows, missing issues, closed issues and targets, parent and child links to keep, parent conflicts, and each call apply would make.
+It resolves a parent placement in the same plan before validating that parent's children, regardless of row order, and apply runs the parent placement first.
+An existing child link to that planned parent is kept without an attach call.
 Closed issues with decisions are previewed like other issues, and a closed milestone may still hold items; closed records are informational and do not create preview errors.
 An existing issue selected as a milestone target must carry the configured milestone label, while a target issue that does not exist is reported as missing.
 Plan apply refuses all preview errors, stops on its first failed call, reports completed and unattempted work, and reads each result back.

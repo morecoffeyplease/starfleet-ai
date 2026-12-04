@@ -490,6 +490,8 @@ The page banner names the plan file and counts decided, undecided, and omitted i
 The banner and undecided list are included when the page is printed or saved as a PDF.
 Closed issues and closed targets appear in the report for information and do not make preview fail.
 The `plan apply` command stops at the first failed call, reports what ran and what was not attempted, and can be rerun to continue from live state.
+Parent placements may be decided in the same plan as their children, in any row order; preview resolves the planned hierarchy and apply places each parent before its children.
+An existing sub-issue link to the planned parent is kept without another attach call.
 
 ### Membership plan format
 

@@ -179,6 +179,100 @@ test("plan preview reports every category, keeps an in-milestone parent, and ref
   assert(preview.calls.some((row) => row.issue === 17 && row.kind === "omit"));
 });
 
+test("a plan can place a parent and its already attached children in either row order", async (t) => {
+  const state = createState();
+  t.after(() => fs.rmSync(state.root, { recursive: true, force: true }));
+  const config = configFixture();
+  const planPath = path.join(state.root, "nested-plan.json");
+  const parentRow = { number: 10, decision: { kind: "approved", milestone: 1, scope: "fix", ref: "Reviewed plan" } };
+  const childRows = [11, 12].map((number) => ({ number, decision: { kind: "approved", parent: 10, scope: "fix", ref: "Reviewed plan" } }));
+  const rowOrders = [[...childRows, parentRow], [parentRow, ...childRows]];
+
+  for (const rows of rowOrders) {
+    const plan = { version: 1, project: config.name, repo: config.repo, issues: rows, omitted: [] };
+    fs.writeFileSync(planPath, JSON.stringify(plan, null, 2) + "\n");
+    const gh = statefulGitHub([
+      milestone(1),
+      issue(10, { subIssues: [11, 12] }),
+      issue(11, { parent: { number: 10 } }),
+      issue(12, { parent: { number: 10 } }),
+    ]);
+    let page = null;
+    let pageOutput = "";
+    const pageStatus = await main(["plan", "page", "--project", "trailhead", "--file", planPath, "--state", state.root], {
+      run: gh.run,
+      readIssue: gh.readIssue,
+      readProject: gh.readProject,
+      now,
+      servePlanPage: async (_flags, preview) => { page = preview; },
+      writeStdout: (value) => { pageOutput += value; },
+      writeStderr() {},
+    });
+    assert.equal(pageStatus, 0, pageOutput);
+    assert.ok(page);
+    const pageItems = new Map(page.snapshot.items.map((item) => [item.number, item]));
+    assert.deepEqual([10, 11, 12].map((number) => [pageItems.get(number).milestone, pageItems.get(number).parent]), [[1, 1], [1, 10], [1, 10]]);
+    assert.deepEqual(page.snapshot.milestones.find((item) => item.number === 1).items, [10, 11, 12]);
+
+    let stdout = "";
+    let stderr = "";
+    const apply = () => membershipPlanCommand("apply", { project: "trailhead", state: state.root, file: planPath, json: true }, {
+      run: gh.run,
+      readIssue: gh.readIssue,
+      readProject: gh.readProject,
+      now,
+      writeStdout: (value) => { stdout += value; },
+      writeStderr: (value) => { stderr += value; },
+    });
+    const status = await apply();
+    const report = JSON.parse(stdout || stderr);
+    assert.equal(status, 0, JSON.stringify(report));
+    assert.deepEqual(report.applied.map((row) => row.number), [10, 11, 12]);
+    assert.deepEqual(report.parentConflicts, []);
+    assert(childRows.every(({ number }) => report.keptLinks.some((link) => link.issue === number && link.parent === 10)));
+    assert.equal(gh.calls.some((call) => call.method === "POST" && call.resource.endsWith("/issues/10/sub_issues")), false);
+    const parentPlacementCall = gh.calls.findIndex((call) => call.method === "POST" && call.resource.endsWith("/issues/1/sub_issues"));
+    const firstChildWrite = gh.calls.findIndex((call) => /\/issues\/(11|12)\//.test(call.resource));
+    assert(parentPlacementCall >= 0);
+    assert(firstChildWrite > parentPlacementCall);
+
+    const callCount = gh.calls.length;
+    stdout = "";
+    stderr = "";
+    const repeatedStatus = await apply();
+    const repeated = JSON.parse(stdout || stderr);
+    assert.equal(repeatedStatus, 0, JSON.stringify(repeated));
+    assert.equal(gh.calls.length, callCount);
+    assert(repeated.applied.every((row) => row.status === "already done"));
+  }
+});
+
+test("same-plan parents outside milestones and planned parent cycles name affected issues", () => {
+  const config = configFixture();
+  const outsidePlan = parseMembershipPlan(JSON.stringify({
+    version: 1, project: config.name, repo: config.repo,
+    issues: [
+      { number: 11, decision: { kind: "approved", parent: 10, scope: "fix", ref: "Reviewed plan" } },
+      { number: 10, decision: { kind: "approved", parent: 30, scope: "fix", ref: "Reviewed plan" } },
+    ],
+    omitted: [],
+  }), config);
+  const outside = previewMembershipPlan(outsidePlan, { issues: [milestone(1), issue(10), issue(11), issue(30)], boardByIssue: {} }, config, { now }).preview;
+  assert(outside.errors.some((error) => error.issue === 11 && /Issue #11/.test(error.message) && /not inside a milestone/.test(error.message)));
+
+  const cyclePlan = parseMembershipPlan(JSON.stringify({
+    version: 1, project: config.name, repo: config.repo,
+    issues: [
+      { number: 11, decision: { kind: "approved", parent: 10, scope: "fix", ref: "Reviewed plan" } },
+      { number: 10, decision: { kind: "approved", parent: 11, scope: "fix", ref: "Reviewed plan" } },
+    ],
+    omitted: [],
+  }), config);
+  const cycle = previewMembershipPlan(cyclePlan, { issues: [milestone(1), issue(10), issue(11)], boardByIssue: {} }, config, { now }).preview;
+  assert(cycle.errors.some((error) => error.issue === 10 && /Issue #10/.test(error.message) && /parent cycle/.test(error.message)));
+  assert(cycle.errors.some((error) => error.issue === 11 && /Issue #11/.test(error.message) && /parent cycle/.test(error.message)));
+});
+
 test("plan preview reports a GitHub missing-issue response as a row error", async (t) => {
   const state = createState();
   t.after(() => fs.rmSync(state.root, { recursive: true, force: true }));

@@ -210,6 +210,7 @@ ready-room plan page --project trailhead --file "$HOME/.config/ready-room/trailh
 
 `plan page` sends nothing to GitHub and does not change the project's saved roadmap.
 It serves the ordinary Ready Room page with a banner saying it is a preview of a plan, and a list of any issues still undecided.
+On a board with many issues it reads GitHub for a few minutes before it prints the address; wait for it.
 Open the local address it prints, on the same computer.
 
 This page is what the operator reviews.
