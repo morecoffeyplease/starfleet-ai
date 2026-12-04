@@ -128,8 +128,13 @@ A zero item count does not close a milestone.
 The milestone body carries these level-two headings, read verbatim: `## Done means`, `## Belongs here`, `## Does not belong`, and `## Lane`.
 It may also include `## Unlocked by` and `## Starts around`.
 The `## Lane` section contains one line with the goal name.
+Milestone columns follow dependency order rather than issue number or creation time.
+Each milestone's blocked-by links set its earliest column to one past its latest milestone dependency, and a milestone with no milestone dependencies starts in column zero.
+Gates occupy that dependency-derived column.
 The `## Starts around` section contains one issue reference such as `#N`.
-That reference positions a workstream or stretch bar and is not a dependency.
+That reference can move a workstream or stretch bar later than its dependency-derived column, but never earlier.
+A workstream or stretch milestone without `## Starts around` starts at its dependency-derived column.
+A workstream or stretch spans from its start to the column before its earliest dependent, or to the final milestone column when it has no dependents, and its span never ends before it starts.
 A roadmap may have several goals at once.
 
 ## Items and entries
