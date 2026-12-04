@@ -11,6 +11,8 @@ Run the canonical aggregate local verification on the final candidate:
 python3 scripts/verify.py
 ```
 
+Backlog changes select the Backlog fake-GitHub test command in `apps/backlog` through the aggregate runner.
+
 GitHub-hosted CI is the routine verification path.
 Require all four Python matrix results: **Python verification (ubuntu-latest, Python 3.10)**, **Python verification (ubuntu-latest, Python 3.14)**, **Python verification (macos-15-intel, Python 3.10)**, and **Python verification (macos-15-intel, Python 3.14)**.
 Also require **Starfleet Markup** and **Source scan**.

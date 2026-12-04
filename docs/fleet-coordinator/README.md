@@ -70,21 +70,17 @@ The [disk monitoring guide](../../apps/hailing-frequencies/fleet-operations.md) 
 
 ## Operate the fleet
 
-- **Roadmap.** Keep an agreed source of truth for what is ready, owned, blocked, or complete.
-  Resolve contradictions with the owner of the work or the roadmap.
-  In the configured roadmap view, show the accountable lane or owner beside **Waiting on** or an equivalent short condition for work to proceed.
-  Reuse the existing owner field.
-  Use the tracker's linked dependencies where supported and link directly to the blocking issue, PR, or shareable evidence when available.
-  Describe unlinked holds, decisions, proof windows, or external conditions in concise text.
-  Keep private decision links in their approved channels.
-  Maintain these details during the existing reporting and handoff cadence.
+- **Roadmap.** Use the configured GitHub project and run `backlog list --json` for issue status, milestone, priority, hold, blocker, and lane values.
+  Keep only approved work on the board and leave unapproved work in the icebox.
+  Use [the Backlog setup guide](backlog-setup.md) to configure a project for any Starfleet instance.
+  Use [Fleet handoff](skills/fleet-handoff/SKILL.md) to select work with `backlog next` and reconcile the board after handoff.
 - **Dispatch.** Use [Fleet handoff](skills/fleet-handoff/SKILL.md) to move approved work between lanes or assign the next item to an available lane.
   For an orchestrator replacement or custody transfer, follow the authorized [Replicator handoff guide](../../apps/replicator/guide.md).
 - **Context.** Verify the published checkpoint, recover it in the receiving session, and keep the assignment pointer current.
   Use the [Pattern Buffer checkpoint guide](../../apps/pattern-buffer/docs/checkpoints.md) for exact commands and evidence.
 - **Reporting.** Use [Fleet status](skills/fleet-status/SKILL.md) for top-of-hour daytime reports and a lane-by-lane overnight recap.
   Set the fleet's time zone, reporting window, roadmap and project destination in standing context.
-  Read every page of the configured roadmap and reconcile its items and view attributes before publishing each report.
+  Run `backlog list --json` and reconcile board rows with current lane reports before publishing each report.
   Include **Needs Your Attention** in every report and write `Nothing needs your attention.` when there are no open, actionable items.
   Ask lane orchestrators what is blocking them and resolve coordination blockers within your authority.
   Ask the orchestrator to flag any blocker you cannot resolve to the operator through the agreed decision channel.
@@ -108,3 +104,23 @@ The [disk monitoring guide](../../apps/hailing-frequencies/fleet-operations.md) 
 
 An orchestrator assigning a task to its own implementer uses its normal task dispatch workflow.
 Fleet coordination applies when the session has been given responsibility for work across lanes.
+
+## Roadmap authority and holds
+
+Fleet manages roadmap planning, approval placement, milestone order, priority, dependencies, status, communication, and lane assignment on behalf of the operator.
+Fleet alone may pull other eligible work forward when an item is blocked or busy, reorder within a milestone, and assign the next approved item to an idle lane.
+Fleet may add a blocker fix only when it is a verified blocker to approved work and the smallest self-contained repair.
+Record each change and its reason in the next status update.
+Ask the operator before splitting an issue, adding larger scope or independent icebox work, changing a milestone's `Done means`, moving an issue between milestones, or releasing an Operator hold.
+These permissions do not change repository readiness, merge queue, merge, or production requirements.
+
+Record issue-specific pickup and implementation holds in the board's Hold and Notes fields.
+The Operator value takes precedence when both an operator and Fleet hold apply to the same issue.
+Clearing a Fleet hold leaves an Operator hold in force.
+Keep a worktree or lane hold in Fleet's records and status update, and do not hand that lane new work.
+Keep an all-work hold in Fleet's records and status update, and hand out no new work while it applies.
+Keep process holds such as remote-CI Spot revocations in their existing process and report the current effect.
+Record each hold's origin, scope, affected action, evidence, and the condition or person that can release it.
+Use Hold only for a hold that stops pickup or implementation.
+Keep merge-only and production-only holds in Fleet's records and Notes while authorized implementation continues.
+An Operator hold ends only on the operator's explicit release or an exact condition the operator already authorized.

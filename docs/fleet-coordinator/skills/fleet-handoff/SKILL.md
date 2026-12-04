@@ -13,9 +13,12 @@ Skill discovery alone grants no assignment, resource, merge, or production autho
 
 ## Before dispatch
 
-1. Read the fleet's configured roadmap source and select approved work that an available lane can start.
-   Use the fleet's own priorities, dependency rules, and approval routes.
+1. Run `backlog next --lane LANE --json` to get issue-eligible candidates in milestone and priority order.
+   `backlog next` reads only the board and live issue dependencies, so check Fleet's all-work, worktree, and lane holds before handoff.
+   A `--lane` value sets the intended recipient context and does not prove that the lane can take work.
+   Use the fleet's priorities, dependency rules, and approval routes.
    Check the accountable lane or owner and the condition for work to proceed before treating an item as ready.
+   Withhold candidates whose dependency read is incomplete until Fleet confirms the native links.
    Agree the scope, current revision and target base, isolation, dependencies, acceptance evidence, and any work the lane must return to afterward.
 2. Identify the current and intended owners by exact native session and surface.
    Check for live jobs, held decisions, and shared writers.
@@ -40,14 +43,27 @@ Skill discovery alone grants no assignment, resource, merge, or production autho
    After `/clear`, establish the new session's binding through the supported setup and send a self-contained briefing with the mission, approved assignment, base, isolation, evidence, dependencies, and holds.
    Ask the receiving owner to recover the checkpoint and report the required read receipts before starting implementation.
    Verify recovery in the exact receiving session.
-6. Update the roadmap ownership and the lane's assigned-work pointer through their supported paths.
-   Keep any verified waiting or decision condition visible beside the owner in the existing roadmap fields.
+6. Record the receiving Lane and In Progress Status on the project board after the owner accepts.
+   Run `backlog list --json` to verify the board values and update the lane's assigned-work pointer through its supported path.
+   Keep any verified waiting or decision condition visible beside the owner in Notes.
    Mark an item unassigned if it has no owner, and mark uncertain ownership or conditions as needing confirmation.
    Use linked dependencies where supported, with direct links to shareable blockers or evidence and short text for unlinked conditions.
    Clear a condition after verifying it has passed, then reassess readiness under existing holds.
    Retain standing mission and policy unless the operator approves a reviewed update.
    Record the new assignment in the published checkpoint.
    If a checkout or delivery control needs owner setup, use its maintained procedure and verify the result before implementation.
+
+## Holds before handoff
+
+Issue-level pickup and implementation holds live in the project's Hold and Notes fields.
+Skip every issue with a Hold value, and keep all active issue holds in Notes with their release condition.
+The Operator value takes precedence when an operator and Fleet hold apply to the same issue.
+Clearing a Fleet hold leaves an Operator hold active.
+Lane, worktree, and all-work holds live in Fleet's own records and status updates.
+Do not hand a held lane new work, and do not hand out new work during an all-work hold.
+Process holds such as remote-CI Spot revocations follow their existing process and scope.
+Merge-only or production-only holds stay in Fleet's records and Notes while authorized implementation may continue.
+Record each hold's origin, scope, affected action, evidence, and release condition.
 
 ## Dispatch and acceptance
 

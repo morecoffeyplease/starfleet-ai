@@ -22,6 +22,7 @@ The repository does not promise publication to npm, PyPI, Homebrew, or another p
 | [Warp-drive](apps/warp-drive/README.md) | Reserves local CPU capacity for agent-owned commands. |
 | [Starfleet Policy Guard](apps/starfleet-policy-guard/README.md) | Records local delivery evidence and provides separately scoped workflow tools, including an opt-in OpenCode Prime Directive plugin candidate. |
 | [Starfleet Markup](apps/starfleet-markup/README.md) | Reviews local HTML, Markdown, and images with versioned comments. |
+| [Backlog](apps/backlog/README.md) | Operates a configured GitHub Projects roadmap from the command line without a server or local backlog store. |
 | [Ready Room](apps/ready-room/README.md) | Reads a GitHub roadmap into a local snapshot, checks its contract, and serves a local page for reading the roadmap, commenting, acknowledging additions, and asking the roadmap maintainer to defer one. |
 | [Context Injector compatibility](apps/context-injector/README.md) | Preserves a compatibility path for the former Pattern Buffer name. |
 
@@ -38,7 +39,7 @@ Qwen dispatch requires accepted Pattern Buffer pressure-warning evidence for the
 CMUX is required for Starfleet's coordinated session and attention workflow.
 Read the selected component documentation for its required CMUX capabilities, supported harnesses, operating systems, and Python version.
 Python 3.10 or newer is required by the repository-wide verification suite.
-Starfleet Markup and Ready Room require Node.js 22 or newer for their local source workflows.
+Starfleet Markup, Backlog, and Ready Room require Node.js 22 or newer for their local source workflows.
 
 ## Set up tools for the task and role
 
@@ -82,6 +83,7 @@ Use the following checklist with the linked component instructions.
 | [Warp-drive](apps/warp-drive/guide.md) | Verify the command and existing scheduler, and use the exact enrolled owner for reservations; no separate per-session Warp enrollment or dummy job is required. |
 | [Policy Guard](apps/starfleet-policy-guard/guide.md) | Complete the supported owner setup for the assigned checkout, including a pre-PR attachment when needed; preserve existing seats, pins and owner history. |
 | [Starfleet Markup](apps/starfleet-markup/guide.md) | Verify the runtime and supported feedback adapter, and read the review workflow; create an owned review only when the user requests one. |
+| [Backlog](apps/backlog/guide.md) | Check local setup, read and maintain the configured project roadmap, and run the Fleet hygiene checks; Backlog has no session registration or worker. |
 | [Ready Room](apps/ready-room/guide.md) | Verify the local setup, read GitHub roadmap data, refresh the snapshot, and serve a local page for reading the roadmap, commenting, acknowledging additions, and asking to defer one; export its saved state to PDF and check contract gaps. |
 | [Replicator](apps/replicator/guide.md) | Install or verify the runtime and read the handoff guide; setup alone does not start a handoff or replace an agent. |
 
@@ -97,6 +99,7 @@ Implementers follow their parent's dispatch and task-replay instructions instead
 
 Use the [Fleet Operations setup guide](docs/fleet-coordinator/README.md) when the operator assigns a session to coordinate work across lanes.
 Enroll the coordinator in Pattern Buffer with `--role fleet-coordinator`, then use the guide to set up its roadmap, reporting routes, and role-specific skills.
+Use the [Backlog instance setup guide](docs/fleet-coordinator/backlog-setup.md) to create or adopt the project and configure its fields and views.
 
 ## Choose a component
 
