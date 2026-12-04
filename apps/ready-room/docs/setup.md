@@ -113,7 +113,11 @@ Each milestone issue needs:
 - These four headings in its body, spelled exactly: `## Done means`, `## Belongs here`, `## Does not belong`, and `## Lane`.
 
 The `## Lane` section holds one line with the goal name.
-Use GitHub's blocked-by links between milestone issues when one must finish before another.
+Then put the milestones in order.
+The map draws sequence only from GitHub's native blocked-by links between milestone issues: a milestone that must wait for another is marked on GitHub as blocked by it.
+Add one link for each "this comes after that" in the roadmap, by hand, on the later milestone's issue page under Relationships.
+Milestones with no links between them are all drawn in the first column, side by side, as if they could all start at once.
+Leave a milestone unlinked only when it truly can run at any time, such as an ongoing workstream.
 The full rules are in the [GitHub contract](contract.md).
 
 ## 5. Take a first snapshot
@@ -126,6 +130,8 @@ ready-room check --project trailhead
 The snapshot reads GitHub and the board and saves what it found.
 `check` lists gaps: places where GitHub does not match the contract.
 At this point the milestones exist with no items, which is expected.
+Run `ready-room serve --project trailhead`, open the address it prints, and look at the Map: the milestones should run left to right in the order of the roadmap, with arrows between them.
+If they are stacked in one column, the links from step 4 are missing.
 A `BOARD_FIELD_MISSING` gap means a field name in `config.json` does not match the board.
 
 ## 6. Give every issue a decision
@@ -173,6 +179,7 @@ Both are local state, and both work while `readOnly` is on.
 
 The strategy is the operator's wording.
 Write a file with two headings, `## Goals in priority order` and `## Direction`, where the goals are the lane names used under each milestone's `## Lane` heading.
+The goals must be a numbered list starting at 1 (`1. Release path`, `2. Core`); a bulleted list is refused.
 If the project already has a written strategy in another form, rewrite it under these two headings.
 
 ```sh
