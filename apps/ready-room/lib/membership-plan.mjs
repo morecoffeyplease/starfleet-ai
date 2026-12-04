@@ -110,6 +110,35 @@ function wouldCreateCycle(issueNumber, targetNumber, parents) {
   return false;
 }
 
+function projectedParents(plan, parents) {
+  const result = new Map(parents);
+  for (const row of plan.issues) {
+    if (row.decision?.kind === "approved" || row.decision?.kind === "investigate-only")
+      result.set(row.number, Number(row.decision.parent || row.decision.milestone));
+  }
+  for (const row of plan.omitted) result.delete(row.number);
+  return result;
+}
+
+function orderPlacementActions(actions, plan) {
+  const actionByNumber = new Map(actions.map((action) => [action.number, action]));
+  const decisionByNumber = new Map(plan.issues.map((row) => [row.number, row.decision]));
+  const remaining = [...actions];
+  const ordered = [];
+  while (remaining.length) {
+    const index = remaining.findIndex((action) => {
+      const decision = decisionByNumber.get(action.number);
+      if (decision?.kind !== "approved" && decision?.kind !== "investigate-only") return true;
+      const parent = Number(decision.parent || decision.milestone);
+      const parentAction = actionByNumber.get(parent);
+      return !parentAction || parentAction.expected?.parent === undefined || !remaining.includes(parentAction);
+    });
+    if (index < 0) return [...ordered, ...remaining];
+    ordered.push(remaining.splice(index, 1)[0]);
+  }
+  return ordered;
+}
+
 export function createStartingPlan(raw, config) {
   const { byNumber, parents } = parentIndex(raw);
   const labelNames = config.labelNames ?? config.labels ?? {};
@@ -167,6 +196,7 @@ function recordKeptChildLinks(preview, issue, omittedNumbers) {
 
 export function previewMembershipPlan(plan, raw, config, options = {}) {
   const { byNumber, parents } = parentIndex(raw);
+  const projected = projectedParents(plan, parents);
   const labels = config.labelNames ?? config.labels ?? {};
   const milestoneLabel = typeof labels.milestone === "string" ? labels.milestone : "ready-room:milestone";
   const milestoneByNumber = new Map((raw.issues || []).filter((issue) => labelsOf(issue).has(milestoneLabel)).map((issue) => [issue.number, issue]));
@@ -267,18 +297,18 @@ export function previewMembershipPlan(plan, raw, config, options = {}) {
       continue;
     }
     if (isClosed(target)) preview.closed.push(targetNumber);
+    if (wouldCreateCycle(row.number, targetNumber, parents) || wouldCreateCycle(row.number, targetNumber, projected)) {
+      addError(preview.errors, row.number, `Issue #${row.number} cannot be placed under parent #${targetNumber} because it would create a parent cycle.`);
+      continue;
+    }
     const targetIsMilestone = labelsOf(target).has(milestoneLabel);
-    let targetMilestone = targetIsMilestone ? targetNumber : nearestMilestone(targetNumber, parents, byNumber, milestoneLabel);
+    const targetMilestone = targetIsMilestone ? targetNumber : nearestMilestone(targetNumber, projected, byNumber, milestoneLabel);
     if (!targetMilestone) {
-      addError(preview.errors, row.number, `Parent #${targetNumber} is not inside a milestone issue.`);
+      addError(preview.errors, row.number, `Issue #${row.number} cannot be placed under parent #${targetNumber} because that parent is not inside a milestone issue.`);
       continue;
     }
     if (decision.milestone && targetMilestone !== decision.milestone) {
       addError(preview.errors, row.number, `Parent #${targetNumber} is under milestone #${targetMilestone}, not planned milestone #${decision.milestone}.`);
-      continue;
-    }
-    if (wouldCreateCycle(row.number, targetNumber, parents)) {
-      addError(preview.errors, row.number, `Placing issue #${row.number} under #${targetNumber} would create a parent cycle.`);
       continue;
     }
     const currentParent = parents.get(row.number) || issue.parent?.number || null;
@@ -331,7 +361,10 @@ export function previewMembershipPlan(plan, raw, config, options = {}) {
   });
   preview.missing = [...new Set(preview.missing)].sort((a, b) => a - b);
   preview.closed = [...new Set(preview.closed)].sort((a, b) => a - b);
-  return { preview, actions };
+  const orderedActions = orderPlacementActions(actions, plan);
+  const callsByIssue = new Map(preview.calls.map((call) => [call.issue, call]));
+  preview.calls = orderedActions.map((action) => callsByIssue.get(action.number)).filter(Boolean);
+  return { preview, actions: orderedActions };
 }
 
 function issueByNumber(raw, number) {

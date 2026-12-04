@@ -192,7 +192,7 @@ async function readIssue(run, issue, repo) {
   let base;
   for (let page = 0; page < 10000; page++) {
     const variables = { number: issue.number };
-    for (const key of keys) variables[`${key}After`] = cursors[key];
+    for (const key of keys) variables[key === "timelineItems" ? "timelineAfter" : `${key}After`] = cursors[key];
     const data = await request(run, "QUERY_ISSUE", QUERY_ISSUE, variables, repo);
     const value = data?.repository?.issue;
     if (!value) {

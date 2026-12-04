@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readProject } from "../lib/github.mjs";
+import { readIssueRecord, readProject } from "../lib/github.mjs";
 import { configFixture, fakeGhRun, rawFixture } from "./helpers.mjs";
 
 function operation(call) {
@@ -165,6 +165,82 @@ test("readProject follows every top-level and nested connection cursor", async (
   assert(calls.filter((call) => operation(call) === "ReadyRoomIssue").length > raw.issues.length);
   assert(calls.some((call) => variables(call).timelineAfter === "1"));
   assert(calls.some((call) => variables(call).labelsAfter === "1"));
+});
+
+test("readIssueRecord pages cross-references with the cursor variable declared by its query", async () => {
+  const crossReferences = Array.from({ length: 237 }, (_, index) => 101 + index);
+  const raw = {
+    issues: [issue(42, { crossReferences })],
+    pullRequests: [],
+    lanesByIssue: {},
+  };
+  const calls = [];
+  const result = await readIssueRecord(fakeGhRun(raw, 100, calls), 42, "example-org/trailhead");
+  assert.deepEqual(result.crossReferences, crossReferences);
+  assert(calls.some((call) => operation(call) === "ReadyRoomIssue" && variables(call).timelineAfter === "100"));
+  assert(calls.some((call) => operation(call) === "ReadyRoomIssue" && variables(call).timelineAfter === "200"));
+  assert(calls.every((call) => variables(call).timelineItemsAfter === undefined));
+});
+
+test("fake pagination follows declared cursors for issue, pull request, and project connections", async () => {
+  const comment = (index) => ({ authorAssociation: "OWNER", body: `Comment ${index}`, createdAt: `2026-12-0${index}T00:00:00Z` });
+  const raw = {
+    issues: [
+      issue(1, {
+        labels: ["ready-room:milestone", "ready-room:gate", "another-label"],
+        subIssues: [2, 3],
+        blockedBy: [{ number: 90, state: "OPEN" }, { number: 91, state: "CLOSED" }],
+        blocking: [{ number: 92, state: "OPEN" }, { number: 93, state: "CLOSED" }],
+        comments: [comment(1), comment(2)],
+        crossReferences: [101, 102],
+      }),
+      issue(2, { parent: { number: 1 } }),
+      issue(3, { parent: { number: 1 } }),
+      issue(4, { labels: ["ready-room:approved"] }),
+    ],
+    pullRequests: [{
+      ...pullRequest(101),
+      comments: [comment(1), comment(2)],
+      timelineItems: [{ __typename: "ReadyForReviewEvent" }, { __typename: "ConvertToDraftEvent" }],
+      reviewRequests: { totalCount: 2, nodes: [{ id: "request-1" }, { id: "request-2" }] },
+      reviews: { totalCount: 2, nodes: [{ id: "review-1" }, { id: "review-2" }] },
+    }, pullRequest(102)],
+    projectBoard: {
+      ownerType: "organization",
+      fields: [
+        { id: "field-lane", name: "Lane", type: "text" },
+        { id: "field-focus", name: "Focus", type: "text" },
+      ],
+      items: [
+        { number: 2, values: { Lane: "Release path", Focus: "Sample route" } },
+        { number: 3, values: { Lane: "Core", Focus: "Map" } },
+      ],
+    },
+    lanesByIssue: {},
+  };
+  const config = {
+    ...configFixture(),
+    lanes: { source: "none" },
+    projectBoard: { owner: "example-org", number: 7, fields: { lane: "Lane", extra: ["Focus"] } },
+  };
+  const calls = [];
+  const result = await readProject(config, fakeGhRun(raw, 1, calls));
+  const calledWithCursor = (queryName, field, value = "1", number = null) => calls.some((call) =>
+    operation(call) === queryName && variables(call)[field] === value && (number === null || Number(variables(call).number) === number));
+
+  assert(calledWithCursor("ReadyRoomRepositoryIssues", "after"));
+  for (const cursor of ["labelsAfter", "subIssuesAfter", "blockedByAfter", "blockingAfter", "commentsAfter", "timelineAfter"])
+    assert(calledWithCursor("ReadyRoomIssue", cursor, "1", 1), `issue query follows ${cursor}`);
+  for (const cursor of ["commentsAfter", "timelineAfter", "reviewRequestsAfter", "reviewsAfter"])
+    assert(calledWithCursor("ReadyRoomPullRequest", cursor, "1", 101), `pull request query follows ${cursor}`);
+  assert(calledWithCursor("ReadyRoomProjectItems", "after"));
+  assert(calledWithCursor("ReadyRoomProjectFields", "after"));
+  assert(calledWithCursor("ReadyRoomProjectItemFields", "after"));
+  assert.equal(result.issues.find((item) => item.number === 1).crossReferences.length, 2);
+  assert.equal(result.pullRequests.find((item) => item.number === 101).reviews.totalCount, 2);
+  assert.equal(result.pullRequests.find((item) => item.number === 101).reviewRequests.nodes.length, 2);
+  assert.equal(result.boardByIssue[2].lane, "Release path");
+  assert.deepEqual(result.boardByIssue[2].boardFields, [{ name: "Focus", value: "Sample route" }]);
 });
 
 test("fake GitHub rejects unlabelled repository issue queries and every repository pull request query", async () => {

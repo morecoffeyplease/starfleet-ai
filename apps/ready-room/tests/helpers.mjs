@@ -29,6 +29,16 @@ function argsMap(args) {
   return values;
 }
 
+function declaredVariables(query) {
+  const declaration = query.match(/\bquery\s+\w+\s*\(([^)]*)\)/s)?.[1] || "";
+  return new Set([...declaration.matchAll(/\$(\w+)\s*:/g)].map((match) => match[1]));
+}
+
+function paginationVariable(query, field) {
+  const argumentsText = query.match(new RegExp(`\\b${field}\\s*\\(([^)]*)\\)`, "s"))?.[1] || "";
+  return argumentsText.match(/\bafter\s*:\s*\$(\w+)/)?.[1] || null;
+}
+
 function assertRoadmapQueryScope(query) {
   if (/\bpullRequests\s*\(/.test(query))
     throw new Error("Fake GitHub rejects repository.pullRequests queries.");
@@ -42,10 +52,15 @@ export function fixtureResponse(raw, args, size = 100) {
   const query = queryArgument?.slice("query=".length) || "";
   assertRoadmapQueryScope(query);
   const operation = queryArgument?.match(/query\s+(\w+)/)?.[1];
-  const vars = argsMap(args);
+  const declared = declaredVariables(query);
+  const provided = argsMap(args);
+  const vars = Object.fromEntries(Object.entries(provided).filter(([name]) => declared.has(name)));
+  for (const match of query.matchAll(/\bafter\s*:\s*\$(\w+)/g)) {
+    if (!declared.has(match[1])) throw new Error(`Fake GitHub query uses undeclared pagination variable ${match[1]}.`);
+  }
   const findIssue = (number) => raw.issues.find((issue) => issue.number === Number(number));
   const findPr = (number) => raw.pullRequests.find((pr) => pr.number === Number(number));
-  const connection = (items, cursor) => page(items, vars[cursor] ?? null, size);
+  const connection = (items, cursor) => page(items, cursor ? vars[cursor] ?? null : null, size);
   const hasBoardMap = raw.projectBoards && typeof raw.projectBoards === "object";
   const ownerBoards = Object.entries(raw.projectBoards || {}).filter(([key]) => key.startsWith(`${vars.owner}:`));
   const board = raw.projectBoards?.[`${vars.owner}:${vars.number}`] || (hasBoardMap ? null : raw.projectBoard) || (!hasBoardMap ? {
@@ -67,11 +82,11 @@ export function fixtureResponse(raw, args, size = 100) {
       if (definition.type === "single_select") return [{ ...base, name: String(value) }];
       return [{ ...base, text: String(value) }];
     });
-    return { id: `project-item-${number}`, content: { number }, fieldValues: connection(itemValues, "fieldValuesAfter") };
+    return { id: `project-item-${number}`, content: { number }, fieldValues: connection(itemValues, paginationVariable(query, "fieldValues")) };
   });
   const boardProject = {
-    fields: connection(boardFields, operation === "ReadyRoomProjectFields" ? "after" : "fieldsAfter"),
-    items: connection(boardItems, "after"),
+    fields: connection(boardFields, paginationVariable(query, "fields")),
+    items: connection(boardItems, paginationVariable(query, "items")),
   };
   const legacyOrganizationLookup = /\borganization\s*\(\s*login\s*:\s*\$owner\s*\)/.test(query);
   const legacyUserLookup = /\buser\s*\(\s*login\s*:\s*\$owner\s*\)/.test(query);
@@ -90,7 +105,7 @@ export function fixtureResponse(raw, args, size = 100) {
     case "ReadyRoomRepositoryIssues":
       return { data: { repository: { issues: connection(raw.issues
         .filter((issue) => (issue.labels || []).some((name) => vars.labels.includes(typeof name === "string" ? name : name.name)))
-        .map((issue) => ({ number: issue.number })), "after") } } };
+        .map((issue) => ({ number: issue.number })), paginationVariable(query, "issues")) } } };
     case "ReadyRoomIssue": {
       const issue = findIssue(vars.number);
       if (!issue) throw new Error(`Could not resolve to an Issue with the number of ${vars.number}.`);
@@ -106,7 +121,7 @@ export function fixtureResponse(raw, args, size = 100) {
         timelineItems: (issue.crossReferences || []).map((number) => ({ source: { number } })),
       };
       const names = ["labels", "subIssues", "blockedBy", "blocking", "comments", "timelineItems"];
-      const result = Object.fromEntries(names.map((name) => [name, connection(data[name], `${name}After`)]));
+      const result = Object.fromEntries(names.map((name) => [name, connection(data[name], paginationVariable(query, name))]));
       return { data: { repository: { issue: { ...issue, ...result } } } };
     }
     case "ReadyRoomPullRequest": {
@@ -116,10 +131,10 @@ export function fixtureResponse(raw, args, size = 100) {
       const reviewNodes = pr.reviews?.nodes || Array.from({ length: reviewCount }, (_, index) => ({ id: `review-${pr.number}-${index}` }));
       return { data: { repository: { pullRequest: {
         ...Object.fromEntries(Object.entries(pr).filter(([key]) => !["comments", "timelineItems", "reviewRequests"].includes(key))),
-        reviews: { ...connection(reviewNodes, "reviewsAfter"), totalCount: reviewCount },
-        comments: connection(pr.comments || [], "commentsAfter"),
-        reviewRequests: { ...connection(pr.reviewRequests?.nodes || [], "reviewRequestsAfter"), totalCount: pr.reviewRequests?.totalCount || 0 },
-        timelineItems: connection(pr.timelineItems || [], "timelineAfter"),
+        reviews: { ...connection(reviewNodes, paginationVariable(query, "reviews")), totalCount: reviewCount },
+        comments: connection(pr.comments || [], paginationVariable(query, "comments")),
+        reviewRequests: { ...connection(pr.reviewRequests?.nodes || [], paginationVariable(query, "reviewRequests")), totalCount: pr.reviewRequests?.totalCount || 0 },
+        timelineItems: connection(pr.timelineItems || [], paginationVariable(query, "timelineItems")),
       } } } };
     }
     case "ReadyRoomProjectItems": {
@@ -140,7 +155,7 @@ export function fixtureResponse(raw, args, size = 100) {
         if (definition.type === "single_select") return [{ ...base, name: String(value) }];
         return [{ ...base, text: String(value) }];
       });
-      return { data: { node: { fieldValues: page(values, vars.after, size) } } };
+      return { data: { node: { fieldValues: connection(values, paginationVariable(query, "fieldValues")) } } };
     }
     default:
       throw new Error(`Fake GitHub does not recognize operation ${operation || "<missing>"}.`);
