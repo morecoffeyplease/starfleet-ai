@@ -29,7 +29,11 @@ Create a table view named `Trackers` with filter `-closed:<@today-7d label:track
 Show Title, Priority milestone, Sub-issues progress, and Notes in the Trackers view.
 The API can create the views and filters, but one manual step remains.
 Set Backlog grouping to Status and sort by Priority milestone then Priority.
+Choose Priority milestone first and Priority second in the Sort by menu, which accepts up to two fields in the order picked.
+Priority numbers restart in each milestone, so sorting by Priority alone mixes milestones together.
 Sort Trackers by Priority milestone.
+Changes stay in the browser until **Save view** is clicked and the confirmation that saves them for everyone is accepted.
+Confirm the result through the API: the view's `groupByFields` and `sortByFields` must list the fields above.
 
 ## Configure and check the instance
 
