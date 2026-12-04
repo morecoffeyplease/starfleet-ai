@@ -47,11 +47,11 @@ export class GitHub {
     const data = this.graphql(`query BacklogProject($owner: String!, $number: Int!) {
       owner: repositoryOwner(login: $owner) {
         ... on Organization { projectV2(number: $number) { id title fields(first: 100) { nodes
-          { __typename ... on ProjectV2Field { id name } ... on ProjectV2SingleSelectField { id name options { id name description } } } }
+          { __typename ... on ProjectV2Field { id name } ... on ProjectV2SingleSelectField { id name options { id name description color } } } }
           views(first: 100) { nodes { id name layout filter } }
         } }
         ... on User { projectV2(number: $number) { id title fields(first: 100) { nodes
-          { __typename ... on ProjectV2Field { id name } ... on ProjectV2SingleSelectField { id name options { id name description } } } }
+          { __typename ... on ProjectV2Field { id name } ... on ProjectV2SingleSelectField { id name options { id name description color } } } }
           views(first: 100) { nodes { id name layout filter } }
         } }
       }

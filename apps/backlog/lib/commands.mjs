@@ -501,17 +501,21 @@ async function depend(gh, config, positionals, args) {
   if (number === blockedBy && (!reference.repository || !blockerReference.repository || reference.repository.toLowerCase() === blockerReference.repository.toLowerCase())) throw new Error(`Issue #${number} cannot depend on itself.`);
   const item = boardItem(await gh.projectItems(), reference);
   const ownerRepo = item?.issue.repository?.nameWithOwner || await repoForIssue(gh, config, reference);
-  const blockerRepo = await repoForIssue(gh, config, blockerReference);
+  const blocker = await locateIssue(gh, config, blockerReference);
+  const blockerRepo = blocker.repository.nameWithOwner;
   if (ownerRepo.toLowerCase() !== blockerRepo.toLowerCase()) throw new Error(`Issue #${blockedBy} is in ${blockerRepo}; GitHub blocked-by links must be in the same repository as #${number}.`);
   const [owner, repo] = ownerRepo.split("/");
   const method = action === "add" ? "POST" : action === "remove" ? "DELETE" : null;
   if (!method) throw new Error("Use backlog depend add|remove ISSUE --blocked-by ISSUE.");
+  const dependencyPath = `repos/${owner}/${repo}/issues/${number}/dependencies/blocked_by`;
+  const requestPath = action === "remove" ? `${dependencyPath}/${blocker.databaseId}` : dependencyPath;
   sayPlan(`${action} dependency #${number} blocked by #${blockedBy}`,
-    [`${method} /repos/${owner}/${repo}/issues/${number}/dependencies/blocked_by with issue_id for #${blockedBy}.`], Boolean(args["dry-run"]));
+    [action === "remove" ? `DELETE ${requestPath} with no request body.` : `POST ${requestPath} with issue_id for #${blockedBy}.`], Boolean(args["dry-run"]));
   if (!args["dry-run"]) {
-    const blocker = await gh.issue(owner, repo, blockedBy);
-    if (!blocker) throw new Error(`Issue #${blockedBy}, field "Blocked by": issue was not found.`);
-    try { gh.rest(`repos/${owner}/${repo}/issues/${number}/dependencies/blocked_by`, { method, body: { issue_id: blocker.databaseId } }); }
+    try {
+      const path = action === "remove" ? `${dependencyPath}/${blocker.databaseId}` : dependencyPath;
+      gh.rest(path, { method, ...(action === "add" ? { body: { issue_id: blocker.databaseId } } : {}) });
+    }
     catch (error) { throw new Error(`Issue #${number}, field "Blocked by": ${error.message}`); }
   }
 }
@@ -556,10 +560,10 @@ async function milestone(gh, config, positionals, args) {
   const payload = changed.map((option) => `${option.name}${option.description ? ` (${option.description})` : ""}`);
   sayPlan(`update all options for ${field.name}`, [`Submit every option in order: ${payload.join("; ")}.`, "Each existing option retains its id and every item value remains attached."], Boolean(args["dry-run"]));
   if (!args["dry-run"]) {
-    const singleSelectOptions = changed.map((option) => ({ ...(option.id ? { id: option.id } : {}), name: option.name, description: option.description || "" }));
-    gh.graphql(`mutation UpdateMilestoneOptions($project: ID!, $field: ID!, $options: [ProjectV2SingleSelectFieldOptionInput!]!) {
-      updateProjectV2Field(input: { projectId: $project, fieldId: $field, singleSelectOptions: $options }) { projectV2Field { ... on ProjectV2SingleSelectField { id } } }
-    }`, { project: project.id, field: field.id, options: singleSelectOptions });
+    const singleSelectOptions = changed.map((option) => ({ ...(option.id ? { id: option.id } : {}), name: option.name, color: option.color || "GRAY", description: option.description || "" }));
+    gh.graphql(`mutation UpdateMilestoneOptions($field: ID!, $options: [ProjectV2SingleSelectFieldOptionInput!]!) {
+      updateProjectV2Field(input: { fieldId: $field, singleSelectOptions: $options }) { projectV2Field { ... on ProjectV2SingleSelectField { id } } }
+    }`, { field: field.id, options: singleSelectOptions });
   }
 }
 
@@ -622,4 +626,3 @@ async function repoForIssue(gh, config, reference) {
   const issue = await locateIssue(gh, config, reference);
   return issue.repository.nameWithOwner;
 }
-

@@ -30,6 +30,10 @@ Run `node apps/backlog/bin/backlog.mjs --config FILE help` for the command list.
 Run `node apps/backlog/bin/backlog.mjs --config FILE guide --print` for the installed usage guide.
 Run `node apps/backlog/bin/backlog.mjs --config FILE doctor --json` for read-only local diagnostics.
 Run `npm test` from this directory to test against the synthetic `gh` executable.
+Run `npm run check:live-schema` from this directory before the first real migration apply and after changing any GraphQL operation.
+The live-schema command sends every operation in `lib/` to GitHub with an empty variables object, so GitHub validates each document without executing it; missing-variable validation errors are ignored.
+Run it explicitly because it is not part of `npm test`.
+Applying a migration writes its refreshed undo manifest to a new timestamped file and prints that path; pass the printed path to `migrate undo --file`.
 
 The Fleet Coordinator is the only writer of the custom backlog fields.
 The coordinator keeps native lane ownership, repository readiness, and existing approval authority in force.

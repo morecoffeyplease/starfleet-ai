@@ -11,7 +11,7 @@ const writeState = () => fs.writeFileSync(stateFile, JSON.stringify(state, null,
 const input = args.includes("--input") ? JSON.parse(fs.readFileSync(0, "utf8")) : {};
 const query = input.query || "";
 const variables = input.variables || {};
-if (args[0] === "api" && args[1] === "graphql") assertValidGraphQL(query, "fake gh");
+if (args[0] === "api" && args[1] === "graphql") assertValidGraphQL(query, "fake gh", variables);
 const op = (query.match(/(?:query|mutation)\s+(\w+)/) || [])[1] || "";
 state.calls ||= [];
 state.calls.push({ op: op || "REST", args, variables });
@@ -112,7 +112,7 @@ if (args[0] === "api" && args[1] === "graphql") {
     case "BacklogUndoOptions": {
       const field = fieldById(variables.field);
       const incoming = Array.isArray(variables.options) ? variables.options : JSON.parse(variables.options);
-      const normalized = incoming.map((option) => ({ id: option.id || `opt-${Math.random().toString(36).slice(2, 10)}`, name: option.name, description: option.description || "" }));
+      const normalized = incoming.map((option) => ({ id: option.id || `opt-${Math.random().toString(36).slice(2, 10)}`, name: option.name, color: option.color, description: option.description }));
       const kept = new Set(normalized.map((option) => option.id));
       for (const item of state.project.items) {
         const selectedId = item.optionIds?.[field.name] || field.options.find((option) => option.name === item.fields[field.name])?.id;
@@ -141,12 +141,14 @@ if (args[0] === "api" && args[1] === "graphql") {
       data = { updateProjectV2View: { projectV2View: { id: view.id } } }; break;
     }
     case "BacklogUndoDeleteField": {
+      const deleted = fieldById(variables.field);
       state.project.fields.nodes = fields().filter((field) => field.id !== variables.field);
-      data = { deleteProjectV2Field: { deletedFieldId: variables.field } }; break;
+      data = { deleteProjectV2Field: { projectV2Field: deleted ? { id: deleted.id, name: deleted.name } : null } }; break;
     }
     case "BacklogUndoDeleteView": {
+      const deleted = state.project.views.find((view) => view.id === variables.view);
       state.project.views = state.project.views.filter((view) => view.id !== variables.view);
-      data = { deleteProjectV2View: { deletedViewId: variables.view } }; break;
+      data = { deleteProjectV2View: { projectV2View: deleted || null } }; break;
     }
     default: throw new Error(`Fake gh does not implement GraphQL operation ${op}.`);
   }
@@ -160,7 +162,7 @@ if (args[0] === "api") {
   if (!endpoint) throw new Error(`Fake gh does not implement REST endpoint: ${args.join(" ")}`);
   const body = input;
   const labelMatch = endpoint.match(/^repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/labels(?:\/(.+))?$/);
-  const dependencyMatch = endpoint.match(/^repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/dependencies\/blocked_by$/);
+  const dependencyMatch = endpoint.match(/^repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/dependencies\/blocked_by(?:\/(\d+))?$/);
   if (labelMatch) {
     const [, owner, repo, number, labelEncoded] = labelMatch;
     const issue = repoIssues(owner, repo).find((row) => row.number === Number(number));
@@ -171,10 +173,14 @@ if (args[0] === "api") {
     writeState(); process.stdout.write(JSON.stringify(issue.labels)); process.exit(0);
   }
   if (dependencyMatch) {
-    const [, owner, repo, number] = dependencyMatch;
+    const [, owner, repo, number, blockerId] = dependencyMatch;
     const repoRows = repoIssues(owner, repo);
     const issue = repoRows.find((row) => row.number === Number(number));
-    const blocker = repoRows.find((row) => row.databaseId === Number(body.issue_id));
+    if (method === "DELETE" && !blockerId) throw new Error("DELETE blocked_by dependencies require the blocker id in the path.");
+    if (method === "POST" && blockerId) throw new Error("POST blocked_by dependencies use the collection path.");
+    if (method === "DELETE" && Object.keys(body).length) throw new Error("DELETE blocked_by dependencies do not accept a request body.");
+    if (method === "POST" && body.issue_id === undefined) throw new Error("POST blocked_by dependencies require issue_id in the request body.");
+    const blocker = repoRows.find((row) => row.databaseId === Number(method === "DELETE" ? blockerId : body.issue_id));
     if (!issue || !blocker) throw new Error("404 dependency issue not found");
     issue.blockedBy ||= [];
     if (method === "POST" && !issue.blockedBy.some((row) => Number(row.number) === blocker.number)) issue.blockedBy.push({ number: blocker.number, title: blocker.title, state: blocker.state });

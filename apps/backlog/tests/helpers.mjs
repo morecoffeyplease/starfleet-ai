@@ -11,20 +11,20 @@ export const fakeGh = path.join(here, "fake-gh.mjs");
 
 const baseFields = [
   { id: "f-status", name: "Status", __typename: "ProjectV2SingleSelectField", options: [
-    { id: "s-ready", name: "Ready" }, { id: "s-progress", name: "In Progress" }, { id: "s-done", name: "Done" },
+    { id: "s-ready", name: "Ready", color: "GREEN", description: "" }, { id: "s-progress", name: "In Progress", color: "BLUE", description: "" }, { id: "s-done", name: "Done", color: "GRAY", description: "" },
   ] },
   { id: "f-milestone", name: "Priority milestone", __typename: "ProjectV2SingleSelectField", options: [
-    { id: "m-alpha", name: "01 Alpha", description: "Alpha done" }, { id: "m-beta", name: "02 Beta", description: "Beta done" },
+    { id: "m-alpha", name: "01 Alpha", description: "Alpha done", color: "PURPLE" }, { id: "m-beta", name: "02 Beta", description: "Beta done", color: "ORANGE" },
   ] },
   { id: "f-priority", name: "Priority", __typename: "ProjectV2Field", dataType: "NUMBER" },
   { id: "f-hold", name: "Hold", __typename: "ProjectV2SingleSelectField", options: [
-    { id: "h-operator", name: "Operator" }, { id: "h-fleet", name: "Fleet" },
+    { id: "h-operator", name: "Operator", color: "YELLOW", description: "" }, { id: "h-fleet", name: "Fleet", color: "RED", description: "" },
   ] },
   { id: "f-notes", name: "Notes", __typename: "ProjectV2Field", dataType: "TEXT" },
   { id: "f-blocked", name: "Blocked by", __typename: "ProjectV2Field", dataType: "TEXT" },
   { id: "f-lane", name: "Lane", __typename: "ProjectV2Field", dataType: "TEXT" },
   { id: "f-dispatch", name: "Dispatch", __typename: "ProjectV2SingleSelectField", options: [
-    ...["Ready", "Owned", "Waiting", "In Progress", "Done", "To do", "Tracker"].map((name, index) => ({ id: `d-${index}`, name })),
+    ...["Ready", "Owned", "Waiting", "In Progress", "Done", "To do", "Tracker"].map((name, index) => ({ id: `d-${index}`, name, color: "GRAY", description: "" })),
   ] },
   { id: "f-waiting", name: "Waiting on", __typename: "ProjectV2Field", dataType: "TEXT" },
 ];

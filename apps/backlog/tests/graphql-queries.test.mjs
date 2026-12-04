@@ -17,7 +17,7 @@ function sourceFiles(directory) {
   });
 }
 
-test("all GraphQL query and mutation strings in lib are structurally valid", () => {
+test("all GraphQL query and mutation strings in lib match the described GitHub schema", () => {
   const operations = [];
   for (const file of sourceFiles(lib)) {
     const source = fs.readFileSync(file, "utf8");
@@ -49,4 +49,38 @@ test("fake gh rejects malformed GraphQL before recording or handling a request",
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /unbalanced/);
   assert.equal(runner.getState().calls.length, 0);
+});
+
+test("fake gh rejects invalid union selections, input fields, payload fields, and option colors", (t) => {
+  const runner = makeRunner(t);
+  runner.setState(state());
+  const cases = [
+    {
+      query: "mutation BadUnion($input: CreateProjectV2FieldInput!) { createProjectV2Field(input: $input) { projectV2Field { id } } }",
+      variables: {}, error: /directly on union ProjectV2FieldConfiguration/,
+    },
+    {
+      query: "mutation BadInput($project: ID!, $field: ID!) { updateProjectV2Field(input: { projectId: $project, fieldId: $field }) { projectV2Field { ... on ProjectV2Field { id } } } }",
+      variables: {}, error: /UpdateProjectV2FieldInput does not accept field \"projectId\"/,
+    },
+    {
+      query: "mutation BadPayload($field: ID!) { deleteProjectV2Field(input: { fieldId: $field }) { deletedFieldId } }",
+      variables: {}, error: /field \"deletedFieldId\" does not exist on DeleteProjectV2FieldPayload/,
+    },
+    {
+      query: "mutation MissingColor($field: ID!, $options: [ProjectV2SingleSelectFieldOptionInput!]!) { updateProjectV2Field(input: { fieldId: $field, singleSelectOptions: $options }) { projectV2Field { ... on ProjectV2SingleSelectField { id } } } }",
+      variables: { field: "f-milestone", options: [{ id: "m-alpha", name: "01 Alpha", description: "Alpha done" }] },
+      error: /ProjectV2SingleSelectFieldOptionInput is missing required field \"color\"/,
+    },
+  ];
+  for (const { query, variables, error } of cases) {
+    const result = spawnSync(process.execPath, [fakeGh, "api", "graphql", "--input", "-"], {
+      input: JSON.stringify({ query, variables }),
+      encoding: "utf8",
+      env: { ...process.env, BACKLOG_FAKE_STATE: runner.stateFile },
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, error);
+  }
+  assert.deepEqual(runner.getState().calls, [], "invalid schema operations are rejected before fake state records a call");
 });

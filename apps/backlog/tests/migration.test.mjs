@@ -35,7 +35,7 @@ function migrationState() {
     item(9, { Dispatch: "To do", Priority: 900 }),
   ];
   const result = state(rows, issues);
-  result.project.fields.nodes.find((field) => field.name === "Priority milestone").options.push({ id: "m-legacy", name: "Legacy Gate", description: "Old milestone." });
+  result.project.fields.nodes.find((field) => field.name === "Priority milestone").options.push({ id: "m-legacy", name: "Legacy Gate", description: "Old milestone.", color: "GRAY" });
   result.project.items.find((row) => row.issue.number === 8).fields["Priority milestone"] = "Legacy Gate";
   return result;
 }
@@ -142,6 +142,8 @@ test("apply writes fields and views, a second apply sends nothing, and undo rest
   runner.setState(migrationState());
   const file = path.join(runner.directory, "preview.json");
   expectSuccess(t, runner.run("migrate", "preview", "--out", file));
+  const previewUndoFile = `${file}.undo.json`;
+  const previewUndoContents = fs.readFileSync(previewUndoFile, "utf8");
   const data = JSON.parse(fs.readFileSync(file, "utf8"));
   data.approved = true;
   const byNumber = new Map(data.rows.map((row) => [row.number, row]));
@@ -160,6 +162,11 @@ test("apply writes fields and views, a second apply sends nothing, and undo rest
   assert.ok(dryCalls.every((call) => ["BacklogProject", "BacklogItems"].includes(call.op)), "migration dry-run sends no GitHub writes");
   const applied = runner.run("migrate", "apply", "--file", file);
   expectSuccess(t, applied);
+  assert.equal(fs.readFileSync(previewUndoFile, "utf8"), previewUndoContents, "apply leaves the preview's original undo manifest untouched");
+  const appliedPreview = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.match(appliedPreview.undoManifest, /^preview\.json\.apply-\d{8}T\d{6}-\d{3}Z(?:-\d+)?\.undo\.json$/);
+  const undoFile = path.join(runner.directory, appliedPreview.undoManifest);
+  assert.ok(fs.existsSync(undoFile), "apply writes its refreshed undo manifest to a timestamped file");
   let current = runner.getState();
   assert.equal(current.project.items.find((row) => row.id === "item-2"), undefined, "confirmed icebox item is removed");
   assert.equal(current.repositories["example-org/trailhead"].find((row) => row.number === 3).labels.includes("tracker"), true);
@@ -170,6 +177,7 @@ test("apply writes fields and views, a second apply sends nothing, and undo rest
   assert.equal(current.project.items.find((row) => row.id === "item-16").fields.Status, "Ready");
   for (const number of [12, 13, 14]) assert.ok(!current.project.items.some((row) => row.issue.number === number), `unapproved Ready Room issue #${number} remains in the icebox`);
   assert.equal(current.project.items.find((row) => row.id === "item-3").fields.Status, "Ready");
+  assert.equal(current.project.fields.nodes.find((field) => field.name === "Priority milestone").options.find((option) => option.name === "01 Trailhead Gate").color, "GRAY");
   assert.equal(current.project.views.length, 2);
   assert.match(current.project.views[0].filter, /-label:tracker/);
   assert.match(applied.stdout, /Manual step required/);
@@ -180,7 +188,6 @@ test("apply writes fields and views, a second apply sends nothing, and undo rest
   current.project.items.push(item(77, { Status: "Ready", "Priority milestone": "01 Trailhead Gate", Priority: 100 }));
   runner.setState(current);
 
-  const undoFile = `${file}.undo.json`;
   const undoDry = runner.run("migrate", "undo", "--file", undoFile, "--dry-run");
   expectSuccess(t, undoDry);
   assert.equal(runner.getState().project.views.length, 2, "undo dry-run leaves views in place");
@@ -194,7 +201,11 @@ test("apply writes fields and views, a second apply sends nothing, and undo rest
   assert.equal(current.project.items.find((row) => row.id === "item-2").fields.Dispatch, "To do");
   assert.equal(current.project.items.find((row) => row.id === "item-4").fields.Status, undefined);
   assert.equal(current.project.views.length, 0);
+  assert.deepEqual(
+    current.project.fields.nodes.find((field) => field.name === "Priority milestone").options.map(({ id, name, color }) => [id, name, color]),
+    original.project.fields.nodes.find((field) => field.name === "Priority milestone").options.map(({ id, name, color }) => [id, name, color]),
+    "undo restores every option color with its id and name",
+  );
   assert.equal(current.repositories["example-org/trailhead"].find((row) => row.number === 3).labels.includes("tracker"), false);
   assert.match(undo.stdout, /audit timestamps cannot be reversed/);
 });
-

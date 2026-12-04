@@ -128,7 +128,9 @@ test("milestone add, rename, describe, and order resubmit all option ids and pre
   expectSuccess(t, dry);
   expectSuccess(t, runner.run("milestone", "add", "--name", "Gamma", "--before", "Alpha", "--description", "Gamma done"));
   let current = runner.getState();
-  assert.deepEqual(current.project.fields.nodes.find((field) => field.name === "Priority milestone").options.map((option) => option.name), ["01 Gamma", "02 Alpha", "03 Beta"]);
+  const milestoneOptions = current.project.fields.nodes.find((field) => field.name === "Priority milestone").options;
+  assert.deepEqual(milestoneOptions.map((option) => option.name), ["01 Gamma", "02 Alpha", "03 Beta"]);
+  assert.deepEqual(milestoneOptions.map((option) => option.color), ["GRAY", "PURPLE", "ORANGE"], "new option gets the default color while existing colors are retained");
   assert.equal(current.project.items.find((row) => row.id === "item-1").fields["Priority milestone"], "02 Alpha");
   const beforeIds = current.project.fields.nodes.find((field) => field.name === "Priority milestone").options.map((option) => option.id);
   expectSuccess(t, runner.run("milestone", "rename", "Alpha", "--name", "Launch"));
@@ -136,6 +138,7 @@ test("milestone add, rename, describe, and order resubmit all option ids and pre
   assert.equal(current.project.items.find((row) => row.id === "item-1").fields["Priority milestone"], "02 Launch");
   const renameCall = current.calls.filter((call) => call.op === "UpdateMilestoneOptions").at(-1);
   assert.deepEqual(renameCall.variables.options.map((option) => option.id), beforeIds);
+  assert.deepEqual(renameCall.variables.options.map((option) => option.color), ["GRAY", "PURPLE", "ORANGE"]);
   const dryDescribe = runner.run("milestone", "describe", "Launch", "--text", "A proposed description.", "--dry-run");
   expectSuccess(t, dryDescribe);
   assert.match(dryDescribe.stdout, /Dry run/);
@@ -217,4 +220,3 @@ test("check reports all nine hygiene rules and fix changes only Blocked by from 
   assert.ok(fixCalls.length > 0);
   assert.ok(fixCalls.every((call) => call.op === "BacklogSetText" && call.variables.field === "f-blocked"), "fix writes only the Blocked by field");
 });
-

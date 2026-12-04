@@ -265,11 +265,33 @@ function readPreview(file) {
 }
 function writePreview(file, data) { fs.writeFileSync(file, serializePreview(data, file), "utf8"); }
 
+function findApplyingManifest(previewFile) {
+  const directory = path.dirname(path.resolve(previewFile));
+  const prefix = `${path.basename(previewFile)}.apply-`;
+  const candidates = fs.readdirSync(directory).filter((name) => name.startsWith(prefix) && name.endsWith(".undo.json")).sort().reverse();
+  for (const name of candidates) {
+    const file = path.join(directory, name);
+    try {
+      const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (path.resolve(manifest.preview) === path.resolve(previewFile) && (manifest.applying || manifest.applied)) return file;
+    } catch { /* Ignore unrelated or incomplete timestamped files. */ }
+  }
+  return null;
+}
+
+function newApplyManifestPath(previewFile) {
+  const timestamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.(\d{3})Z$/, "-$1Z");
+  const base = `${path.resolve(previewFile)}.apply-${timestamp}`;
+  let file = `${base}.undo.json`;
+  for (let suffix = 2; fs.existsSync(file); suffix += 1) file = `${base}-${suffix}.undo.json`;
+  return file;
+}
+
 async function apply(gh, config, args) {
   if (!args.file) throw new Error("Use backlog migrate apply --file FILE.");
   const data = readPreview(args.file);
-  const undoFile = `${args.file}.undo.json`;
-  if (!fs.existsSync(undoFile)) throw new Error(`Undo manifest is required before apply: ${undoFile}. Recreate a fresh migration preview.`);
+  const previewUndoFile = `${args.file}.undo.json`;
+  if (!fs.existsSync(previewUndoFile)) throw new Error(`Undo manifest is required before apply: ${previewUndoFile}. Recreate a fresh migration preview.`);
   if (data.applied) { console.log("Migration preview is already applied. No GitHub requests sent."); return; }
   if (data.approved !== true) throw new Error("Migration preview is not approved. Set approved to true after operator review.");
   const pending = data.rows.filter((row) => !decisionResolved(row, config));
@@ -278,7 +300,7 @@ async function apply(gh, config, args) {
     const project = await gh.project();
     const items = await gh.projectItems();
     const missingFields = Object.entries(config.fields).filter(([, field]) => !project.fields.nodes.some((existing) => existing.name === field.name));
-    console.log(`Dry run: apply ${data.rows.length} migration rows. Undo manifest will be ${undoFile}.`);
+    console.log(`Dry run: apply ${data.rows.length} migration rows. A refreshed undo manifest will be written to a new timestamped file next to ${args.file}.`);
     for (const [role, field] of missingFields) {
       const options = role === "status" ? Object.values(config.fields.status.options)
         : role === "hold" ? Object.values(config.fields.hold.options)
@@ -307,20 +329,26 @@ async function apply(gh, config, args) {
     console.log(`- Manual step: ${data.manualStep}`);
     return;
   }
-  let manifest = JSON.parse(fs.readFileSync(undoFile, "utf8"));
-  if (path.resolve(manifest.preview) !== path.resolve(args.file)) throw new Error(`Undo manifest ${undoFile} does not belong to this preview.`);
+  let manifestFile = findApplyingManifest(args.file);
+  let manifest = manifestFile ? JSON.parse(fs.readFileSync(manifestFile, "utf8")) : JSON.parse(fs.readFileSync(previewUndoFile, "utf8"));
+  if (path.resolve(manifest.preview) !== path.resolve(args.file)) throw new Error(`Undo manifest ${manifestFile || previewUndoFile} does not belong to this preview.`);
   if (manifest.applied) { console.log("Migration preview is already applied. No GitHub requests sent."); return; }
-  if (!manifest.applying) {
-    const refreshed = await snapshotUndo(gh, config, data);
-    manifest = { ...refreshed, preview: path.resolve(args.file), previewed: true, applied: false,
-      createdAt: manifest.createdAt, createdFields: manifest.createdFields || [], createdViews: manifest.createdViews || [], addedTrackerLabels: [] };
-    console.log(`Refreshed undo manifest with current field values and order: ${undoFile}`);
+  if (!manifestFile || manifestFile === path.resolve(previewUndoFile)) {
+    if (!manifest.applying) {
+      const refreshed = await snapshotUndo(gh, config, data);
+      manifest = { ...refreshed, preview: path.resolve(args.file), previewed: true, applied: false,
+        createdAt: manifest.createdAt, createdFields: manifest.createdFields || [], createdViews: manifest.createdViews || [], addedTrackerLabels: [] };
+    }
+    manifestFile = newApplyManifestPath(args.file);
+    manifest.applying = true;
+    fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
+    console.log(`Refreshed undo manifest with current field values and order: ${manifestFile}`);
   }
   manifest.applying = true;
-  fs.writeFileSync(undoFile, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   await ensureFields(gh, config, data, async (field) => {
     manifest.createdFields.push(field);
-    fs.writeFileSync(undoFile, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+    fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   });
   let project = await gh.project();
   for (const row of data.rows) {
@@ -337,12 +365,12 @@ async function apply(gh, config, args) {
       if (!plannedAdd) {
         plannedAdd = { repo: row.repo, number: row.number, contentId: row.contentId, status: "pending" };
         manifest.addedItems.push(plannedAdd);
-        fs.writeFileSync(undoFile, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+        fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
       }
       itemId = gh.graphql(`mutation BacklogMigrationAdd($project: ID!, $content: ID!) { addProjectV2ItemById(input: { projectId: $project, contentId: $content }) { item { id } } }`, { project: project.id, content: row.contentId }).addProjectV2ItemById.item.id;
       plannedAdd.itemId = itemId;
       plannedAdd.status = "added";
-      fs.writeFileSync(undoFile, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+      fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
     }
     const write = async (role, value) => {
       const field = project.fields.nodes.find((candidate) => candidate.name === config.fields[role].name);
@@ -367,24 +395,24 @@ async function apply(gh, config, args) {
     if (row.next.tracker && !row.old.tracker) {
       if (!manifest.addedTrackerLabels.some((entry) => entry.repo === row.repo && entry.number === row.number)) {
         manifest.addedTrackerLabels.push({ repo: row.repo, number: row.number });
-        fs.writeFileSync(undoFile, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+        fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
       }
       gh.rest(`repos/${repository[0]}/${repository[1]}/issues/${row.number}/labels`, { method: "POST", body: { labels: [config.trackerLabel] } });
     }
   }
   await ensureViews(gh, config, async (view) => {
     manifest.createdViews.push(view);
-    fs.writeFileSync(undoFile, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+    fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   });
   manifest.applied = true;
   manifest.applying = false;
   manifest.appliedAt = new Date().toISOString();
-  fs.writeFileSync(undoFile, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   data.applied = true;
-  data.undoManifest = path.basename(undoFile);
+  data.undoManifest = path.basename(manifestFile);
   writePreview(args.file, data);
   console.log(`Applied migration for ${data.rows.length} issue rows.`);
-  console.log(`Undo manifest: ${undoFile}`);
+  console.log(`Undo manifest: ${manifestFile}`);
   console.log(`Manual step required: ${data.manualStep}`);
 }
 
@@ -414,22 +442,22 @@ async function ensureFields(gh, config, data, onCreated) {
     const existing = project.fields.nodes.find((field) => field.name === config.fields[role].name);
     if (existing) {
       if (spec.options) {
-        const desired = spec.options.map((name) => ({ name, description: role === "milestone" ? data.milestones.find((row) => row.optionName === name)?.description || "" : "" }));
+        const desired = spec.options.map((name) => ({ name, color: "GRAY", description: role === "milestone" ? data.milestones.find((row) => row.optionName === name)?.description || "" : "" }));
         const existingByLabel = new Map((existing.options || []).map((option) => [option.name.replace(/^\d{2}\s+/, ""), option]));
         const options = desired.map((option) => {
           const old = existingByLabel.get(option.name.replace(/^\d{2}\s+/, ""));
-          return { ...(old?.id ? { id: old.id } : {}), ...option };
+          return { ...(old?.id ? { id: old.id } : {}), ...option, color: old?.color || option.color };
         });
         if (JSON.stringify(existing.options.map(({ id, name }) => [id, name])) !== JSON.stringify(options.map(({ id, name }) => [id, name]))) {
-          gh.graphql(`mutation BacklogEnsureFieldOptions($project: ID!, $field: ID!, $options: [ProjectV2SingleSelectFieldOptionInput!]!) { updateProjectV2Field(input: { projectId: $project, fieldId: $field, singleSelectOptions: $options }) { projectV2Field { id } } }`, { project: project.id, field: existing.id, options });
+          gh.graphql(`mutation BacklogEnsureFieldOptions($field: ID!, $options: [ProjectV2SingleSelectFieldOptionInput!]!) { updateProjectV2Field(input: { fieldId: $field, singleSelectOptions: $options }) { projectV2Field { ... on ProjectV2SingleSelectField { id name } } } }`, { field: existing.id, options });
           project = await gh.project();
         }
       }
       continue;
     }
     const input = { projectId: project.id, name: config.fields[role].name, dataType: spec.dataType };
-    if (spec.options) input.singleSelectOptions = spec.options.map((name) => ({ name, description: role === "milestone" ? data.milestones.find((row) => row.optionName === name)?.description || "" : "" }));
-    const created = gh.graphql(`mutation BacklogCreateField($input: CreateProjectV2FieldInput!) { createProjectV2Field(input: $input) { projectV2Field { id name } } }`, { input }).createProjectV2Field.projectV2Field;
+    if (spec.options) input.singleSelectOptions = spec.options.map((name) => ({ name, color: "GRAY", description: role === "milestone" ? data.milestones.find((row) => row.optionName === name)?.description || "" : "" }));
+    const created = gh.graphql(`mutation BacklogCreateField($input: CreateProjectV2FieldInput!) { createProjectV2Field(input: $input) { projectV2Field { ... on ProjectV2SingleSelectField { id name } ... on ProjectV2Field { id name } } } }`, { input }).createProjectV2Field.projectV2Field;
     if (onCreated) await onCreated(created);
     project = await gh.project();
   }
@@ -513,11 +541,11 @@ async function undo(gh, config, args) {
     if (!field.options?.length) continue;
     const currentField = project.fields.nodes.find((candidate) => candidate.id === field.id);
     if (!currentField) continue;
-    const mutation = `mutation BacklogUndoOptions($project: ID!, $field: ID!, $options: [ProjectV2SingleSelectFieldOptionInput!]!) { updateProjectV2Field(input: { projectId: $project, fieldId: $field, singleSelectOptions: $options }) { projectV2Field { id } } }`;
-    try { gh.graphql(mutation, { project: project.id, field: field.id, options: field.options.map(({ id, name, description }) => ({ id, name, description: description || "" })) }); }
+    const mutation = `mutation BacklogUndoOptions($field: ID!, $options: [ProjectV2SingleSelectFieldOptionInput!]!) { updateProjectV2Field(input: { fieldId: $field, singleSelectOptions: $options }) { projectV2Field { ... on ProjectV2SingleSelectField { id name } } } }`;
+    try { gh.graphql(mutation, { field: field.id, options: field.options.map(({ id, name, description, color }) => ({ id, name, color: color || "GRAY", description: description || "" })) }); }
     catch (error) {
       try {
-        gh.graphql(mutation, { project: project.id, field: field.id, options: field.options.map(({ name, description }) => ({ name, description: description || "" })) });
+        gh.graphql(mutation, { field: field.id, options: field.options.map(({ name, description, color }) => ({ name, color: color || "GRAY", description: description || "" })) });
         console.log(`Recreated options for field "${field.name}" because GitHub would not accept the deleted option ids.`);
       } catch (retryError) { errors.push(`Could not restore option order for field "${field.name}": ${retryError.message}`); }
     }
@@ -554,11 +582,11 @@ async function undo(gh, config, args) {
     catch (error) { if (!String(error.message).includes("404")) errors.push(`Could not remove tracker label from #${issue.number}: ${error.message}`); }
   }
   for (const field of manifest.createdFields || []) {
-    try { gh.graphql(`mutation BacklogUndoDeleteField($project: ID!, $field: ID!) { deleteProjectV2Field(input: { projectId: $project, fieldId: $field }) { deletedFieldId } }`, { project: project.id, field: field.id }); }
+    try { gh.graphql(`mutation BacklogUndoDeleteField($field: ID!) { deleteProjectV2Field(input: { fieldId: $field }) { projectV2Field { ... on ProjectV2Field { id name } ... on ProjectV2SingleSelectField { id name } } } }`, { field: field.id }); }
     catch (error) { errors.push(`Could not delete migration-created field "${field.name}": ${error.message}`); }
   }
   for (const view of manifest.createdViews || []) {
-    try { gh.graphql(`mutation BacklogUndoDeleteView($view: ID!) { deleteProjectV2View(input: { viewId: $view }) { deletedViewId } }`, { view: view.id }); }
+    try { gh.graphql(`mutation BacklogUndoDeleteView($view: ID!) { deleteProjectV2View(input: { viewId: $view }) { projectV2View { id } } }`, { view: view.id }); }
     catch (error) { errors.push(`Could not delete migration-created view "${view.name}": ${error.message}`); }
   }
   manifest.undone = errors.length === 0;
