@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { deriveProject, pullRequestStage, STAGES } from "../lib/derive.mjs";
-import { configFixture, rawFixture, snapshotFixture } from "./helpers.mjs";
+import { blockedWorkstreamRoadmap, configFixture, rawFixture, snapshotFixture } from "./helpers.mjs";
 
 const strategy = (ranking = ["Release path", "Core", "Quiet lane", "Stretch"], direction = "Keep the Trailhead map ready.") => ({
   path: "/state/trailhead/prioritization-strategy.md",
@@ -198,6 +198,43 @@ test("4.4 milestone: dependency chain, baseline growth, pills, holds chain, and 
   assert.deepEqual(byNumber.get(6).span, [1, 3]);
   assert.deepEqual(byNumber.get(7).span, [0, 4]);
   assert.deepEqual(byNumber.get(8).span, [2, 4]);
+});
+
+test("a blocked workstream starts after its dependencies and Starts around can only move it later", () => {
+  const raw = blockedWorkstreamRoadmap();
+  const blocked = deriveProject(raw, configFixture());
+  const blockedWorkstream = blocked.milestones.find((milestone) => milestone.number === 6);
+  assert.deepEqual(blocked.milestones.filter((milestone) => milestone.kind === "gate").map((milestone) => milestone.column), [0, 1, 2, 3]);
+  assert.deepEqual(blockedWorkstream.waitsOn, [4]);
+  assert.equal(blockedWorkstream.column, 4);
+  assert.deepEqual(blockedWorkstream.span, [4, 4]);
+
+  const stretchRoadmap = blockedWorkstreamRoadmap();
+  stretchRoadmap.issues.find((issue) => issue.number === 6).labels = ["ready-room:milestone", "ready-room:stretch"];
+  const blockedStretch = deriveProject(stretchRoadmap, configFixture()).milestones.find((milestone) => milestone.number === 6);
+  assert.equal(blockedStretch.kind, "stretch");
+  assert.equal(blockedStretch.column, 4);
+  assert.deepEqual(blockedStretch.span, [4, 4]);
+
+  const earlierStart = blockedWorkstreamRoadmap();
+  earlierStart.issues.find((issue) => issue.number === 6).body += "\n\n## Starts around\n#2";
+  const constrained = deriveProject(earlierStart, configFixture()).milestones.find((milestone) => milestone.number === 6);
+  assert.equal(constrained.column, 4);
+  assert.deepEqual(constrained.span, [4, 4]);
+
+  const laterStart = blockedWorkstreamRoadmap();
+  const laterMilestone = laterStart.issues.find((issue) => issue.number === 6);
+  laterMilestone.blockedBy = [{ number: 1, state: "OPEN" }];
+  laterMilestone.body += "\n\n## Starts around\n#4";
+  const movedLater = deriveProject(laterStart, configFixture()).milestones.find((milestone) => milestone.number === 6);
+  assert.equal(movedLater.column, 3);
+  assert.deepEqual(movedLater.span, [3, 3]);
+
+  const unblocked = blockedWorkstreamRoadmap();
+  unblocked.issues.find((issue) => issue.number === 6).blockedBy = [];
+  const fromBeginning = deriveProject(unblocked, configFixture()).milestones.find((milestone) => milestone.number === 6);
+  assert.equal(fromBeginning.column, 0);
+  assert.deepEqual(fromBeginning.span, [0, 3]);
 });
 
 test("4.5 asks: match, awaiting state, question, options, and unmatched warning", () => {

@@ -448,9 +448,10 @@ function deriveMilestoneColumns(milestones, gaps) {
     if (milestone.kind === "gate") milestone.span = [milestone.column, milestone.column];
     else {
       const startRef = Number(section(milestone._body, "Starts around").match(/#(\d+)/)?.[1]);
-      const start = byNumber.get(startRef)?.column ?? 0;
+      const aroundColumn = byNumber.get(startRef)?.column ?? 0;
+      const start = Math.max(milestone.column, aroundColumn);
       const dependents = milestones.filter((other) => other.waitsOn.includes(milestone.number));
-      const end = dependents.length ? Math.max(start, Math.min(...dependents.map((item) => item.column)) - 1) : maxColumn;
+      const end = dependents.length ? Math.max(start, Math.min(...dependents.map((item) => item.column)) - 1) : Math.max(start, maxColumn);
       milestone.column = start;
       milestone.span = [start, end];
     }

@@ -8,6 +8,39 @@ export const rawFixture = () => JSON.parse(fs.readFileSync(path.join(FIXTURES, "
 export const configFixture = () => JSON.parse(fs.readFileSync(path.join(FIXTURES, "trailhead.config.json"), "utf8"));
 export const snapshotFixture = () => JSON.parse(fs.readFileSync(path.join(FIXTURES, "trailhead.snapshot.json"), "utf8"));
 
+export function blockedWorkstreamRoadmap() {
+  const raw = rawFixture();
+  const milestoneItems = new Map([[1, 18], [2, 19], [3, 21], [4, 24], [6, 39]]);
+  const keep = new Set([...milestoneItems.keys(), ...milestoneItems.values()]);
+  raw.issues = raw.issues.filter((issue) => keep.has(issue.number));
+  raw.pullRequests = [];
+  raw.asks = [];
+  raw.lanesByIssue = {};
+  const byNumber = new Map(raw.issues.map((issue) => [issue.number, issue]));
+  for (const [number, item] of milestoneItems) {
+    const milestone = byNumber.get(number);
+    const name = number === 6 ? "Trailhead workstream W" : `Trailhead gate ${String.fromCharCode(64 + number)}`;
+    milestone.title = name;
+    milestone.body = [
+      "## Done means",
+      "The Trailhead sample is ready.",
+      "",
+      "## Belongs here",
+      "Work needed for the Trailhead sample.",
+      "",
+      "## Does not belong",
+      "Work outside the Trailhead sample.",
+      "",
+      "## Lane",
+      "Release path",
+    ].join("\n");
+    milestone.subIssues = [item];
+    milestone.blockedBy = number === 1 ? [] : [{ number: number === 6 ? 4 : number - 1, state: "OPEN" }];
+    byNumber.get(item).parent = { number };
+  }
+  return raw;
+}
+
 function page(items, after, size) {
   const start = after === null || after === undefined ? 0 : Number(after);
   const nodes = items.slice(start, start + size);

@@ -10,7 +10,7 @@ import { deriveProject } from "../lib/derive.mjs";
 import { applyMembershipPlan, previewMembershipPlan } from "../lib/membership-plan.mjs";
 import { resolveBrowser } from "../lib/pdf.mjs";
 import { startServer } from "../lib/server.mjs";
-import { configFixture, rawFixture } from "./helpers.mjs";
+import { blockedWorkstreamRoadmap, configFixture, rawFixture } from "./helpers.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixture = path.join(here, "fixtures");
@@ -25,6 +25,7 @@ const sourceNames = ["config", "snapshot", "briefing", "notes", "queue", "acks",
 let app;
 let emptyApp;
 let previewApp;
+let workstreamApp;
 let browser;
 
 function makeState(name) {
@@ -1637,10 +1638,86 @@ try {
   console.log(`SCREENSHOT ${narrowScreenshot}`);
   await planPrintPage.close();
   await planPage.close();
+
+  const workstreamDirectory = path.join(root, "blocked-workstream");
+  fs.mkdirSync(workstreamDirectory, { recursive: true });
+  const workstreamConfig = configFixture();
+  const workstreamSnapshot = deriveProject(blockedWorkstreamRoadmap(), workstreamConfig);
+  fs.writeFileSync(path.join(workstreamDirectory, "config.json"), JSON.stringify(workstreamConfig, null, 2) + "\n");
+  fs.writeFileSync(path.join(workstreamDirectory, "snapshot.json"), JSON.stringify(workstreamSnapshot, null, 2) + "\n");
+  workstreamApp = await startServer({ stateDirectory: workstreamDirectory, port: 0 });
+  const workstreamPage = await browser.newPage({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 });
+  const workstreamErrors = [];
+  workstreamPage.on("pageerror", (error) => workstreamErrors.push(error.message));
+  await workstreamPage.goto(workstreamApp.url);
+  await workstreamPage.locator('#app[data-ready="true"]').waitFor();
+  await workstreamPage.locator('.tab[data-view="map"]').click();
+  const gates = workstreamPage.locator("#map-view .gate-card");
+  assert.deepEqual(await gates.evaluateAll((cards) => cards.map((card) => Number(card.dataset.column))), [0, 1, 2, 3]);
+  const workstreamBar = workstreamPage.locator('#map-view .milestone-bar[data-milestone="6"]');
+  assert.equal(await workstreamBar.getAttribute("data-span"), "4,4");
+  assert.equal(await workstreamPage.locator('#map-canvas g.dependency-arrow[data-from="4"][data-to="6"] path.wire').count(), 1);
+  const wideLayout = await workstreamPage.evaluate(() => {
+    const gate = document.querySelector('#map-view .gate-card[data-milestone="4"]');
+    const workstream = document.querySelector('#map-view .milestone-bar[data-milestone="6"]');
+    const canvas = document.querySelector("#map-canvas");
+    const gateBox = gate.getBoundingClientRect();
+    const workstreamBox = workstream.getBoundingClientRect();
+    const canvasBox = canvas.getBoundingClientRect();
+    return {
+      columnStep: workstreamBox.left - gateBox.left,
+      workstreamRight: workstreamBox.right,
+      canvasRight: canvasBox.right,
+      pageWidth: document.documentElement.scrollWidth,
+    };
+  });
+  assert.equal(wideLayout.columnStep, 340, "W occupies the column after gate D");
+  assert.ok(wideLayout.workstreamRight <= wideLayout.canvasRight, "the map canvas includes the workstream's column");
+  assert.equal(wideLayout.pageWidth <= 1440, true, "the 1440 pixel page has no sideways scroll");
+  assert.deepEqual(await inspectMapCollisions(workstreamPage, "#map-view .map-canvas"), { cards: [], arrows: [] });
+  assert.deepEqual(workstreamErrors, []);
+  check(true, "the 1440 pixel map puts W after D with a dependency arrow and no overlap or page scroll");
+  const wideWorkstreamScreenshot = path.join(os.tmpdir(), "ready-room-blocked-workstream-1440.png");
+  await workstreamPage.locator("#map-scroll").evaluate((scroll) => { scroll.scrollLeft = scroll.scrollWidth; });
+  const wideWorkstreamVisible = await workstreamPage.locator("#map-scroll").evaluate((scroll) => {
+    const scrollBox = scroll.getBoundingClientRect();
+    const workstreamBox = scroll.querySelector('.milestone-bar[data-milestone="6"]').getBoundingClientRect();
+    return workstreamBox.left >= scrollBox.left && workstreamBox.right <= scrollBox.right;
+  });
+  assert.equal(wideWorkstreamVisible, true, "W is visible in the 1440 pixel map scroller");
+  await workstreamPage.locator("#map-view").screenshot({ path: wideWorkstreamScreenshot });
+
+  await workstreamPage.setViewportSize({ width: 420, height: 1000 });
+  await workstreamPage.locator("#map-scroll").evaluate((scroll) => {
+    const workstream = scroll.querySelector('.milestone-bar[data-milestone="6"]');
+    scroll.scrollLeft = Math.max(0, Math.min(scroll.scrollWidth - scroll.clientWidth, workstream.offsetLeft - 50));
+  });
+  const narrowLayout = await workstreamPage.evaluate(() => {
+    const scroll = document.querySelector("#map-scroll");
+    const workstream = document.querySelector('#map-view .milestone-bar[data-milestone="6"]');
+    const scrollBox = scroll.getBoundingClientRect();
+    const workstreamBox = workstream.getBoundingClientRect();
+    return {
+      pageWidth: document.documentElement.scrollWidth,
+      viewportWidth: window.innerWidth,
+      workstreamVisible: workstreamBox.left >= scrollBox.left && workstreamBox.right <= scrollBox.right,
+    };
+  });
+  assert.equal(narrowLayout.pageWidth <= narrowLayout.viewportWidth, true, "the 420 pixel page has no sideways scroll");
+  assert.equal(narrowLayout.workstreamVisible, true, "W is visible in the 420 pixel map scroller");
+  assert.deepEqual(await inspectMapCollisions(workstreamPage, "#map-view .map-canvas"), { cards: [], arrows: [] });
+  assert.deepEqual(workstreamErrors, []);
+  check(true, "the 420 pixel map keeps W in view without overlap or page scroll");
+  const narrowWorkstreamScreenshot = path.join(os.tmpdir(), "ready-room-blocked-workstream-420.png");
+  await workstreamPage.locator("#map-view").screenshot({ path: narrowWorkstreamScreenshot });
+  console.log(`SCREENSHOT ${wideWorkstreamScreenshot}`);
+  console.log(`SCREENSHOT ${narrowWorkstreamScreenshot}`);
+  await workstreamPage.close();
 } finally {
   await browser?.close().catch(() => {});
   await app?.close().catch(() => {});
   await emptyApp?.close().catch(() => {});
   await previewApp?.close().catch(() => {});
+  await workstreamApp?.close().catch(() => {});
   fs.rmSync(root, { recursive: true, force: true });
 }
