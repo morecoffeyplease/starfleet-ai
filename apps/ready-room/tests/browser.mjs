@@ -10,6 +10,7 @@ import { deriveProject } from "../lib/derive.mjs";
 import { applyMembershipPlan, previewMembershipPlan } from "../lib/membership-plan.mjs";
 import { resolveBrowser } from "../lib/pdf.mjs";
 import { startServer } from "../lib/server.mjs";
+import { replyToThread } from "../lib/conversation-commands.mjs";
 import { blockedWorkstreamRoadmap, configFixture, rawFixture } from "./helpers.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -26,6 +27,7 @@ let app;
 let emptyApp;
 let previewApp;
 let workstreamApp;
+let normalApp;
 let browser;
 
 function makeState(name) {
@@ -1570,14 +1572,14 @@ try {
   };
   previewApp = await startServer({ stateDirectory: planStateDirectory, port: 0, snapshot: planSnapshot, planPreview });
   const screenshots = fs.mkdtempSync(path.join(os.tmpdir(), "ready-room-plan-preview-shots-"));
-  const wideScreenshot = path.join(screenshots, "plan-preview-1440.png");
-  const narrowScreenshot = path.join(screenshots, "plan-preview-420.png");
+  const wideScreenshot = path.join(screenshots, "plan-preview-comments-1440.png");
+  const narrowScreenshot = path.join(screenshots, "plan-preview-comments-420.png");
   const planPage = await browser.newPage({ viewport: { width: 1440, height: 1200 }, deviceScaleFactor: 1 });
   await planPage.goto(previewApp.url);
   await planPage.locator('#app[data-ready="true"]').waitFor();
   const banner = planPage.locator("#plan-preview-banner");
   assert.equal(await banner.isVisible(), true);
-  assert.match(await banner.textContent(), /Nothing shown here has been sent to GitHub/);
+  assert.match(await banner.textContent(), /Comments made here go to the maintainer\. Nothing is sent to GitHub/);
   assert.match(await banner.textContent(), /reviewed-plan\.json.*1 decided, 1 undecided, 1 omitted/);
   const undecidedRow = planPage.locator("#plan-undecided-list > li");
   assert.equal(await undecidedRow.count(), 1);
@@ -1585,35 +1587,98 @@ try {
   assert.match(await undecidedRow.textContent(), /Quiet lane.*Ready.*Review the route handoff.*Launch window: After route review/);
   assert.equal(await undecidedRow.locator("a").getAttribute("href"), "https://github.com/example-org/trailhead/issues/37");
   assert.equal(await undecidedRow.locator("a").getAttribute("target"), "_blank");
+  assert.deepEqual(JSON.parse(await undecidedRow.getAttribute("data-anchor")), {
+    kind: "item", issue: 37, entry: null, label: "#37 Prepare the Trailhead map",
+  });
   const plannedMilestone = planPage.locator('#map-view .map-card[data-milestone="2"]');
   assert.equal(await plannedMilestone.count(), 1);
   assert.match(await plannedMilestone.textContent(), /#20 Repair the sample checklist/);
-  assert.equal(await planPage.locator("#comment-mode").isVisible(), false);
-  for (const label of ["Comment", "Defer it", "Acknowledge", "Reply"]) {
-    assert.equal(await planPage.getByRole("button", { name: label, exact: true }).count(), 0, `${label} control is absent`);
+  assert.equal(await planPage.locator("#comment-mode").isVisible(), true);
+  for (const label of ["Acknowledge", "Acknowledge all", "Defer it", "Withdraw", "Approve", "Park", "Decline"]) {
+    assert.equal(await planPage.getByRole("button", { name: label, exact: true }).count(), 0, `${label} is unavailable on the plan page`);
   }
-  assert.equal(await planPage.locator("#app textarea, #app input[type=text], .conversation-marker, .entry-actions, .parked-actions").count(), 0);
+  assert.equal(await planPage.locator(".entry-actions, .defer-reason, .decision-confirm").count(), 0);
   for (const view of ["map", "queue", "proposed"]) {
     await planPage.locator(`.tab[data-view="${view}"]`).click();
     assert.equal(await banner.isVisible(), true, `the plan banner stays visible in ${view}`);
     assert.equal(await planPage.locator("#plan-undecided").isVisible(), true, `the undecided list stays visible in ${view}`);
   }
   await planPage.locator('.tab[data-view="map"]').click();
+  await planPage.locator("#comment-mode").click();
+  assert.equal(await planPage.locator("#comment-mode").getAttribute("aria-pressed"), "true");
+  assert.equal(await planPage.locator("#comment-mode-bar").isVisible(), true);
+  const planStrategy = planPage.locator("#strategy");
+  assert.equal(JSON.parse(await planStrategy.getAttribute("data-anchor")).kind, "strategy");
+
+  const startComment = async (anchor, message) => {
+    await anchor.click();
+    const composer = planPage.getByRole("dialog", { name: "Start a conversation" });
+    await composer.locator("textarea").fill(message);
+    await composer.getByRole("button", { name: "Send" }).click();
+    await planPage.locator(".action-popover").filter({ hasText: message }).waitFor();
+    assert.match(await planPage.locator(".action-popover").textContent(), new RegExp(message));
+  };
+
+  await planPage.locator('.tab[data-view="queue"]').click();
+  await startComment(planStrategy, "Please keep the route safety goal at the top.");
+  let planThreads = JSON.parse(fs.readFileSync(path.join(planStateDirectory, "threads.json"), "utf8"));
+  const strategyThread = planThreads.threads.find((thread) => thread.anchor.kind === "strategy");
+  assert.ok(strategyThread);
+  assert.deepEqual(strategyThread.origin, { kind: "plan-preview", fileName: "reviewed-plan.json" });
+  await planPage.getByRole("button", { name: "Close conversation" }).click();
+  await planPage.locator('.tab[data-view="map"]').click();
+  check(true, "plan comment mode supports a distinct strategy conversation");
+
+  await startComment(
+    plannedMilestone.locator('.map-issue-row a[data-anchor]').filter({ hasText: "Repair the sample checklist" }),
+    "Please keep the repair item in this milestone.",
+  );
+  planThreads = JSON.parse(fs.readFileSync(path.join(planStateDirectory, "threads.json"), "utf8"));
+  const itemThread = planThreads.threads.find((thread) => thread.anchor.issue === 20);
+  assert.ok(itemThread);
+  assert.deepEqual(itemThread.origin, { kind: "plan-preview", fileName: "reviewed-plan.json" });
+  check(true, "plan comment mode is available at 1440 pixels and saves a comment on a planned item");
+
+  await planPage.locator(".action-popover .popover-close").click();
+  await startComment(plannedMilestone.locator(".map-count"), "Please move this milestone after the route review.");
+  planThreads = JSON.parse(fs.readFileSync(path.join(planStateDirectory, "threads.json"), "utf8"));
+  const milestoneThread = planThreads.threads.find((thread) => thread.anchor.kind === "milestone" && thread.anchor.issue === 2);
+  assert.ok(milestoneThread);
+  assert.deepEqual(milestoneThread.origin, { kind: "plan-preview", fileName: "reviewed-plan.json" });
+  await planPage.getByRole("button", { name: "Close conversation" }).click();
+  assert.equal(JSON.parse(fs.readFileSync(path.join(planStateDirectory, "threads.json"), "utf8")).threads.find((thread) => thread.id === milestoneThread.id).state, "closed");
+  check(true, "plan comment mode starts a milestone conversation and keeps its GitHub actions unavailable");
+
+  replyToThread(planStateDirectory, itemThread.id, "Keep it in milestone two after the route review.");
+  await planPage.reload();
+  await planPage.locator('#app[data-ready="true"]').waitFor();
+  await planPage.locator("#comment-mode").click();
+  assert.equal(await planPage.locator("#comment-mode").getAttribute("aria-pressed"), "true");
+  const answeredMarker = planPage.locator(".conversation-marker");
+  assert.ok(await answeredMarker.count() >= 1, "the answered conversation has a visible badge");
+  await answeredMarker.first().click();
+  assert.match(await planPage.locator(".action-popover").textContent(), /Keep it in milestone two after the route review/);
+  assert.equal(await planPage.locator("#conversation-count").textContent(), "Conversations · 1 open");
+  check(true, "a ready-room reply appears in the plan page's open conversation");
+
   await planPage.screenshot({ path: wideScreenshot, fullPage: true });
   await planPage.setViewportSize({ width: 420, height: 1000 });
+  assert.equal(await planPage.locator("#comment-mode").isVisible(), true);
+  assert.equal(await planPage.locator("#comment-mode").getAttribute("aria-pressed"), "true");
+  assert.equal(await planPage.locator("#comment-mode-bar").isVisible(), true);
   assert.equal(await planPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "the preview page has no sideways scroll at 420 pixels");
   await planPage.screenshot({ path: narrowScreenshot, fullPage: true });
-  const refusedPost = await planPage.evaluate(async () => {
-    const response = await fetch("/api/threads", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ anchor: { kind: "item", issue: 37, label: "Prepare the Trailhead map" }, text: "Test message", revision: 0 }),
-    });
-    return response.status;
-  });
-  assert.equal(refusedPost, 403);
-  assert.equal(fs.existsSync(path.join(planStateDirectory, "acks.json")), false, "preview page reads do not create acknowledgement state");
-  check(true, "plan preview shows its banner, planned milestone, undecided issue facts, and no page actions at 1440 and 420 pixels");
+  check(true, "plan comment mode stays usable at 420 pixels with no sideways scroll");
+
+  console.log(`SCREENSHOT ${wideScreenshot}`);
+  console.log(`SCREENSHOT ${narrowScreenshot}`);
+
+  await startComment(undecidedRow.locator("a"), "Keep this issue undecided until the board details are clear.");
+  planThreads = JSON.parse(fs.readFileSync(path.join(planStateDirectory, "threads.json"), "utf8"));
+  const undecidedThread = planThreads.threads.find((thread) => thread.anchor.issue === 37);
+  assert.ok(undecidedThread);
+  assert.deepEqual(undecidedThread.origin, { kind: "plan-preview", fileName: "reviewed-plan.json" });
+  check(true, "issues with no decision yet accept anchored comments");
 
   const planPrintPage = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   const planPrintUrl = new URL(previewApp.url);
@@ -1629,16 +1694,44 @@ try {
     const extracted = spawnSync(pdftotextPath, [planPdf, "-"], { encoding: "utf8" });
     assert.equal(extracted.status, 0, extracted.stderr);
     const pdfText = extracted.stdout.replace(/\s+/g, " ");
-    assert.ok(pdfText.includes("Nothing shown here has been sent to GitHub"));
+    assert.ok(pdfText.includes("Comments made here go to the maintainer. Nothing is sent to GitHub"));
     assert.ok(pdfText.includes("reviewed-plan.json"));
     assert.ok(pdfText.includes("#37 Prepare the Trailhead map"));
+    assert.equal(pdfText.includes("Please keep the repair item in this milestone"), false, "plan comments do not change PDF content");
   }
-  check(true, "the plan banner and undecided issue are included in the printed PDF");
-  console.log(`SCREENSHOT ${wideScreenshot}`);
-  console.log(`SCREENSHOT ${narrowScreenshot}`);
+  check(true, "the plan banner and undecided issue are included in the printed PDF without plan comments");
+
+  const notPlacedSnapshot = structuredClone(planSnapshot);
+  notPlacedSnapshot.items = notPlacedSnapshot.items.filter((item) => Number(item.number) !== 37);
+  notPlacedSnapshot.unplaced = notPlacedSnapshot.unplaced.filter((item) => Number(item.number) !== 37);
+  for (const group of ["todo", "unranked", "inProgress", "done"]) {
+    if (Array.isArray(notPlacedSnapshot.queue[group]))
+      notPlacedSnapshot.queue[group] = notPlacedSnapshot.queue[group].filter((item) => Number(typeof item === "object" ? item.number : item) !== 37);
+  }
+  fs.writeFileSync(path.join(planStateDirectory, "snapshot.json"), JSON.stringify(notPlacedSnapshot, null, 2) + "\n");
+  normalApp = await startServer({ stateDirectory: planStateDirectory, port: 0 });
+  const normalPage = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  await normalPage.goto(normalApp.url);
+  await normalPage.locator('#app[data-ready="true"]').waitFor();
+  assert.match(await normalPage.locator('#map-view .map-card[data-milestone="2"]').textContent(), /#20 Repair the sample checklist/);
+  const attachedMarker = normalPage.locator(".conversation-marker");
+  assert.ok(await attachedMarker.count() >= 1, "the plan conversation attaches to the item on the normal page after a snapshot");
+  await attachedMarker.first().click();
+  assert.match(await normalPage.locator(".action-popover").textContent(), /Keep it in milestone two after the route review/);
+  check(true, "the plan-origin item conversation attaches after apply and a real snapshot");
+
+  await normalPage.locator("#conversation-count").click();
+  assert.equal(await normalPage.locator("#conversations-panel").isVisible(), true);
+  const unplacedConversation = normalPage.locator(".conversation-menu-row").filter({ hasText: "#37 Prepare the Trailhead map" });
+  assert.equal(await unplacedConversation.count(), 1);
+  await unplacedConversation.getByRole("button", { name: "Open on the item" }).click();
+  assert.match(await normalPage.locator(".action-popover").textContent(), /Keep this issue undecided until the board details are clear/);
+  const appliedState = await normalPage.evaluate(async () => (await fetch("/api/state")).json());
+  assert.equal(appliedState.snapshot.items.some((item) => Number(item.number) === 37), false);
+  check(true, "a comment about an item that remains unplaced stays available from Conversations");
+
   await planPrintPage.close();
   await planPage.close();
-
   const workstreamDirectory = path.join(root, "blocked-workstream");
   fs.mkdirSync(workstreamDirectory, { recursive: true });
   const workstreamConfig = configFixture();
@@ -1713,11 +1806,13 @@ try {
   console.log(`SCREENSHOT ${wideWorkstreamScreenshot}`);
   console.log(`SCREENSHOT ${narrowWorkstreamScreenshot}`);
   await workstreamPage.close();
+  await normalPage.close();
 } finally {
   await browser?.close().catch(() => {});
   await app?.close().catch(() => {});
   await emptyApp?.close().catch(() => {});
   await previewApp?.close().catch(() => {});
   await workstreamApp?.close().catch(() => {});
+  await normalApp?.close().catch(() => {});
   fs.rmSync(root, { recursive: true, force: true });
 }

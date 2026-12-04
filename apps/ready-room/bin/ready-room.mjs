@@ -453,7 +453,7 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
           undecidedIssues: prepared.preview.undecidedIssues,
         };
         const servePreview = dependencies.servePlanPage || servePlanPageCommand;
-        await servePreview(flags, { stateDirectory: prepared.directory, snapshot, planPreview }, { now, writeStdout });
+        await servePreview(flags, { stateDirectory: prepared.directory, snapshot, planPreview }, { now, writeStdout, run: dependencies.run || ghRun });
         return 0;
       }
       return await membershipPlanCommand(action, flags, { run: dependencies.run || ghRun, readIssue: dependencies.readIssue, readProject: dependencies.readProject, now, writeStdout, writeStderr });

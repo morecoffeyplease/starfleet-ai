@@ -75,6 +75,11 @@ function isJsonContentType(value) {
   return typeof value === "string" && /^application\/json(?:\s*;|\s*$)/i.test(value.trim());
 }
 
+function isPlanConversationRoute(route) {
+  return route === "/api/threads" || route === "/api/threads/close-all" ||
+    /^\/api\/threads\/[^/]+\/(?:messages|close|retry)$/.test(route);
+}
+
 function requestBytes(body) {
   if (body === undefined) return 0;
   try { return Buffer.byteLength(JSON.stringify(body)); }
@@ -113,8 +118,8 @@ export function createRouteHandler({ stateDirectory, credential = crypto.randomB
     }
     if (!authenticated) return json({ error: "Open the Ready Room URL printed by the serve command." }, 401);
 
-    if (planPreview && method === "POST" && route.startsWith("/api/"))
-      return json({ error: "This plan preview is read-only; page actions are unavailable." }, 403);
+    if (planPreview && method === "POST" && route.startsWith("/api/") && !isPlanConversationRoute(route))
+      return json({ error: "This plan preview accepts conversation actions only." }, 403);
 
     if (method === "POST" && route.startsWith("/api/") && route !== "/api/refresh") {
       if (headers.origin !== undefined && headers.origin !== ownOrigin)
@@ -134,6 +139,7 @@ export function createRouteHandler({ stateDirectory, credential = crypto.randomB
           snapshot: current.snapshot,
           run,
           now: () => clockDate(now),
+          planPreview,
         });
         if (result.status < 300) announce(current.snapshot);
         return json(result.body, result.status);

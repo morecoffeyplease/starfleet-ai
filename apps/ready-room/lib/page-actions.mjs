@@ -12,7 +12,7 @@ import {
 import { addMessage, closeAllThreads, closeThread, readThreads } from "./threads.mjs";
 
 const ANCHOR_KINDS = new Set([
-  "milestone", "item", "entry", "blocker", "next", "lane", "briefing", "watch", "queue", "proposal", "ask",
+  "milestone", "item", "entry", "blocker", "next", "lane", "briefing", "strategy", "watch", "queue", "proposal", "ask",
 ]);
 const THREAD_TEXT_LIMIT = 10000;
 const ANCHOR_LABEL_LIMIT = 200;
@@ -185,7 +185,11 @@ async function handleThreadAction(route, bodyValue, context) {
       const anchor = validateAnchor(requireField(body, "anchor"));
       const text = validateText(requireField(body, "text"), "text");
       createdText = text;
-      const notification = await createOperatorThread(context.stateDirectory, { anchor, text }, {
+      const notification = await createOperatorThread(context.stateDirectory, {
+        anchor,
+        text,
+        ...(context.planPreview ? { origin: { kind: "plan-preview", fileName: context.planPreview.fileName } } : {}),
+      }, {
         revision,
         projectName: context.projectName,
         config: context.config,

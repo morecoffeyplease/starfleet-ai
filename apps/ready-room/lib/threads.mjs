@@ -12,6 +12,7 @@ export const ANCHOR_KINDS = Object.freeze([
   "next",
   "lane",
   "briefing",
+  "strategy",
   "watch",
   "queue",
   "proposal",
@@ -58,6 +59,14 @@ function validateAnchor(anchor) {
   };
 }
 
+function validateOrigin(origin) {
+  if (origin === undefined || origin === null) return undefined;
+  if (!origin || typeof origin !== "object" || Array.isArray(origin) || origin.kind !== "plan-preview" ||
+      typeof origin.fileName !== "string" || !origin.fileName.trim() || origin.fileName.length > 200)
+    fail("Thread origin must identify a plan preview and file name.");
+  return { kind: "plan-preview", fileName: origin.fileName.trim() };
+}
+
 function validateMessage(text) {
   if (typeof text !== "string" || text.length < 1 || text.length > 10000)
     fail("Message must contain 1 to 10,000 characters.");
@@ -98,13 +107,15 @@ export function readThreads(directory) {
   return clone(readStore(directory));
 }
 
-export function createThread(directory, { anchor, text }, expectedRevision, now = systemClock) {
+export function createThread(directory, { anchor, text, origin }, expectedRevision, now = systemClock) {
   const cleanAnchor = validateAnchor(anchor);
+  const cleanOrigin = validateOrigin(origin);
   const message = validateMessage(text);
   const at = timestamp(now);
   const thread = {
     id: newId(),
     anchor: cleanAnchor,
+    ...(cleanOrigin ? { origin: cleanOrigin } : {}),
     messages: [{ id: newId(), author: "operator", text: message, createdAt: at }],
     state: "sent",
     createdAt: at,

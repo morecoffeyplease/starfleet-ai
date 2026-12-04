@@ -72,9 +72,11 @@ The `add`, `move`, and `remove` commands accept `--dry-run` and `--json`, and re
 Use `ready-room plan start --project trailhead --out "$XDG_CONFIG_HOME/trailhead-plan.json"` to write an undecided plan from board rows and labelled issues.
 Review every decision in the plan, then run `ready-room plan preview --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"` before `ready-room plan apply --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"`.
 Run `ready-room plan page --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"` to open the roadmap as it would look after apply.
-This command reads GitHub and local project state, simulates the plan in memory, and writes nothing to GitHub or the project's state files.
-The page keeps a notice with the plan file and decided, undecided, and omitted counts, and lists each undecided issue with its board facts.
-The preview does not allow comments, decisions, deferrals, or acknowledgements.
+This command reads GitHub and local project state and simulates the plan in memory without changing the saved snapshot or Queue.
+Comments use the ordinary conversation store and maintainer notification command, and `ready-room inbox` identifies the plan file.
+The banner says comments go to the maintainer and nothing is sent to GitHub, and the page lists each undecided issue with its board facts.
+The page allows comments but refuses acknowledgements, deferrals, decision responses, proposal outcomes, and refreshes.
+A plan-origin conversation stays attached after apply when a real snapshot includes the item; if the item remains unplaced, it stays available from Conversations or Proposed.
 Board rows never approve a placement, and planned milestones must already exist as milestone issues.
 Plan files stay outside Git repositories, and `readOnly: true` refuses GitHub writes.
 See the [CLI reference](docs/cli.md) for the complete Trailhead plan format, tested JSON examples, preview fields, and failure behavior.

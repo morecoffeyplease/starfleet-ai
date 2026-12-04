@@ -59,18 +59,7 @@ h1, h2, h3, h4, p { margin: 0; }
 .plan-undecided-title, .plan-undecided-facts { min-width: 0; overflow-wrap: anywhere; }
 .plan-undecided-title { font-weight: 700; }
 .plan-undecided-facts { color: var(--muted); font-size: 12px; }
-#app[data-plan-preview="true"] #comment-mode,
-#app[data-plan-preview="true"] #conversation-count,
-#app[data-plan-preview="true"] #conversations-panel,
-#app[data-plan-preview="true"] #comment-mode-bar,
-#app[data-plan-preview="true"] .conversation-marker,
-#app[data-plan-preview="true"] .action-popover,
 #app[data-plan-preview="true"] .entry-actions,
-#app[data-plan-preview="true"] .parked-actions,
-#app[data-plan-preview="true"] .proposal-thread textarea,
-#app[data-plan-preview="true"] .proposal-thread button,
-#app[data-plan-preview="true"] .attention-card button,
-#app[data-plan-preview="true"] .attention-card textarea,
 #app[data-plan-preview="true"] .defer-reason,
 #app[data-plan-preview="true"] .decision-confirm { display: none !important; }
 .panel { min-width: 0; background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }

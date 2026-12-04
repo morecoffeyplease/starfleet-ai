@@ -606,7 +606,8 @@ function renderAttention() {
   host.replaceChildren();
   const snapshot = state.snapshot;
   const asks = valuesOf(snapshot.asks).filter((ask) => ask.awaiting === true).sort((a, b) => Date.parse(a.openedAt || 0) - Date.parse(b.openedAt || 0));
-  const threads = threadRecords().filter((thread) => threadIsOpen(thread) && threadAnsweredByMaintainer(thread));
+  const threads = threadRecords().filter((thread) => threadIsOpen(thread) && threadAnsweredByMaintainer(thread) &&
+    !(isPlanPreview() && printMode && thread.origin?.kind === "plan-preview"));
   const blockerFixes = valuesOf(snapshot.items).filter((item) => ["blocker_fix", "blocker-fix"].includes(item.approval) && !acknowledged(item.number));
   const additions = valuesOf(snapshot.changes?.added).map((value) => typeof value === "object" ? value.number ?? value.issue : value).filter((number) => Number.isFinite(Number(number))).map(Number).filter((number) => !blockerFixes.some((item) => Number(item.number) === number));
 
@@ -634,11 +635,9 @@ function renderAttention() {
     }
     const footer = append(card, "div", null, "foot");
     if (ask.url) footer.append(safeLink(ask.url, "Answer in Discord ↗", "button discord-link"));
-    if (!isPlanPreview()) {
-      const askButton = makeButton("Ask about this", "button");
-      askButton.addEventListener("click", () => showNewConversation(card, anchorData(card)));
-      footer.append(askButton);
-    }
+    const askButton = makeButton("Ask about this", "button");
+    askButton.addEventListener("click", () => showNewConversation(card, anchorData(card)));
+    footer.append(askButton);
     host.append(card);
   }
 
@@ -659,15 +658,13 @@ function renderAttention() {
     if (thread.anchor) card.dataset.anchor = JSON.stringify(thread.anchor);
     const last = messageList(thread).at(-1);
     append(card, "p", last?.text || last?.body || "The maintainer has replied.", "meta");
-    if (!isPlanPreview()) {
-      const reply = append(card, "textarea", null, "reply");
-      reply.placeholder = "Reply to the conversation";
-      reply.dataset.uiStateKey = `attention-reply:${thread.id}`;
-      const footer = append(card, "div", null, "foot");
-      const replyButton = makeButton("Reply", "button primary");
-      replyButton.addEventListener("click", () => sendThreadReply(thread.id, reply, replyButton));
-      footer.append(replyButton);
-    }
+    const reply = append(card, "textarea", null, "reply");
+    reply.placeholder = "Reply to the conversation";
+    reply.dataset.uiStateKey = `attention-reply:${thread.id}`;
+    const footer = append(card, "div", null, "foot");
+    const replyButton = makeButton("Reply", "button primary");
+    replyButton.addEventListener("click", () => sendThreadReply(thread.id, reply, replyButton));
+    footer.append(replyButton);
     host.append(card);
   }
 
@@ -1300,6 +1297,7 @@ function strategyContent() {
   const strategy = state.snapshot.strategy;
   const host = $("#strategy");
   host.replaceChildren();
+  anchorElement(host, "strategy", null, null, "Prioritization strategy");
   append(host, "h2", "Prioritization strategy");
   if (!strategy || !valuesOf(strategy.ranking).length) {
     append(host, "p", "No prioritization strategy has been set.");
@@ -1426,8 +1424,9 @@ function renderQueue() {
 }
 
 function proposalThread(number) {
-  const matches = matchingThreads(number).filter((thread) => thread.anchor?.kind === "proposal");
-  return matches.at(-1);
+  const matches = matchingThreads(number);
+  return matches.filter((thread) => thread.anchor?.kind === "proposal").at(-1) ||
+    matches.filter((thread) => thread.anchor?.kind === "item" && thread.origin?.kind === "plan-preview").at(-1);
 }
 
 function recordedOutcome(number) {
@@ -1478,12 +1477,13 @@ function destinationContent(value) {
 
 function renderProposal(item, origin) {
   const details = node("article", null, "proposal");
-  anchorElement(details, "proposal", Number(item.number), null, item.title);
+  const anchorKind = isPlanPreview() ? "item" : "proposal";
+  anchorElement(details, anchorKind, Number(item.number), null, item.title);
   details.dataset.proposedItem = String(item.number);
   const summary = append(details, "header", null, "proposal-header");
   const summaryText = append(summary, "span", null, "proposal-summary");
   const title = append(summaryText, "b");
-  title.append(githubRecordLink(item, { anchor: { kind: "proposal", issue: item.number, label: item.title } }));
+  title.append(githubRecordLink(item, { anchor: { kind: anchorKind, issue: item.number, label: item.title } }));
   const originLine = append(summaryText, "span", null, "sub");
   if (item.unplaced) {
     originLine.textContent = "Not yet placed";
@@ -1495,7 +1495,7 @@ function renderProposal(item, origin) {
     originLine.append(milestoneReferenceLink(item.milestone));
   } else originLine.textContent = "Recently added";
   summary.append(node("span", "Proposed", "kind-chip new"));
-  if (isPlanPreview()) return details;
+  if (isPlanPreview() && printMode) return details;
   const currentThread = proposalThread(item.number);
   if (printMode && !messageList(currentThread).length) return details;
   const body = append(details, "div", null, "proposal-body");
@@ -1547,9 +1547,10 @@ function renderProposed() {
   else append(unplaced, "p", "These issues are approved but not yet under a milestone, so they are not in the Queue or offered to a lane.", "meta");
   for (const item of unplacedItems) {
     const row = append(unplaced, "div", null, "parked-row unplaced-row");
-    anchorElement(row, "proposal", Number(item.number), null, item.title || `Issue #${item.number}`);
+    const anchorKind = isPlanPreview() ? "item" : "proposal";
+    anchorElement(row, anchorKind, Number(item.number), null, item.title || `Issue #${item.number}`);
     const title = append(row, "span", null, "issue-title");
-    title.append(githubRecordLink(item, { anchor: { kind: "proposal", issue: item.number, label: item.title } }));
+    title.append(githubRecordLink(item, { anchor: { kind: anchorKind, issue: item.number, label: item.title } }));
     const details = append(row, "span", null, "unplaced-details");
     const facts = [`${item.approval === "investigate_only" ? "Investigate-only" : "Approved"}`];
     if (item.parent) facts.push(`Parent #${item.parent}`);
@@ -1560,16 +1561,14 @@ function renderProposed() {
     if (typeof item.priority === "number") facts.push(`Priority: ${item.priority}`);
     for (const field of valuesOf(item.boardFields)) facts.push(`${field.name}: ${field.value}`);
     details.textContent = facts.join(" · ");
-    if (!isPlanPreview()) {
-      const actions = append(row, "div", null, "parked-actions");
-      const comment = makeButton("Comment", "button");
-      comment.addEventListener("click", () => {
-        const thread = proposalThread(item.number);
-        if (thread) showConversationThread(thread, comment);
-        else showNewConversation(comment, anchorData(row));
-      });
-      actions.append(comment);
-    }
+    const actions = append(row, "div", null, "parked-actions");
+    const comment = makeButton("Comment", "button");
+    comment.addEventListener("click", () => {
+      const thread = proposalThread(item.number);
+      if (thread) showConversationThread(thread, comment);
+      else showNewConversation(comment, anchorData(row));
+    });
+    actions.append(comment);
   }
   if (!proposedItems.length) append(proposed, "p", "No proposed items.", "meta");
   for (const item of proposedItems) {
@@ -1580,9 +1579,10 @@ function renderProposed() {
   for (const record of parkedItems) {
     const row = append(parked, "div", null, "parked-row");
     const item = record.item;
-    anchorElement(row, "proposal", Number(record.number), null, item?.title || `Issue #${record.number}`);
+    const anchorKind = isPlanPreview() ? "item" : "proposal";
+    anchorElement(row, anchorKind, Number(record.number), null, item?.title || `Issue #${record.number}`);
     const issueTitle = append(row, "span", null, "issue-title");
-    issueTitle.append(item ? githubRecordLink(item, { anchor: { kind: "proposal", issue: record.number, label: item.title } }) : node("span", issueLabel(null, record.number), "issue-reference"));
+    issueTitle.append(item ? githubRecordLink(item, { anchor: { kind: anchorKind, issue: record.number, label: item.title } }) : node("span", issueLabel(null, record.number), "issue-reference"));
     const status = append(row, "span");
     const decision = recordedOutcome(record.number);
     if (decision) status.append(outcomeContent(decision));
@@ -1590,16 +1590,14 @@ function renderProposed() {
       status.append(document.createTextNode("Waiting for: "));
       status.append(destinationContent(record.until));
     }
-    if (!isPlanPreview()) {
-      const actions = append(row, "div", null, "parked-actions");
-      const comment = makeButton("Comment", "button");
-      comment.addEventListener("click", () => {
-        const thread = proposalThread(record.number);
-        if (thread) showConversationThread(thread, comment);
-        else showNewConversation(comment, anchorData(row));
-      });
-      actions.append(comment);
-    }
+    const actions = append(row, "div", null, "parked-actions");
+    const comment = makeButton("Comment", "button");
+    comment.addEventListener("click", () => {
+      const thread = proposalThread(record.number);
+      if (thread) showConversationThread(thread, comment);
+      else showNewConversation(comment, anchorData(row));
+    });
+    actions.append(comment);
   }
 }
 
@@ -2066,7 +2064,7 @@ function closePopoverIfThreadIsNotOpen(threads) {
 
 function focusThread(thread) {
   const anchor = thread.anchor;
-  if (anchor?.kind === "queue") selectView("queue");
+  if (anchor?.kind === "queue" || anchor?.kind === "strategy") selectView("queue");
   else if (anchor?.kind === "proposal") selectView("proposed");
   else if (["milestone", "item", "entry", "blocker", "next"].includes(anchor?.kind)) selectView("map");
   showHome();
@@ -2075,21 +2073,18 @@ function focusThread(thread) {
     const milestone = milestoneByNumber(item.milestone);
     if (milestone) showDrill(milestone.number);
   }
-  const target = findAnchorElement(anchor);
-  if (target) {
-    target.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
-    showConversationThread(thread, target);
-  }
+  let target = findAnchorElement(anchor);
+  if (!target && anchor?.kind === "item" && thread.origin?.kind === "plan-preview")
+    target = findAnchorElement({ ...anchor, kind: "proposal" });
+  target ||= $("#conversation-count");
+  target.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
+  showConversationThread(thread, target);
 }
 
 function renderConversations() {
   const open = threadRecords().filter(threadIsOpen);
   const host = $("#conversation-list");
   host.replaceChildren();
-  if (isPlanPreview()) {
-    $("#close-all-conversations").disabled = true;
-    return;
-  }
   if (!open.length) append(host, "p", "No open conversations.", "meta");
   for (const thread of open) {
     const row = append(host, "div", null, "conversation-menu-row");
@@ -2270,7 +2265,11 @@ function conversationBadgePosition(element) {
 }
 
 function openConversationFor(element) {
-  return threadRecords().filter((item) => threadIsOpen(item) && sameAnchor(item.anchor, anchorData(element))).at(-1);
+  const anchor = anchorData(element);
+  const exact = threadRecords().filter((item) => threadIsOpen(item) && sameAnchor(item.anchor, anchor)).at(-1);
+  if (exact || anchor?.kind !== "proposal") return exact;
+  return threadRecords().filter((item) => threadIsOpen(item) && item.anchor?.kind === "item" &&
+    item.origin?.kind === "plan-preview" && threadItemNumber(item) === Number(anchor.issue)).at(-1);
 }
 
 function addConversationBadge(element, position, thread) {
@@ -2290,7 +2289,7 @@ function addConversationBadge(element, position, thread) {
 
 function decorateConversationBadges() {
   document.querySelectorAll(".conversation-marker").forEach((marker) => marker.remove());
-  if (printMode || isPlanPreview()) return;
+  if (printMode) return;
   for (const element of document.querySelectorAll("[data-anchor]")) {
     const position = conversationBadgePosition(element);
     if (!position) continue;
@@ -2300,7 +2299,6 @@ function decorateConversationBadges() {
 }
 
 function setCommentMode(on) {
-  if (on && isPlanPreview()) return;
   commentMode = on;
   $("#browse-mode").classList.toggle("active", !on);
   $("#comment-mode").classList.toggle("active", on);
@@ -2434,9 +2432,8 @@ function selectView(view) {
 }
 
 function renderHeader() {
-  $("#comment-mode").hidden = isPlanPreview();
-  $("#conversation-count").hidden = isPlanPreview();
-  if (isPlanPreview()) $("#conversations-panel").hidden = true;
+  $("#comment-mode").hidden = false;
+  $("#conversation-count").hidden = false;
   $("#project-name").textContent = state.snapshot.project || state.config?.name || "Roadmap";
   $("#snapshot-time").textContent = `Snapshot · ${formatTime(state.snapshot.takenAt)} · ${age(state.snapshot.takenAt).replace(/^updated /, "saved ")}`;
   const failure = state.snapshotFailure;
@@ -2459,14 +2456,16 @@ function renderPlanPreview() {
   list.hidden = !preview;
   if (!preview) return;
   const counts = preview.counts || {};
-  $("#plan-preview-copy").textContent = `Nothing shown here has been sent to GitHub. Plan file: ${preview.fileName || "unknown"}. ${Number(counts.decided) || 0} decided, ${Number(counts.undecided) || 0} undecided, ${Number(counts.omitted) || 0} omitted.`;
+  $("#plan-preview-copy").textContent = `Comments made here go to the maintainer. Nothing is sent to GitHub. Plan file: ${preview.fileName || "unknown"}. ${Number(counts.decided) || 0} decided, ${Number(counts.undecided) || 0} undecided, ${Number(counts.omitted) || 0} omitted.`;
   $("#plan-undecided-count").textContent = String(Number(counts.undecided) || 0);
   const host = $("#plan-undecided-list");
   host.replaceChildren();
   for (const issue of valuesOf(preview.undecidedIssues)) {
     const row = append(host, "li", null, "plan-undecided-row");
+    const label = issueLabel(issue);
+    anchorElement(row, "item", Number(issue.number), null, label);
     const title = append(row, "div", null, "plan-undecided-title");
-    title.append(githubRecordLink(issue, { label: issueLabel(issue) }));
+    title.append(githubRecordLink(issue, { label, anchor: { kind: "item", issue: issue.number, label } }));
     const facts = [];
     const board = issue.board || {};
     if (board.lane) facts.push(`Lane: ${board.lane}`);

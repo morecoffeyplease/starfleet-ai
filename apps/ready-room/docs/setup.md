@@ -216,7 +216,11 @@ Open the local address it prints, on the same computer.
 This page is what the operator reviews.
 Do not hand the operator the call list, the plan file, or a summary you wrote yourself.
 The operator reads the strategy, the milestones, the items under each, and the Proposed view, and says what to pull out, move or add.
-Edit the plan file, run `plan page` again, and repeat until the operator agrees.
+They can say it on the page: "Comment on anything" works here, and each comment reaches the maintainer marked as a comment on the plan.
+Nothing else on this page records anything, and nothing is sent to GitHub.
+
+Read the comments with `ready-room inbox --project trailhead`, answer each with `ready-room reply THREAD -`, edit the plan file, and run `plan page` again.
+Repeat until the operator agrees.
 
 ## 9. Apply the plan
 
