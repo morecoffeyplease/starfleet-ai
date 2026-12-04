@@ -48,7 +48,7 @@ ready-room doctor --project trailhead
 `doctor` reports the install, the GitHub login, and what is still missing, and it writes nothing.
 While you are setting up, add `"readOnly": true` to `config.json`.
 Every command that would change GitHub then refuses, and every preview still works.
-Remove it at step 8, after the operator has agreed to the plan page.
+Remove it at step 9, after the operator has agreed to the plan page.
 
 ## 3. Prepare the board
 
@@ -140,16 +140,18 @@ The plan lists every board row and every issue that carries a `ready-room:` labe
 Every decision starts empty.
 The plan file must stay outside Git repositories.
 
-The maintainer now gives every issue in the file one of four decisions.
-Do not leave rows empty because the operator has not ruled on them: an issue the operator has not agreed to is written as Proposed, and the operator decides it on the page.
+The maintainer now gives every issue in the file a decision.
+Place every issue that could be roadmap work under the milestone where you believe it belongs, even when the operator has not ruled on it.
+The operator reviews the whole roadmap in step 8 and pulls out or moves whatever is wrong, which is faster than approving issues one at a time.
 
 | The issue is | Write |
 | --- | --- |
-| Work the operator has already approved | `{ "kind": "approved", "milestone": 7, "scope": "fix", "ref": "Roadmap intake" }` |
-| Approved for investigation only | `{ "kind": "investigate-only", "milestone": 7, "ref": "Roadmap intake" }` |
-| Likely roadmap work the operator has not agreed to yet | `{ "kind": "proposed", "suggestedMilestone": 7 }` |
+| Roadmap work, agreed or your best judgment | `{ "kind": "approved", "milestone": 7, "scope": "fix", "ref": "Drafted for operator review" }` |
+| Work to investigate only | `{ "kind": "investigate-only", "milestone": 7, "ref": "Drafted for operator review" }` |
+| Something the operator asked to decide later | `{ "kind": "proposed", "suggestedMilestone": 7 }` |
 | Not roadmap work | Move the row to `omitted` with a `reason` |
 
+Nothing is approved on GitHub until step 9, after the operator has agreed to the page.
 Use `"parent": N` in place of `"milestone"` to put an issue under another item.
 `ref` records where the approval came from, in a few words.
 Finished, closed issues get a decision too, because finished work counts toward a milestone's progress.
@@ -164,7 +166,23 @@ To refresh a plan after the board or the issues have changed, run `plan start` a
 Keep the old file until the new one previews with no errors.
 The complete file format, with an example, is in the [CLI reference](cli.md).
 
-## 7. Show the operator the page the plan would produce
+## 7. Set the prioritization strategy and a first briefing
+
+Do this before the operator reviews the page, so the page they see is complete.
+Both are local state, and both work while `readOnly` is on.
+
+The strategy is the operator's wording.
+Write a file with two headings, `## Goals in priority order` and `## Direction`, where the goals are the lane names used under each milestone's `## Lane` heading.
+If the project already has a written strategy in another form, rewrite it under these two headings.
+
+```sh
+ready-room strategy set --project trailhead --file "$HOME/.config/ready-room/trailhead-priorities.md" --approved-by "Trailhead operator"
+ready-room briefing set --project trailhead --progress "Roadmap drafted for review." --focus "First milestone." --scope "No scope changes."
+```
+
+If the operator has not approved the strategy wording yet, set your draft with `--approved-by "Draft, not yet approved"`, let them correct it on the page in step 8, and set it again with their name once they agree.
+
+## 8. Show the operator the page the plan would produce
 
 First check the plan:
 
@@ -189,12 +207,12 @@ Open the local address it prints, on the same computer.
 
 This page is what the operator reviews.
 Do not hand the operator the call list, the plan file, or a summary you wrote yourself.
-The operator reads the milestones, the items under each, and the Proposed view, and says what to change.
+The operator reads the strategy, the milestones, the items under each, and the Proposed view, and says what to pull out, move or add.
 Edit the plan file, run `plan page` again, and repeat until the operator agrees.
 
-## 8. Apply the plan
+## 9. Apply the plan
 
-Apply only after the operator has agreed to the page from step 7.
+Apply only after the operator has agreed to the page from step 8.
 Remove `"readOnly": true` from `config.json`, then:
 
 ```sh
@@ -207,7 +225,7 @@ Running it again continues from where it stopped and skips everything already do
 
 The first time you use Ready Room's write commands on a repository, tell the operator which single issue you will apply first, apply a copy of the plan that decides only that issue, read the result on GitHub, and then apply the full plan.
 
-## 9. Record each milestone's starting size
+## 10. Record each milestone's starting size
 
 ```sh
 ready-room snapshot --project trailhead
@@ -217,16 +235,6 @@ ready-room baseline 7 --project trailhead
 
 Run `baseline` once for each milestone issue number.
 It records how much work the milestone held at the start, so that later additions show as scope growth.
-
-## 10. Set the prioritization strategy
-
-The strategy is the operator's wording, kept in local state.
-Write a file with two headings, `## Goals in priority order` and `## Direction`, where the goals are the lane names used under each milestone's `## Lane` heading.
-After the operator approves it:
-
-```sh
-ready-room strategy set --project trailhead --file "$HOME/.config/ready-room/trailhead-priorities.md" --approved-by "Trailhead operator"
-```
 
 ## 11. Connect notifications
 
