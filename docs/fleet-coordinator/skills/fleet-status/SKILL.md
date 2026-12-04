@@ -15,12 +15,12 @@ An orchestrator reporting on its own lane should use its normal reporting workfl
 Read the operator-approved settings from the coordinator's standing context or current instruction:
 - Fleet name, lane roster, exact owner bindings, local time zone, and any cross-fleet work to report.
 - First and last daytime reporting hours and the night-end recap time.
-- Authoritative roadmap and the attributes used by its views.
+- Authoritative GitHub project, Backlog configuration path, and the attributes used by its views.
 - Project board and its status update destination, owning chat fallback, and human decision channel.
 
 Use the existing cadence when those settings are already agreed.
 If a setting is missing, resolve it from the standing plan or ask the operator once.
-The board is optional.
+Use `backlog list --json` as the status source when the instance uses the Backlog project.
 Use the owning chat when no board is configured.
 
 ## Arm unattended reports
@@ -40,11 +40,10 @@ An ad hoc report needs no timers.
 
 ## Collect and publish
 
-1. Start every scheduled and ad hoc report, including the night-end recap, by reading the full configured roadmap.
-   Follow every page and include items outside filtered views.
-   Inspect the configured view attributes and their item values, such as status, dispatch state, lane or owner, priority or order, dependencies, blockers, decisions, and links.
-   Use the configured tracker or maintained work list when the project board is absent or serves only as a reporting destination.
-   If the snapshot is incomplete or unavailable, report the gap and use verified lane evidence for the update.
+1. Start every scheduled and ad hoc report, including the night-end recap, by running `backlog list --json` for the full configured project board.
+   Include every board issue and inspect its status, milestone, priority, hold, blockers, lane, and links.
+   Use verified lane evidence to report work that is not represented on the board.
+   If the board read is incomplete or unavailable, report the gap and use verified lane evidence for the update.
 2. Run daytime reports at the top of each configured hour in the fleet's local time zone.
    At night end, give one recap per lane covering the interval since the last daytime report.
    When the recap coincides with the first daytime slot, publish one combined update.
@@ -53,12 +52,13 @@ An ad hoc report needs no timers.
    If the coordinator cannot resolve a blocker, ask the orchestrator to flag it to the operator through the configured decision channel.
    Use an owner reply or verified tracker evidence, and mark any stale or missing lane update clearly.
    Describe outcomes and concrete holds, and distinguish a missing reply from a confirmed blocker.
-4. Compare the full roadmap snapshot with current authoritative evidence, including verified tracker records and lane reports.
+4. Compare `backlog list --json` with current authoritative evidence, including verified tracker records and lane reports.
    Correct verified discrepancies on existing items within your authority and keep the operator's priorities and holds in force.
-   For waiting items and pending decisions, show the verified condition beside the accountable lane or owner in the existing roadmap fields.
+   For waiting items and pending decisions, show the verified condition beside the accountable lane or owner in Notes.
    Mark an item unassigned when it has no owner, and mark uncertain ownership or conditions as needing confirmation.
-   Use linked dependencies where supported and link directly to the blocking issue, PR, or shareable evidence when available.
-   Summarize unlinked holds, decisions, proof windows, or external conditions in short text, with private links kept in their approved channels.
+   Use native blocked-by links and link directly to the blocking issue, PR, or shareable evidence when available.
+   Keep issue-level pickup and implementation holds in Hold and Notes, and keep worktree, lane, all-work, merge-only, and production-only holds in Fleet's records.
+   Summarize holds, decisions, proof windows, or external conditions in short text, with private links kept in their approved channels.
    Clear a condition once evidence confirms it has passed, then reassess readiness under existing holds.
    Report unresolved discrepancies and any supported changes you could not apply.
 5. Link each issue and PR on first mention where its URL can be verified.

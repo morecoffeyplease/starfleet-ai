@@ -1,0 +1,59 @@
+# Set up Backlog for a Fleet instance
+
+Use this guide to create or adopt a GitHub Projects board as the roadmap for one Starfleet instance.
+The board is the backlog state and Backlog has no service, page, worker, or local database.
+
+## Create or adopt a project
+
+Create an organization or user project, or select an existing project that Fleet is authorized to operate.
+Add the repositories whose issues may appear on this roadmap.
+Give the Fleet Coordinator the project and repository access required by its role.
+Install Node.js 22 or newer and GitHub CLI, then authenticate `gh` for the selected project and repositories.
+
+## Add the fields
+
+Create a single-select `Status` field with the options `Ready`, `In Progress`, and `Done`.
+Create a single-select `Priority milestone` field.
+Create one option per roadmap milestone, with names beginning `01 `, `02 `, and so on in the approved milestone order.
+Put the milestone's `Done means` text in its option description.
+Create a number field named `Priority`.
+Create a single-select field named `Hold` with the options `Operator` and `Fleet`.
+Create text fields named `Notes`, `Blocked by`, and `Lane`.
+Use one repository label named `tracker` for progress trackers.
+
+## Create the views
+
+Create a table view named `Backlog` with filter `-closed:<@today-7d -label:tracker`.
+Show Title, Priority milestone, Priority, Hold, Blocked by, Notes, Lane, and Linked pull requests in the Backlog view.
+Create a table view named `Trackers` with filter `-closed:<@today-7d label:tracker`.
+Show Title, Priority milestone, Sub-issues progress, and Notes in the Trackers view.
+The API can create the views and filters, but one manual step remains.
+Set Backlog grouping to Status and sort by Priority milestone then Priority.
+Choose Priority milestone first and Priority second in the Sort by menu, which accepts up to two fields in the order picked.
+Priority numbers restart in each milestone, so sorting by Priority alone mixes milestones together.
+Sort Trackers by Priority milestone.
+Changes stay in the browser until **Save view** is clicked and the confirmation that saves them for everyone is accepted.
+Confirm the result through the API: the view's `groupByFields` and `sortByFields` must list the fields above.
+
+## Configure and check the instance
+
+Copy [the example configuration](../../apps/backlog/config.example.json) to a file selected by the operator.
+Set `project.owner` and `project.number` to the project owner and number.
+Set `repositories` to the issue repositories used by this instance.
+Set each `fields` role name and each single-select option to the exact board name.
+Set `trackerLabel` and `views` if this instance uses different names.
+Keep `migration.legacyFields` and `migration.statuses` aligned with any Ready Room records being migrated.
+Pass the configuration with `--config FILE` or set `BACKLOG_CONFIG`.
+Run `backlog doctor --json` to check local configuration without reading or writing GitHub.
+Run `backlog list --json` to confirm board access and inspect configured values.
+Run `backlog check --json` as the first hygiene check and resolve its reported issue and field gaps.
+
+## Roles and holds
+
+The Fleet Coordinator owns approval, milestone order, priority, dependency links, board status, lane assignment, issue holds, and the periodic hygiene check.
+The operator owns roadmap approval and explicit release of Operator holds.
+Lane owners remain accountable for implementation, review, verification, and readiness under their existing permissions.
+Issue holds are recorded in Hold and Notes on the issue.
+Lane, worktree, and all-work holds stay in Fleet's records with their origin, scope, action, evidence, and release condition.
+Merge-only and production-only holds stay in Fleet's records and Notes while authorized implementation can continue.
+Fleet records process holds such as remote-CI Spot revocations under their existing process.

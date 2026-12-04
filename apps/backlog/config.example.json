@@ -1,0 +1,68 @@
+{
+  "project": {
+    "owner": "example-org",
+    "number": 7
+  },
+  "repositories": [
+    {
+      "owner": "example-org",
+      "name": "trailhead"
+    }
+  ],
+  "trackerLabel": "tracker",
+  "fields": {
+    "status": {
+      "name": "Status",
+      "options": {
+        "ready": "Ready",
+        "inProgress": "In Progress",
+        "done": "Done"
+      }
+    },
+    "milestone": {
+      "name": "Priority milestone"
+    },
+    "priority": {
+      "name": "Priority"
+    },
+    "hold": {
+      "name": "Hold",
+      "options": {
+        "operator": "Operator",
+        "fleet": "Fleet"
+      }
+    },
+    "notes": {
+      "name": "Notes"
+    },
+    "blockedBy": {
+      "name": "Blocked by"
+    },
+    "lane": {
+      "name": "Lane"
+    }
+  },
+  "migration": {
+    "legacyFields": {
+      "status": "Dispatch",
+      "milestone": "Priority milestone",
+      "priority": "Priority",
+      "hold": "Hold",
+      "notes": "Waiting on",
+      "lane": "Lane"
+    },
+    "statuses": {
+      "tracker": "Tracker",
+      "ready": "Ready",
+      "owned": "Owned",
+      "inProgress": "In Progress",
+      "waiting": "Waiting",
+      "done": "Done",
+      "todo": "To do"
+    }
+  },
+  "views": {
+    "backlog": "Backlog",
+    "trackers": "Trackers"
+  }
+}

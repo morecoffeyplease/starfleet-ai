@@ -1,0 +1,42 @@
+# Backlog command guide
+
+Backlog operates a configured GitHub Projects board through the GitHub CLI.
+Use Node.js 22 or newer and authenticate `gh` for the project and configured repositories.
+
+## Start
+
+Pass the config path with `--config FILE`, set `BACKLOG_CONFIG`, or use `backlog.config.json` in the current directory.
+Print this guide with `backlog guide --print` without a config file or Git checkout.
+Check local setup with `backlog doctor --json`.
+Run `backlog list --json` to confirm project access and read the current board.
+
+## Read and dispatch
+
+Use `backlog list [--lane NAME] [--json]` to read board issues in milestone and priority order.
+Use `backlog next [--lane NAME] [--count N] [--json]` to see issue-eligible work and dependency read gaps.
+`backlog next` reads the board and live issue dependencies only.
+`--lane` sets the intended recipient context for unassigned candidates.
+Fleet checks lane, worktree, and all-work holds before handoff, and a lane context does not prove availability.
+Use `backlog check [--json]` to report the nine backlog hygiene rules.
+Use `backlog check --fix [--dry-run]` to sync only the Blocked by text field from complete native dependency reads.
+Use `OWNER/REPO#NUMBER` when an issue number appears in more than one configured repository.
+
+## Change the board
+
+Every write supports `--dry-run` and prints each planned change.
+Use `backlog add ISSUE --milestone NAME --before ISSUE` to approve an issue from the icebox.
+Use `backlog remove ISSUE` to return a board item to the icebox.
+Use `backlog move ISSUE --milestone NAME --before ISSUE` to change milestone and pickup order.
+Use `backlog hold set ISSUE --by operator|fleet --note TEXT` and `backlog hold clear ISSUE` for issue-level holds.
+Use `backlog depend add ISSUE --blocked-by ISSUE` or `backlog depend remove ISSUE --blocked-by ISSUE` for native dependencies.
+Use `backlog milestone add|rename|describe|order` to maintain milestone options.
+
+## Migrate
+
+Use `backlog migrate preview --out FILE` to read project and Ready Room records into JSON or Markdown.
+Review every row and discrepancy before setting `approved` to `true` in the preview data.
+Confirm each proposed icebox move with `approvedAction: "icebox"`.
+Keep the companion `FILE.undo.json` created by preview and apply.
+Use `backlog migrate apply --file FILE --dry-run` to inspect a migration before applying it.
+Use `backlog migrate undo --file FILE.undo.json` to restore the saved board state where GitHub permits.
+The Backlog and Trackers views need a one-time manual sort and grouping setup.
