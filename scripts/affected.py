@@ -18,7 +18,6 @@ COMPONENT_CHECKS = {
     "warp-drive": ("Warp-drive", "Warp-drive Starfleet diagnostics"),
     "starfleet-markup": (),
     "backlog": (),
-    "ready-room": (),
 }
 
 DEPENDENTS = {

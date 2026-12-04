@@ -33,7 +33,7 @@ Use `backlog milestone add|rename|describe|order` to maintain milestone options.
 
 ## Migrate
 
-Use `backlog migrate preview --out FILE` to read project and Ready Room records into JSON or Markdown.
+Use `backlog migrate preview --out FILE` to preview an import from legacy roadmap issues, including issues labeled `ready-room:milestone` and `ready-room:approved`, as JSON or Markdown.
 Review every row and discrepancy before setting `approved` to `true` in the preview data.
 Confirm each proposed icebox move with `approvedAction: "icebox"`.
 Keep the companion `FILE.undo.json` created by preview and apply.
