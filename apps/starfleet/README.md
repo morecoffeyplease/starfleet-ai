@@ -12,10 +12,6 @@ Add the prefix's `bin` directory to `PATH`.
 The installer stores a sealed content-addressed runtime and an owned launcher in that prefix.
 Printing the guide works before configuration with `starfleet guide --print`.
 
-Ready Room is included in the aggregate inventory as a static local command.
-Its `doctor --json` check reports configuration without reading GitHub roadmap data or writing state.
-The Ready Room guide is available with `ready-room guide --print`.
-
 ## Diagnose
 
 Run `starfleet doctor` for a readable report or `starfleet doctor --json` for structured output.

@@ -22,7 +22,7 @@ Issue arguments accept a number or `OWNER/REPO#NUMBER` when configured repositor
 The example uses the invented Trailhead project with owner `example-org` and project number `7`.
 Each configured field role maps to the exact field name on the project.
 Single-select roles also map the role keys to exact option names.
-The migration section names the fields and old Dispatch values used by a Ready Room migration.
+The migration section names the fields and old Dispatch values used when importing legacy roadmap records.
 
 ## Use
 

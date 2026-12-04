@@ -18,7 +18,6 @@ except ModuleNotFoundError:
 
 ROOT = Path(__file__).resolve().parents[1]
 MARKUP = ROOT / "apps" / "starfleet-markup"
-READY_ROOM = ROOT / "apps" / "ready-room"
 BACKLOG = ROOT / "apps" / "backlog"
 
 PYTHON_CHECKS = (
@@ -141,26 +140,6 @@ def verify_markup():
     return []
 
 
-def verify_ready_room():
-    node = shutil.which("node")
-    npm = shutil.which("npm")
-    if not node or not npm:
-        print("Ready Room verification requires Node.js 22 or newer and npm.", file=sys.stderr)
-        return [("Ready Room prerequisites", 1)]
-    result = subprocess.run([node, "--version"], capture_output=True, text=True)
-    try:
-        major = int(result.stdout.strip().lstrip("v").split(".", 1)[0])
-    except (ValueError, IndexError):
-        print(f"Could not parse Node.js version: {result.stdout.strip()}", file=sys.stderr)
-        return [("Check Node.js version", 1)]
-    if result.returncode or major < 22:
-        print(f"Ready Room requires Node.js 22 or newer, found {result.stdout.strip()}.", file=sys.stderr)
-        return [("Check Node.js version", 1)]
-    label = "Ready Room source and unit verification"
-    code = run(label, [npm, "run", "verify"], cwd=READY_ROOM)
-    return [(label, code)] if code else []
-
-
 def verify_backlog():
     node = shutil.which("node")
     npm = shutil.which("npm")
@@ -261,8 +240,6 @@ def main(argv=None):
         failures.extend(verify_python(args.python_check))
     if not (args.python_only or args.python_check) and "starfleet-markup" in components:
         failures.extend(verify_markup())
-    if not (args.python_only or args.python_check) and "ready-room" in components:
-        failures.extend(verify_ready_room())
     if not (args.python_only or args.python_check) and "backlog" in components:
         failures.extend(verify_backlog())
     if failures:

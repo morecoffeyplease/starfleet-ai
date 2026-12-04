@@ -42,7 +42,8 @@ Set `project.owner` and `project.number` to the project owner and number.
 Set `repositories` to the issue repositories used by this instance.
 Set each `fields` role name and each single-select option to the exact board name.
 Set `trackerLabel` and `views` if this instance uses different names.
-Keep `migration.legacyFields` and `migration.statuses` aligned with any Ready Room records being migrated.
+Migration preview reads legacy `ready-room:*` issue labels, including `ready-room:milestone` and `ready-room:approved`, to identify milestones and approved issues.
+Keep `migration.legacyFields` and `migration.statuses` aligned with the legacy issue data being migrated.
 Pass the configuration with `--config FILE` or set `BACKLOG_CONFIG`.
 Run `backlog doctor --json` to check local configuration without reading or writing GitHub.
 Run `backlog list --json` to confirm board access and inspect configured values.
