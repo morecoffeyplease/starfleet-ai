@@ -436,12 +436,23 @@ export async function readProject(config, run, options = {}) {
   const issuesByNumber = new Map();
   const visited = new Set();
   const expanded = new Set();
-  const pending = roots.map((issue) => ({ number: issue.number, tree: false }));
+  const pending = [
+    ...roots.map((issue) => ({ number: issue.number, tree: false })),
+    ...(options.includeTreeRoots || []).map((number) => ({ number, tree: true, optionalRoot: true })),
+  ];
+  const missingIssues = [];
   for (let index = 0; index < pending.length; index++) {
     const task = pending[index];
     let issue = issuesByNumber.get(task.number);
     if (!visited.has(task.number)) {
-      issue = await readIssue(run, task, config.repo);
+      try { issue = await readIssue(run, task, config.repo); }
+      catch (error) {
+        if (task.optionalRoot && error.code === "GITHUB_ISSUE_NOT_FOUND") {
+          missingIssues.push(Number(task.number));
+          continue;
+        }
+        throw error;
+      }
       visited.add(task.number);
       issuesByNumber.set(task.number, issue);
     }
@@ -463,9 +474,8 @@ export async function readProject(config, run, options = {}) {
   const board = await readProjectBoards(run, config, options.boardFieldIds || {});
   const requested = new Set((options.includeIssueNumbers || []).map(Number).filter((number) => Number.isSafeInteger(number) && number > 0));
   if (options.includeBoardIssues) for (const number of Object.keys(board.boardByIssue)) requested.add(Number(number));
-  const missingIssues = [];
   for (const number of requested) {
-    if (issuesByNumber.has(number)) continue;
+    if (issuesByNumber.has(number) || missingIssues.includes(number)) continue;
     try {
       const issue = await readIssueRecord(run, number, config.repo);
       issuesByNumber.set(number, issue);

@@ -166,7 +166,7 @@ function reportText(report) {
   return lines.join("\n") + "\n";
 }
 
-function previewText(preview) {
+export function previewText(preview) {
   const lines = [`Plan preview for ${preview.project}.`];
   const addList = (title, rows, format = (row) => String(row)) => {
     lines.push(`${title}: ${rows.length ? rows.map(format).join("; ") : "none"}`);
@@ -201,6 +201,7 @@ function previewText(preview) {
     lines.push("Errors:");
     for (const error of preview.errors) lines.push(`  #${error.issue ?? "plan"}: ${error.message}`);
   } else lines.push("Errors: none");
+  lines.push(`Undecided count: ${preview.undecided.length}. Use ready-room plan page --project ${preview.project} --file FILE to see the plan on the roadmap page.`);
   return lines.join("\n") + "\n";
 }
 
@@ -400,11 +401,11 @@ export async function membershipPlanCommand(action, flags, options = {}) {
     writeStdout: options.writeStdout || process.stdout.write.bind(process.stdout),
     writeStderr: options.writeStderr || process.stderr.write.bind(process.stderr),
   };
-  const { config } = loadProject(flags);
   const run = options.run || (async () => { throw new Error("No GitHub runner is configured."); });
-  const liveProject = options.readProject || readProject;
-  const file = planFile(flags, action);
   if (action === "start") {
+    const { config } = loadProject(flags);
+    const file = planFile(flags, action);
+    const liveProject = options.readProject || readProject;
     const raw = await liveProject(config, run, { includeBoardIssues: true });
     const plan = createStartingPlan(raw, config);
     atomicWrite(file, JSON.stringify(plan, null, 2) + "\n");
@@ -413,12 +414,8 @@ export async function membershipPlanCommand(action, flags, options = {}) {
     else human(`Wrote ${plan.issues.length} undecided rows to ${file}.\n`, io.writeStdout);
     return 0;
   }
-  let source;
-  try { source = fs.readFileSync(file, "utf8"); }
-  catch (error) { throw new Error(`Could not read plan file ${file}: ${error.message}`); }
-  const plan = parseMembershipPlan(source, config);
-  const raw = await liveProject(config, run, { includeBoardIssues: true, includeIssueNumbers: [...plan.issues, ...plan.omitted].map((row) => row.number) });
-  const { preview, actions } = previewMembershipPlan(plan, raw, config, { now: options.now || systemClock });
+  const prepared = await prepareMembershipPlan(flags, options);
+  const { config, plan, raw, preview, actions } = prepared;
   if (action === "preview") {
     if (flags.json) io.writeStdout(safeJson(preview));
     else human(previewText(preview), io.writeStdout);
@@ -438,4 +435,24 @@ export async function membershipPlanCommand(action, flags, options = {}) {
   if (flags.json) (report.failed ? io.writeStderr : io.writeStdout)(safeJson(report));
   else human(reportText(report), report.failed ? io.writeStderr : io.writeStdout);
   return applied.status;
+}
+
+export async function prepareMembershipPlan(flags = {}, options = {}) {
+  const { directory, config } = loadProject(flags);
+  const run = options.run || (async () => { throw new Error("No GitHub runner is configured."); });
+  const liveProject = options.readProject || readProject;
+  const file = planFile(flags, "preview");
+  let source;
+  try { source = fs.readFileSync(file, "utf8"); }
+  catch (error) { throw new Error(`Could not read plan file ${file}: ${error.message}`); }
+  const plan = parseMembershipPlan(source, config);
+  const previousSnapshot = readJson(path.join(directory, "snapshot.json"));
+  const raw = await liveProject(config, run, {
+    boardFieldIds: previousSnapshot?.board?.fieldIdsByProject || {},
+    includeBoardIssues: true,
+    includeIssueNumbers: [...plan.issues, ...plan.omitted].map((row) => row.number),
+    includeTreeRoots: plan.issues.filter((row) => ["approved", "investigate-only"].includes(row.decision?.kind)).map((row) => row.number),
+  });
+  const { preview, actions } = previewMembershipPlan(plan, raw, config, { now: options.now || systemClock });
+  return { directory, config, file, plan, raw, preview, actions };
 }

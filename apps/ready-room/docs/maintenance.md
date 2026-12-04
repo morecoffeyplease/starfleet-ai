@@ -54,7 +54,7 @@ ready-room briefing set --project trailhead --progress "..." --focus "..." --sco
 | An item is under the wrong milestone | Ask the operator first, then `ready-room move ISSUE --milestone N --project trailhead`. |
 | An item should come off the roadmap | `ready-room remove ISSUE --project trailhead`. The issue stays open with its other labels and its sub-issues. |
 | An issue should be split in two | Ask the operator first, then `ready-room split PARENT --into CHILD --entries 3,4 --project trailhead`. |
-| Several placements changed at once | Write or edit a plan file, then `ready-room plan preview` and `ready-room plan apply`, as in [setup](setup.md). |
+| Several placements changed at once | Write or edit a plan file, show the operator the result with `ready-room plan page`, then `ready-room plan apply`, as in [setup](setup.md). |
 | A milestone is finished | Close the milestone issue on GitHub. Ready Room never closes one. |
 | A new milestone is needed | Ask the operator first, create the issue by hand with its labels and four headings, then `ready-room baseline N --project trailhead`. |
 | An approved issue shows under Unplaced | It has an approval label and no milestone above it. Place it with `add`, or take the label off with `remove`. |

@@ -48,7 +48,7 @@ ready-room doctor --project trailhead
 `doctor` reports the install, the GitHub login, and what is still missing, and it writes nothing.
 While you are setting up, add `"readOnly": true` to `config.json`.
 Every command that would change GitHub then refuses, and every preview still works.
-Remove it at step 8, when a reviewed plan is ready to apply.
+Remove it at step 8, after the operator has agreed to the plan page.
 
 ## 3. Prepare the board
 
@@ -128,7 +128,7 @@ The snapshot reads GitHub and the board and saves what it found.
 At this point the milestones exist with no items, which is expected.
 A `BOARD_FIELD_MISSING` gap means a field name in `config.json` does not match the board.
 
-## 6. Agree what belongs on the roadmap
+## 6. Give every issue a decision
 
 Write a starting plan from what exists:
 
@@ -140,31 +140,53 @@ The plan lists every board row and every issue that carries a `ready-room:` labe
 Every decision starts empty.
 The plan file must stay outside Git repositories.
 
-The operator and the maintainer then agree a decision for each issue, and the maintainer writes it into the file:
+The maintainer now gives every issue in the file one of four decisions.
+Do not leave rows empty because the operator has not ruled on them: an issue the operator has not agreed to is written as Proposed, and the operator decides it on the page.
 
-- **Approved.** `{ "kind": "approved", "milestone": 7, "scope": "fix", "ref": "Roadmap intake" }`. Use `"parent": N` in place of `"milestone"` to put it under another item.
-- **Investigate only.** `{ "kind": "investigate-only", "milestone": 7, "ref": "Roadmap intake" }`.
-- **Proposed.** `{ "kind": "proposed", "suggestedMilestone": 7 }`. It waits for the operator's decision on the page.
-- **Not on the roadmap.** Move the row to `omitted` with a `reason`.
-- **Not decided yet.** Leave `"decision": null`. Nothing is sent for it.
+| The issue is | Write |
+| --- | --- |
+| Work the operator has already approved | `{ "kind": "approved", "milestone": 7, "scope": "fix", "ref": "Roadmap intake" }` |
+| Approved for investigation only | `{ "kind": "investigate-only", "milestone": 7, "ref": "Roadmap intake" }` |
+| Likely roadmap work the operator has not agreed to yet | `{ "kind": "proposed", "suggestedMilestone": 7 }` |
+| Not roadmap work | Move the row to `omitted` with a `reason` |
 
+Use `"parent": N` in place of `"milestone"` to put an issue under another item.
 `ref` records where the approval came from, in a few words.
+Finished, closed issues get a decision too, because finished work counts toward a milestone's progress.
+`"decision": null` means "not looked at yet"; a plan is ready to show the operator when no row is left that way.
 The complete file format, with an example, is in the [CLI reference](cli.md).
 
-## 7. Preview the plan
+## 7. Show the operator the page the plan would produce
+
+First check the plan:
 
 ```sh
 ready-room plan preview --project trailhead --file "$HOME/.config/ready-room/trailhead-plan.json"
 ```
 
 The preview sends nothing.
-It reports what is already as planned, every call an apply would make, undecided issues, board issues the plan does not mention, missing issues, closed issues, links it will keep, and placements that would break an existing parent link.
-Closed issues are information only, because finished work still counts toward a milestone.
-Fix every line under Errors, then preview again.
-Show the operator the preview before applying it.
+It lists every call an apply would make, undecided issues, missing issues, closed issues, links it will keep, and placements that would break an existing parent link.
+Closed issues are information only.
+Fix every line under Errors, and give a decision to every issue it lists as undecided, then preview again.
+
+Then open the roadmap page as it would look after the plan is applied:
+
+```sh
+ready-room plan page --project trailhead --file "$HOME/.config/ready-room/trailhead-plan.json"
+```
+
+`plan page` sends nothing to GitHub and does not change the project's saved roadmap.
+It serves the ordinary Ready Room page with a banner saying it is a preview of a plan, and a list of any issues still undecided.
+Open the local address it prints, on the same computer.
+
+This page is what the operator reviews.
+Do not hand the operator the call list, the plan file, or a summary you wrote yourself.
+The operator reads the milestones, the items under each, and the Proposed view, and says what to change.
+Edit the plan file, run `plan page` again, and repeat until the operator agrees.
 
 ## 8. Apply the plan
 
+Apply only after the operator has agreed to the page from step 7.
 Remove `"readOnly": true` from `config.json`, then:
 
 ```sh
@@ -175,7 +197,7 @@ Apply refuses a plan whose preview has errors.
 It reads each issue back after changing it, stops at the first failed call, and says what ran, what failed and what was not attempted.
 Running it again continues from where it stopped and skips everything already done.
 
-The first time you use Ready Room's write commands on a repository, apply a plan with one decided issue first, read the result on GitHub, and then apply the rest.
+The first time you use Ready Room's write commands on a repository, tell the operator which single issue you will apply first, apply a copy of the plan that decides only that issue, read the result on GitHub, and then apply the full plan.
 
 ## 9. Record each milestone's starting size
 
