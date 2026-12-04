@@ -46,7 +46,10 @@ export async function notifyMaintainer({ directory, threadId, projectName, confi
   } else {
     const thread = readThreads(directory).threads.find((item) => item.id === threadId);
     if (!thread) throw new Error("Thread not found.");
-    const line = "Ready Room: new comment on \"" + oneLine(thread.anchor.label) + "\". Run: ready-room inbox --project " + oneLine(projectName) + "\n";
+    const origin = thread.origin?.kind === "plan-preview" && thread.origin.fileName
+      ? " on plan preview \"" + oneLine(thread.origin.fileName) + "\""
+      : "";
+    const line = "Ready Room: new comment on \"" + oneLine(thread.anchor.label) + "\"" + origin + ". Run: ready-room inbox --project " + oneLine(projectName) + "\n";
     try {
       const result = await run(command[0], command.slice(1), {
         input: line,

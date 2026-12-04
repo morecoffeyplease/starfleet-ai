@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { assembleState, createRouteHandler, startServer } from "../lib/server.mjs";
 import { acquireLock } from "../lib/serve.mjs";
+import { executeConversationCommand, replyToThread } from "../lib/conversation-commands.mjs";
 import { FIXTURES, snapshotFixture } from "./helpers.mjs";
 
 function stateDirectory(t, includeOptional = true) {
@@ -57,28 +58,111 @@ test("state assembly reads all optional files and supplies empty defaults", (t) 
   assert.equal(empty.snapshotFailure, null);
 });
 
-test("plan preview state is read-only and refuses every page write route", async (t) => {
+test("plan preview stores and delivers comments with plan origin, then attaches them after apply", async (t) => {
   const directory = stateDirectory(t, false);
+  const configFile = path.join(directory, "config.json");
+  const config = JSON.parse(fs.readFileSync(configFile, "utf8"));
+  config.maintainer = { notify: ["notify-command", "plan-comment"] };
+  fs.writeFileSync(configFile, JSON.stringify(config, null, 2) + "\n");
   const snapshot = snapshotFixture();
   const planPreview = {
     fileName: "sample-plan.json",
     counts: { decided: 1, undecided: 2, omitted: 1 },
     undecidedIssues: [{ number: 1001, title: "Undecided item", url: "https://github.com/example-org/trailhead/issues/1001", board: { lane: "Trail crew" } }],
   };
-  const routes = createRouteHandler({ stateDirectory: directory, credential: "plan-preview-key", snapshot, planPreview });
-  const before = fs.readdirSync(directory).sort().map((name) => [name, fs.readFileSync(path.join(directory, name))]);
-  const headers = { authorization: "Bearer plan-preview-key" };
+  const notifications = [];
+  const routes = createRouteHandler({
+    stateDirectory: directory,
+    credential: "plan-preview-key",
+    snapshot,
+    planPreview,
+    run: async (command, args, options) => {
+      notifications.push({ command, args, input: options.input });
+      return { status: 0 };
+    },
+  });
+  const beforeSnapshot = fs.readFileSync(path.join(directory, "snapshot.json"));
+  const headers = { authorization: "Bearer plan-preview-key", "content-type": "application/json" };
   const state = await routes.dispatch({ method: "GET", url: "/api/state", headers });
   assert.equal(state.status, 200);
   assert.deepEqual(JSON.parse(state.body).snapshot, snapshot);
   assert.deepEqual(JSON.parse(state.body).planPreview, planPreview);
   assert.equal(fs.existsSync(path.join(directory, "acks.json")), false, "preview assembly does not create the acknowledgement baseline");
-  for (const route of ["/api/threads", "/api/threads/close-all", "/api/acks", "/api/acks/all", "/api/decisions", "/api/decisions/sample/withdraw", "/api/refresh"]) {
-    const result = await routes.dispatch({ method: "POST", url: route, headers, body: {} });
+
+  const created = await routes.dispatch({
+    method: "POST",
+    url: "/api/threads",
+    headers,
+    body: { anchor: { kind: "item", issue: 9999, label: "Planned later item" }, text: "Please include this issue in the route plan.", revision: 0 },
+  });
+  assert.equal(created.status, 200);
+  let thread = JSON.parse(created.body).threads[0];
+  assert.deepEqual(thread.origin, { kind: "plan-preview", fileName: "sample-plan.json" });
+  assert.deepEqual(notifications[0], {
+    command: "notify-command",
+    args: ["plan-comment"],
+    input: 'Ready Room: new comment on "Planned later item" on plan preview "sample-plan.json". Run: ready-room inbox --project Trailhead\n',
+  });
+
+  const repliedByOperator = await routes.dispatch({
+    method: "POST",
+    url: `/api/threads/${thread.id}/messages`,
+    headers,
+    body: { text: "The item should stay in the first milestone.", revision: 1 },
+  });
+  assert.equal(repliedByOperator.status, 200);
+  thread = JSON.parse(repliedByOperator.body).threads[0];
+  assert.deepEqual(thread.origin, { kind: "plan-preview", fileName: "sample-plan.json" });
+  assert.equal(thread.messages.length, 2);
+  assert.equal(notifications.length, 2);
+
+  const inbox = executeConversationCommand("inbox", {
+    flags: { project: "trailhead", state: path.dirname(directory) },
+    positionals: ["inbox"],
+    readStdin: () => "",
+  });
+  assert.deepEqual(inbox.data.messages.map((message) => message.origin), [
+    { kind: "plan-preview", fileName: "sample-plan.json" },
+    { kind: "plan-preview", fileName: "sample-plan.json" },
+  ]);
+  assert.match(inbox.human, /Plan preview: sample-plan\.json/);
+  inbox.afterOutput();
+
+  const maintainerReply = replyToThread(directory, thread.id, "Place it under the second milestone.");
+  assert.equal(maintainerReply.state, "answered");
+  const beforeApplySnapshot = fs.readFileSync(path.join(directory, "snapshot.json"));
+  const refused = [
+    ["/api/acks", {}],
+    ["/api/acks/all", {}],
+    ["/api/decisions", { action: "defer", issue: 9999, reason: "Not now", revision: 0 }],
+    ["/api/decisions", { action: "approve", issue: 9999, result: "Approved", revision: 0 }],
+    ["/api/decisions/decision-id/withdraw", {}],
+    ["/api/proposals/approve", { issue: 9999 }],
+    ["/api/proposals/park", { issue: 9999 }],
+    ["/api/proposals/decline", { issue: 9999 }],
+    ["/api/refresh", {}],
+  ];
+  for (const [route, body] of refused) {
+    const result = await routes.dispatch({ method: "POST", url: route, headers, body });
     assert.equal(result.status, 403, `${route} is refused`);
-    assert.match(JSON.parse(result.body).error, /plan preview is read-only/);
+    assert.match(JSON.parse(result.body).error, /conversation actions only/);
   }
-  assert.deepEqual(fs.readdirSync(directory).sort().map((name) => [name, fs.readFileSync(path.join(directory, name))]), before);
+  assert.equal(fs.readFileSync(path.join(directory, "snapshot.json")).equals(beforeApplySnapshot), true, "preview comments and refused actions do not change the saved snapshot");
+  assert.equal(beforeSnapshot.equals(beforeApplySnapshot), true, "conversation actions leave the saved snapshot unchanged before apply");
+  assert.equal(fs.existsSync(path.join(directory, "acks.json")), false, "preview actions do not create acknowledgement state");
+  assert.equal(fs.existsSync(path.join(directory, "queue.json")), false, "preview actions do not create queue state");
+
+  const appliedSnapshot = structuredClone(snapshot);
+  appliedSnapshot.items.push({ number: 9999, title: "Planned later item", milestone: appliedSnapshot.milestones[0].number, entries: [] });
+  fs.writeFileSync(path.join(directory, "snapshot.json"), JSON.stringify(appliedSnapshot, null, 2) + "\n");
+  const normalState = assembleState(directory);
+  assert.equal(normalState.planPreview, undefined);
+  assert.equal(normalState.snapshot.items.some((item) => Number(item.number) === 9999), true);
+  const attached = normalState.threads.threads.find((item) => item.id === thread.id);
+  assert.deepEqual(attached.anchor, { kind: "item", issue: 9999, entry: null, label: "Planned later item" });
+  assert.deepEqual(attached.origin, { kind: "plan-preview", fileName: "sample-plan.json" });
+  assert.equal(attached.messages.at(-1).text, "Place it under the second milestone.");
+
 });
 
 test("refresh is rate limited and announces successful state changes", async (t) => {

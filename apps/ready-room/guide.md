@@ -148,9 +148,13 @@ Use `ready-room plan start --project trailhead --out "$XDG_CONFIG_HOME/trailhead
 Board rows do not approve a placement.
 Edit the plan, review `ready-room plan preview --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"`, and run `ready-room plan apply --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"` only after the preview is error-free.
 Run `ready-room plan page --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"` to inspect the clean plan on the ordinary roadmap page before applying it.
-The command simulates the plan in memory and writes nothing to GitHub or the project's state files.
-Its banner shows the plan file and decided, undecided, and omitted counts, and its undecided list includes issue links and board facts.
-Comments, decisions, deferrals, acknowledgements, and refreshes are unavailable on this preview page.
+The command simulates the plan in memory and does not change the saved snapshot or Queue.
+The banner says comments go to the maintainer and nothing is sent to GitHub, and it shows the plan file and decided, undecided, and omitted counts.
+Comment mode works on the planned roadmap, strategy, briefing, and issues with no decision yet.
+Comments use the ordinary conversation store and notification command, and `ready-room inbox` identifies the plan file.
+A comment stays attached to its issue after apply and the next real snapshot; if the issue remains unplaced, it stays available from Conversations or the Proposed view, and if it never appears in a snapshot, it stays available from Conversations.
+Acknowledgements, deferrals, decision responses, proposal outcome actions, and refreshes are unavailable on the preview page and refused by its server.
+The printed PDF keeps its existing content apart from the banner wording.
 Plan files must stay outside Git repositories, and milestone issue creation remains manual.
 See the [CLI reference](docs/cli.md) for the complete Trailhead plan format and tested JSON examples.
 
@@ -250,7 +254,7 @@ Map issue lists, item details, and Queue rows show plain checklist hints, while 
 Cards show up to eight issues and expand in place to show the rest, while the PDF always includes the full list.
 Issue and pull request references link to their GitHub records across the Map, drill-in, Queue, attention, watch list, lanes, conversations, proposals, parked items, and blocker or wait text.
 Outside Comment mode, these links open GitHub in a new tab without opening the drill-in; in Comment mode, clicking one starts a comment on that item without navigating.
-Choose Comment on anything to hover-highlight and comment on milestones, Queue rows, drill-in items and entries, blocker or next-step lines, lanes, watch cards, briefing sections, and proposals.
+Choose Comment on anything to hover-highlight and comment on milestones, Queue rows, drill-in items and entries, blocker or next-step lines, lanes, watch cards, strategy, briefing sections, proposals, and issues with no decision yet.
 Open the message-count badge on an anchored element to read or reply to its thread, or choose Conversations in the header to open or close threads.
 Ask about this starts a conversation from an attention card while Browse mode is active.
 The maintainer reviews operator messages with `ready-room inbox --project trailhead` and replies with `ready-room reply THREAD -`.

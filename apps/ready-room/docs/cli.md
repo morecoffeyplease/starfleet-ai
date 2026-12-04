@@ -40,7 +40,7 @@ Errors are written to standard error with a nonzero exit code.
 | `ready-room remove` | `ISSUE... --project NAME [--dry-run] [--json]` | Removes roadmap membership while leaving the issue open and preserving its sub-issues. |
 | `ready-room plan start` | `--project NAME --out FILE [--json]` | Writes an undecided plan from board rows and labelled issues outside Git. |
 | `ready-room plan preview` | `--project NAME --file FILE [--json]` | Reads live state and reports planned calls, gaps, and links to keep without writing. |
-| `ready-room plan page` | `--project NAME --file FILE [--port N] [--json]` | Reads GitHub and local state, simulates a clean plan in memory, and serves the resulting roadmap page without writing. |
+| `ready-room plan page` | `--project NAME --file FILE [--port N] [--json]` | Reads GitHub and local state, simulates a clean plan in memory, and serves it without changing the saved snapshot or Queue; comments use the ordinary conversation store. |
 | `ready-room plan apply` | `--project NAME --file FILE [--json]` | Applies a plan only when preview has no errors, then reads back each result. |
 | `ready-room split` | `PARENT --into CHILD --entries N,N [--dry-run] [--json]` | Registers a split issue and prints the parent body edit. |
 | `ready-room propose` | `ISSUE --suggest MILESTONE [--message TEXT \| -] [--dry-run] [--json]` | Labels a candidate as proposed and returns an opening message for the caller to store. |
@@ -462,7 +462,7 @@ If a call fails, the command says which calls completed, which call failed, and 
 | `ready-room remove` | `ISSUE... [--dry-run] [--json]` | Detaches each item from its parent and removes its `ready-room:` labels. |
 | `ready-room plan start` | `--project NAME --out FILE [--json]` | Writes a starting plan from current board rows and labelled issues. |
 | `ready-room plan preview` | `--project NAME --file FILE [--json]` | Reports all planned changes and validation errors without writes. |
-| `ready-room plan page` | `--project NAME --file FILE [--port N] [--json]` | Opens the ordinary roadmap page with the clean plan simulated in memory; it writes nothing. |
+| `ready-room plan page` | `--project NAME --file FILE [--port N] [--json]` | Opens the roadmap page with the clean plan simulated in memory; comments are saved in the ordinary conversation store. |
 | `ready-room plan apply` | `--project NAME --file FILE [--json]` | Applies a clean preview and verifies each issue by reading it back. |
 | `ready-room split` | `PARENT --into CHILD --entries N,N [--dry-run] [--json]` | Attaches the child, labels it approved, writes a split marker, and prints the body edit for the parent. |
 | `ready-room propose` | `ISSUE --suggest MILESTONE [--message TEXT \| -] [--dry-run] [--json]` | Labels an issue proposed and returns the opening message for its caller to store. |
@@ -485,9 +485,13 @@ The `plan start` command writes one JSON file outside Git and marks every row un
 The `plan preview` command exits nonzero when it finds missing issues or milestones, non-milestone milestone targets, conflicts, or other invalid planned records.
 The `plan page` command uses the same plan validation and stops with the preview errors before it starts a server.
 When the plan is clean, it applies the preview operations to an in-memory copy of the GitHub read and runs the same snapshot derivation used by `snapshot`.
-It does not write GitHub or project state, and the page refuses comments, decisions, deferrals, acknowledgements, and refreshes.
-The page banner names the plan file and counts decided, undecided, and omitted issues, and the page lists undecided issues with their links and board facts.
-The banner and undecided list are included when the page is printed or saved as a PDF.
+The page does not change the saved snapshot or Queue, and comments are saved in the project's ordinary `threads.json` conversation store.
+A plan-page comment records `origin.kind: "plan-preview"` and the plan file name, then uses the configured `maintainer.notify` command and appears in `ready-room inbox` with that origin.
+A thread anchored to an item remains attached when the plan is applied and a real snapshot includes the item.
+If the item remains unplaced, the conversation stays available from the Conversations list and the Proposed view; if it never appears in a snapshot, it remains available from the Conversations list.
+The server accepts conversation actions only and refuses acknowledgement, defer, decision response, proposal outcome, and refresh requests.
+The banner says that comments go to the maintainer and nothing is sent to GitHub, and names the plan file with decided, undecided, and omitted counts.
+The banner and undecided list are included when the page is printed or saved as a PDF, with no other PDF content change.
 Closed issues and closed targets appear in the report for information and do not make preview fail.
 The `plan apply` command stops at the first failed call, reports what ran and what was not attempted, and can be rerun to continue from live state.
 Parent placements may be decided in the same plan as their children, in any row order; preview resolves the planned hierarchy and apply places each parent before its children.

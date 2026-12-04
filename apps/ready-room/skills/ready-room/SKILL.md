@@ -19,9 +19,10 @@ Read conversations through `ready-room threads --project trailhead [--status STA
 Conversation and acknowledgement state is revision checked and stored outside Git repositories.
 Use `ready-room serve --project trailhead` for the local roadmap page, and `ready-room pdf --project trailhead` for a PDF of the saved briefing, Map, Queue, Unplaced, and Proposed views with each page sized to its view.
 Use `ready-room plan page --project trailhead --file "$XDG_CONFIG_HOME/trailhead-plan.json"` to see a clean plan on the same page before applying it.
-The command reads GitHub, simulates the result in memory, and does not write to GitHub or project state.
-In Browse mode, use Ask about this on an attention card to start a conversation.
-Choose Comment on anything to comment on a milestone, Queue row, drill-in item or entry, blocker or next step, lane, watch item, briefing section, or proposal.
+The command reads GitHub, simulates the result in memory, and does not change the saved snapshot or Queue.
+Comments made on the plan page are saved in the ordinary conversation store and sent through the configured maintainer notification command; `ready-room inbox` shows the plan file origin.
+After apply and a real snapshot, an item comment stays attached to that issue; an unplaced item remains available from Conversations or Proposed, and an issue absent from later snapshots remains available from Conversations.
+Use Comment on anything to comment on a milestone, Queue row, drill-in item or entry, blocker or next step, lane, watch item, strategy, briefing section, proposal, or issue with no decision yet.
 Open a conversation badge to read its messages, reply, or close it, and use the header's Conversations list to open a thread on its item or close all open threads.
 Use Acknowledge on a blocker fix or entry, or Acknowledge all on the new-items card, to clear new markers.
 Map issue lists, item details, and Queue rows show plain checklist hints, while item details show cross-referenced pull requests separately from attributed entry pull requests.
@@ -29,7 +30,8 @@ Queue rows show dispatch as a status chip, with priority, extra board fields, an
 Each proposal keeps its conversation open with a reply box, and each parked item says what it is waiting for with a Comment control.
 After discussing a proposal, the roadmap maintainer records the agreed outcome with `ready-room approve`, `ready-room park`, `ready-room decline`, or `ready-room bring-back`.
 The page never writes to GitHub; only the roadmap maintainer's outcome commands do.
-For an unacknowledged addition, choose `Defer it`, enter a reason, and confirm once to ask the maintainer to defer it.
+On a plan page, acknowledgement, defer, decision response, proposal outcome, and refresh actions are unavailable and refused by the server.
+For an unacknowledged addition on the ordinary roadmap page, choose `Defer it`, enter a reason, and confirm once to ask the maintainer to defer it.
 The page shows `Requested: defer. Waiting for the roadmap maintainer.` and lets the operator withdraw the request.
 The maintainer lists defer requests with `ready-room decisions --project trailhead`, previews one with `ready-room decide ID --project trailhead --dry-run`, and carries it out with `ready-room decide ID --project trailhead`.
 Use `ready-room decide ID --project trailhead --fail REASON` to resolve a defer request without a GitHub change.
@@ -89,6 +91,7 @@ The inbox marks threads seen even when `--json` is used and leaves a thread sent
 Notification delivery requires a configured `maintainer.notify` command and is recorded on the thread when it fails or times out.
 Review new operator comments with the inbox command and reply with `ready-room reply THREAD -`.
 The page reports Sent, Seen, Answered, or Not delivered with the notification reason, and provides Send again for an undelivered notification without adding a duplicate message.
+The plan-page PDF keeps its existing content apart from the updated banner wording.
 The server does not refresh the snapshot after a defer request because the page does not write to GitHub.
 
 ## Orchestrator

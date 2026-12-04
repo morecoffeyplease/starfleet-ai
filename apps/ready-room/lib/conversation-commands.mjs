@@ -27,6 +27,7 @@ function collectInbox(directory, projectName) {
         messages.push({
           threadId: thread.id,
           anchorLabel: thread.anchor.label,
+          ...(thread.origin?.kind === "plan-preview" ? { origin: thread.origin } : {}),
           messageId: message.id,
           text: message.text,
         });
@@ -114,8 +115,10 @@ function inboxText(value) {
   const lines = [
     "Ready Room inbox: " + value.messages.length + " new message" + (value.messages.length === 1 ? "." : "s."),
   ];
-  for (const message of value.messages)
-    lines.push("[" + message.threadId + "] " + message.anchorLabel, message.text);
+  for (const message of value.messages) {
+    const origin = message.origin?.kind === "plan-preview" ? " [Plan preview: " + message.origin.fileName + "]" : "";
+    lines.push("[" + message.threadId + "] " + message.anchorLabel + origin, message.text);
+  }
   return lines.join("\n");
 }
 

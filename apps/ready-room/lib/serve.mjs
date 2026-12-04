@@ -105,6 +105,7 @@ export async function servePlanPageCommand(flags = {}, preview = {}, dependencie
       stateDirectory,
       port,
       projectName: flags.project,
+      run: dependencies.run,
       now: dependencies.now || systemClock,
       snapshot: preview.snapshot,
       planPreview: preview.planPreview,
