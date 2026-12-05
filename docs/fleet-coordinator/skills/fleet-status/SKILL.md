@@ -61,16 +61,33 @@ An ad hoc report needs no timers.
    Summarize holds, decisions, proof windows, or external conditions in short text, with private links kept in their approved channels.
    Clear a condition once evidence confirms it has passed, then reassess readiness under existing holds.
    Report unresolved discrepancies and any supported changes you could not apply.
-5. Link each issue and PR on first mention where its URL can be verified.
+5. Check Warp Drive sequencing before publishing each report, using the steps below.
+6. Link each issue and PR on first mention where its URL can be verified.
    Add check-run or evidence links when useful and accessible to the report audience.
    Keep private evidence and decision-thread links in their approved channels.
-6. Publish one update for the dated slot on the configured project board if it is available and authorized.
+7. Publish one update for the dated slot on the configured project board if it is available and authorized.
    For example, use GitHub Project Status updates when that destination is configured.
    If board posting is unavailable, give the same report in the owning chat.
    If submission might already have succeeded, check readback before retrying or switching channels.
    Keep timely decisions and pings in the fleet's designated decision channel.
-7. Verify the posted update or record chat delivery in the existing reporting record.
+8. Verify the posted update or record chat delivery in the existing reporting record.
    For an authorized unattended cadence, ensure the next wake is armed.
+
+## Optimize Warp Drive sequencing
+
+When the fleet uses Warp Drive, read `warp-drive guide --print` and check `warp-drive status` during report preparation and before acting on a priority change.
+Use `warp-drive inspect REQUEST_ID` when the wait reason or request state needs confirmation.
+Match queued requests to verified delivery dependencies from the board or owner updates, and distinguish those dependencies from scheduler admission constraints.
+
+Unless the operator directs otherwise, give the highest available queue priority to eligible work that is blocking other queued work.
+When several blockers are eligible, prioritize the one expected to advance shipping most across the fleet, considering which deliveries it unlocks, their remaining blockers, and the time each request needs.
+Follow dependency chains to the first runnable prerequisite.
+If Warp Drive already protects a request for admission, check what it is waiting for before attempting to change order.
+
+Use only supported, authorized boost or order controls and record the dependency and reason.
+Preserve active runs, holds, and existing scheduler admission and fairness rules.
+When a change needs the Warp owner or only capacity can clear the wait, route the verified blocker to the owner with the exact request IDs and observed wait reason.
+Record the action or remaining blocker in the report, and confirm admission or downstream progress at the next check.
 
 ## Report format
 
