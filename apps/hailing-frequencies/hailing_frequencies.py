@@ -427,6 +427,16 @@ class Cmux:
         require(len(matches) == 1, "Exact session activity is unavailable or ambiguous")
         return {"state": matches[0].get("state"), "last_activity_at": matches[0].get("last_activity_at")}
 
+    def idle_attention_ready(self, target):
+        if self.activity(target)["state"] != "idle":
+            return False
+        guard = self.rpc("surface.input_state", surface_id=target["surface"])
+        return (isinstance(guard, dict) and recognized_empty_composer(guard)
+                and guard.get("surface_id", "").upper() == target["surface"]
+                and guard.get("workspace_id", "").upper() == target["workspace"]
+                and guard.get("terminal") is True and guard.get("blocks_typing") is False
+                and guard.get("waiting_on_human") is False)
+
     def binding(self, target, *, readiness_policy=None, require_codex_caller=False):
         """Validate the live owner and selected native input-readiness policy."""
         readiness_policy = self.readiness_policy_for(target, readiness_policy)
@@ -1486,14 +1496,15 @@ class Monitor:
                          message.get("state") in ("queued", "delivered") and message.get("read_at") is None]
         acknowledged_ids = {identity(message["id"]) for message in sources
                             if identity(message["id"]) in acknowledged}
-        overdue = [message for message in native_unread if identity(message["id"]) not in acknowledged and
-                   now - message["created_at"] >= remind_after]
+        pending = [message for message in native_unread if identity(message["id"]) not in acknowledged]
+        overdue = [message for message in pending if now - message["created_at"] >= remind_after]
         return {
             "native_unread": len(native_unread),
             "acknowledged": len(acknowledged_ids),
             "overdue": len(overdue),
             "oldest_seconds": round(max((now - message["created_at"] for message in overdue), default=0)),
             "overdue_messages": overdue,
+            "pending_messages": pending,
             "acknowledged_ids": acknowledged_ids,
         }
 
@@ -1566,6 +1577,14 @@ class Monitor:
                 queue_event(db, target, messages, token, now)
         return token
 
+    def idle_reminder_ready(self, target):
+        if target["harness"] not in ("codex", "claude"):
+            return False
+        try:
+            return self.cmux.idle_attention_ready(target)
+        except (ValueError, OSError, subprocess.SubprocessError):
+            return False
+
     def deliver(self, db, target, messages, kind, destination, now, remind_after):
         # Recheck source and reply evidence after planning; the recipient may have
         # acknowledged, read, or answered the message while the scan was running.
@@ -1589,6 +1608,12 @@ class Monitor:
         if not messages:
             outcome = "already_acknowledged" if planned_ids & acknowledged else "already_read"
             return {"kind": kind, "outcome": outcome, "ids": [], "_snapshot": snapshot}
+        if (kind == "reminder" and any(now - m["created_at"] < remind_after for m in messages)
+                and not self.idle_reminder_ready(target)):
+            messages = [m for m in messages if now - m["created_at"] >= remind_after]
+            if not messages:
+                return {"kind": kind, "outcome": "held", "detail": "Idle readiness changed",
+                        "ids": [], "_snapshot": snapshot}
         claude_inbox_wake = (kind == "reminder" and destination is target and
                              bool(target.get("claude_inbox_wake")))
         if claude_inbox_wake:
@@ -1696,7 +1721,10 @@ class Monitor:
                 if reply_hold:
                     result["acknowledgment_hold"] = reply_hold
                 results.append(result)
-                if not overdue:
+                reminder_sources = overdue
+                if len(snapshot["pending_messages"]) > len(overdue) and self.idle_reminder_ready(target):
+                    reminder_sources = snapshot["pending_messages"]
+                if not reminder_sources:
                     continue
                 if reply_hold:
                     result["hold"] = reply_hold
@@ -1707,8 +1735,10 @@ class Monitor:
                     except (ValueError, OSError, subprocess.SubprocessError) as exc:
                         result["hold"] = str(exc)
                         continue
-                for kind, age in (("reminder", config["remind_after"]), ("escalation", config["escalate_after"])):
-                    eligible = [m for m in overdue if now - m["created_at"] >= age and not db.execute(
+                for kind in ("reminder", "escalation"):
+                    candidates = (reminder_sources if kind == "reminder" else [
+                        m for m in overdue if now - m["created_at"] >= config["escalate_after"]])
+                    eligible = [m for m in candidates if not db.execute(
                         "SELECT 1 FROM attempts WHERE session=? AND message=? AND kind=?",
                         (target["session"], m["id"], kind)).fetchone()]
                     if not eligible:

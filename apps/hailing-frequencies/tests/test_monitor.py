@@ -65,6 +65,7 @@ class Host:
         self.bindings = []
         self.hold = None
         self.failure = None
+        self.idle = False
 
     def messages(self, target):
         surface = target["surface"]
@@ -74,6 +75,9 @@ class Host:
             raise self.message_failures[surface]
         rows = self.rows_by_surface.get(surface, self.rows)
         return copy.deepcopy(rows)
+
+    def idle_attention_ready(self, target):
+        return self.idle
 
     def binding(self, target, *, readiness_policy=None):
         self.bindings.append(target)
@@ -185,6 +189,44 @@ class MonitorTests(unittest.TestCase):
         result = self.app.scan(send=True)["targets"][0]
         self.assertEqual(result["native_unread"], 0)
         self.assertEqual(result["overdue"], 0)
+        self.assertFalse(self.host.sent)
+
+    def test_idle_claude_and_codex_get_an_early_reminder_without_replay(self):
+        for harness in ("claude", "codex"):
+            with self.subTest(harness=harness):
+                self.lane = target()
+                self.lane["harness"] = harness
+                self.config["targets"] = [self.lane]
+                self.save()
+                self.host.rows = [message(self.lane, at=self.now - 1)]
+                self.host.idle = True
+                before = len(self.host.sent)
+                result = self.app.scan(send=True)["targets"][0]
+                self.assertEqual(result["overdue"], 0)
+                self.assertEqual(result["attempts"][0]["outcome"], "submitted")
+                self.now += self.config["remind_after"]
+                self.app.scan(send=True)
+                self.assertEqual(len(self.host.sent), before + 1)
+
+    def test_idle_race_reserves_nothing_and_keeps_the_five_minute_fallback(self):
+        self.host.rows = [message(self.lane, at=self.now - 1)]
+        states = iter((True, False))
+        self.host.idle_attention_ready = lambda _: next(states)
+        self.assertEqual(self.app.scan(send=True)["targets"][0]["attempts"][0]["outcome"], "held")
+        self.assertFalse(self.host.sent)
+        self.host.idle_attention_ready = lambda _: False
+        self.now += self.config["remind_after"] - 2
+        self.app.scan(send=True)
+        self.assertFalse(self.host.sent)
+        self.now += 1
+        self.assertEqual(self.app.scan(send=True)["targets"][0]["attempts"][0]["outcome"], "submitted")
+        self.assertEqual(len(self.host.sent), 1)
+
+    def test_early_idle_reminder_preserves_a_binding_hold(self):
+        self.host.rows = [message(self.lane, at=self.now - 1)]
+        self.host.idle = True
+        self.host.hold = "Human input required"
+        self.assertEqual(self.app.scan(send=True)["targets"][0]["hold"], self.host.hold)
         self.assertFalse(self.host.sent)
 
     def test_delivered_unread_also_gets_a_reminder(self):
