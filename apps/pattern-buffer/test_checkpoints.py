@@ -976,6 +976,49 @@ else:
                 self.assertFalse(self.checkpoint_status(harness, session)['recovery']['required'])
                 self.assertEqual(self.pretool(harness=harness, session=session).stdout, '')
 
+    def test_reviewed_conversion_to_designer_preserves_checkpoint_and_recovery(self):
+        standing = (self.root.parent / 'designer-standing.md').resolve()
+        standing.write_text(
+            '# shared\nShared marker\n# implementer\nImplementer marker\n'
+            '# orchestrator\nOrchestrator marker\n# designer\nDesigner marker\n')
+        session = 'designer-primary'
+        self.trace.write_text(json.dumps({'type': 'session_meta', 'payload': {'id': session}}) + '\n')
+        initial = json.loads(self.command('session-enroll', 'codex', session, '--role', 'orchestrator',
+                                          '--context-file', str(standing)).stdout)
+        self.enroll('codex', session)
+        self.save('codex', session)
+        before = self.checkpoint_status('codex', session)
+        note = Path(before['checkpoint_path'])
+        original_bytes = note.read_bytes()
+        change = ('--role', 'designer', '--context-file', str(standing), '--reviewed-update',
+                  '--evidence', 'approved designer role')
+        caller = {'CODEX_THREAD_ID': session, 'CMUX_AGENT_LAUNCH_KIND': 'codex'}
+
+        self.command('session-enroll', 'codex', session, *change, ok=False, env=caller)
+        self.command('session-enroll', 'codex', session, *change, '--from-role', 'orchestrator',
+                     ok=False, env={**caller, 'CODEX_THREAD_ID': 'different-session'})
+        result = json.loads(self.command('session-enroll', 'codex', session, *change,
+                                         '--from-role', 'orchestrator', env=caller).stdout)
+        self.assertEqual(result['enrollment_id'], initial['enrollment_id'])
+        self.assertEqual(result['role'], 'designer')
+        self.assertEqual(result['history'][-1]['previous_role'], 'orchestrator')
+        self.assertEqual(self.checkpoint_status('codex', session)['checkpoint_path'], str(note))
+        self.assertEqual(note.read_bytes(), original_bytes)
+
+        startup = self.event(harness='codex', session=session, source='startup')
+        self.assertIn('role: designer', startup.stdout)
+        self.assertIn('Designer marker', startup.stdout)
+        self.assertNotIn('Orchestrator marker', startup.stdout)
+        self.assertNotIn('Implementer marker', startup.stdout)
+        compacted = self.compact(harness='codex', session=session)
+        self.assertIn('Designer marker', compacted.stdout)
+        self.assertTrue(self.checkpoint_status('codex', session)['recovery']['required'])
+        held = self.pretool(harness='codex', session=session)
+        self.assertEqual(json.loads(held.stdout)['hookSpecificOutput']['permissionDecision'], 'deny')
+        self.recovery_read(1, harness='codex', session=session)
+        self.assertFalse(self.checkpoint_status('codex', session)['recovery']['required'])
+        self.assertEqual(self.pretool(harness='codex', session=session).stdout, '')
+
     def test_missing_publication_can_be_repaired_only_through_owned_draft(self):
         registered = self.enroll()
         saved = self.save()

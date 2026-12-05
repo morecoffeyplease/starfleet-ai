@@ -24,8 +24,8 @@ import uuid
 from urllib.parse import quote, unquote, urlsplit
 
 BASE_ROLES = ("implementer", "orchestrator")
-ROLES = (*BASE_ROLES, "fleet-coordinator")
-CHECKPOINT_ROLES = ("orchestrator", "fleet-coordinator")
+ROLES = (*BASE_ROLES, "fleet-coordinator", "designer")
+CHECKPOINT_ROLES = ("orchestrator", "fleet-coordinator", "designer")
 HARNESS_CHOICES = ("claude", "codex", "opencode")
 _BINDING_UNSET = object()
 LIMIT = 8192
@@ -393,6 +393,11 @@ Gather evidence of recurring problems and propose fixes that make existing requi
 Lane owners remain responsible for delivery and verification.
 - Keep your own Pattern Buffer checkpoint current.
 See the Fleet Coordinator guide for setup, handoffs, and reporting.
+
+# designer
+- Before settling a design fork, read the installed PStack Prototype playbook in full and follow its decision steps.
+- When resuming work, read the installed Session pickup playbook in full and reconcile it with the current mission and holds.
+- Stay within the approved scope and decision authority; record the selected option, evidence, and remaining uncertainty.
 
 # confirmation
 Restate the four lines above.
@@ -1204,7 +1209,7 @@ def sections_text(text):
                 raise ValueError("context must begin with # shared")
             if current not in ("shared", *ROLES, "confirmation") or current in result:
                 raise ValueError("use each exact heading once: # shared, # implementer, # orchestrator, "
-                                 "# fleet-coordinator, optional final # confirmation")
+                                 "# fleet-coordinator, # designer, optional final # confirmation")
             result[current] = []
         elif current is not None:
             result[current].append(line)
@@ -2419,7 +2424,7 @@ def handoff_report(root, gitdir, config_path, harness, session, explicit_setting
                 **resolved_role,
                 "detail": (f"Resolved role is {role} from {origin}." if role in CHECKPOINT_ROLES else
                            f"Resolved role is {role or 'unassigned'} from {origin}; "
-                           "expected orchestrator or fleet-coordinator."),
+                           "expected orchestrator, fleet-coordinator, or designer."),
                 "next_action": ("No role change is needed." if role in CHECKPOINT_ROLES else
                                 "Use the session's already-approved role through the supported assign or enrollment command."),
             }
@@ -2917,6 +2922,11 @@ def session_command(root, gitdir, args):
         if old_path.exists() and json.loads(bounded(old_path, FILE_LIMIT)).get("task_id"):
             raise ValueError("a dispatched task cannot be replaced by a session enrollment")
         role = args.role
+        from_role = getattr(args, "from_role", None)
+        if from_role is not None:
+            if not args.reviewed_update or role is None:
+                raise ValueError("--from-role requires an explicit --role and --reviewed-update")
+            require_own_session(args.harness, args.session)
         if role is None and args.reviewed_update:
             current = store.lookup_readonly(root, gitdir, args.harness, args.session)
             if current is None or current.state != "active":
@@ -2926,7 +2936,7 @@ def session_command(root, gitdir, args):
         validator = context_validator(root, args.harness, args.session)
         binding = store.enroll(root, gitdir, args.harness, args.session,
                                args.context_file, role or "orchestrator", validator,
-                               reviewed_update=args.reviewed_update, evidence=args.evidence)
+                               reviewed_update=args.reviewed_update, evidence=args.evidence, from_role=from_role)
     elif args.command == "enrollment-release":
         require_own_session(args.harness, args.session)
         previous = store.lookup(root, gitdir, args.harness, args.session)
@@ -3544,6 +3554,8 @@ def main():
         if name == "session-enroll":
             cmd.add_argument("--reviewed-update", action="store_true",
                              help="replace or restore this owner's approved source; requires --evidence")
+            cmd.add_argument("--from-role", choices=("orchestrator", "designer"),
+                             help="expect this current role for an approved exact-owner designer role change")
         if name in ("enrollment-release", "enrollment-adopt"):
             cmd.add_argument("--enrollment-id", required=True)
             cmd.add_argument("--evidence", required=True, help="existing authority/handoff evidence reference")
@@ -3553,7 +3565,7 @@ def main():
             cmd.add_argument("--next-harness", choices=("claude", "codex"), required=True)
             cmd.add_argument("--next-session", required=True)
         if name == "enrollment-adopt":
-            cmd.add_argument("--checkpoint-file", help="fresh reviewed incoming note; required for orchestrators and fleet coordinators")
+            cmd.add_argument("--checkpoint-file", help="fresh reviewed incoming note; required for checkpoint-eligible roles")
     cmd = sub.add_parser("reliability", help="summarize bounded local lifecycle events, not model comprehension")
     cmd.add_argument("--since", default="7d", help="report window, for example 7d or 24h (default: 7d)")
     cmd.add_argument("--json", action="store_true", dest="json_output",
@@ -3601,7 +3613,7 @@ def main():
     cmd.add_argument("--runtime-dir", help="explicit installed runtime directory")
     cmd.add_argument("--prepare-restart", action="store_true", help="prepare removal of legacy native hook copies without changing an existing checkpoint")
     for name in ("checkpoint-init", "checkpoint-config", "checkpoint-save", "checkpoint-status", "checkpoint-read"):
-        cmd = sub.add_parser(name, help="manage a private orchestrator or fleet coordinator checkpoint; see docs/checkpoints.md")
+        cmd = sub.add_parser(name, help="manage a private primary-session checkpoint; see docs/checkpoints.md")
         cmd.add_argument("--harness", choices=HARNESS_CHOICES, required=True)
         cmd.add_argument("--session", required=True, help="exact native checkpoint owner session ID")
         if name in ("checkpoint-init", "checkpoint-config"):
@@ -3965,8 +3977,8 @@ def main():
                     except FileExistsError:
                         source_existed = True
                 content = sections(source)
-                if args.default_role == "fleet-coordinator" and args.default_role not in content:
-                    raise ValueError("add # fleet-coordinator to the existing context before selecting that default role")
+                if args.default_role in ("fleet-coordinator", "designer") and args.default_role not in content:
+                    raise ValueError(f"add # {args.default_role} to the existing context before selecting that default role")
                 updated = {**previous, "version": 1, "root": str(root),
                            "default_role": args.default_role if args.default_role is not None
                            else previous.get("default_role"),

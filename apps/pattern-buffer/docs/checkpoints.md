@@ -1,8 +1,8 @@
-# Orchestrator checkpoints
+# Primary session checkpoints
 
 A checkpoint is a short note to your future self about current implementation state.
 It is separate from the approved mission and standing rules in the worktree default `.context-injector/context.md` or an explicitly enrolled session-named standing file.
-For multiple orchestrators sharing a checkout and for replacement ownership, follow the [session enrollment guide](session-enrollments.md).
+For multiple exact-session roles sharing a checkout and for replacement ownership, follow the [session enrollment guide](session-enrollments.md).
 The standing context injection supplies stable mission, role, rules and authoritative references; its changes follow the lane's approval requirements.
 The letter to yourself is the agent-maintained current implementation snapshot, updated within existing work authority.
 When a checkpoint is enrolled, its recovery reminder directs the agent to read and reconcile that letter; the letter cannot change standing policy or grant permission.
@@ -37,9 +37,9 @@ Owners must fit their approved context within the 8192-byte authoring budget and
 
 ## Pilot and installation authority
 
-Checkpoint support is opt-in per native orchestrator or Fleet Coordinator session and is off for existing lanes until enrolled.
+Checkpoint support is opt-in per native orchestrator, Fleet Coordinator, or designer session and is off for existing lanes until enrolled.
 Installing the code does not enroll a session.
-Orchestrators may self-enroll without separate human approval.
+Orchestrators, Fleet Coordinators, and designers may self-enroll without separate human approval.
 Enrollment never replaces standing text, changes product authority or releases a human hold.
 Tell the user in advance if activation will need their native hook-trust interaction, and wait for a safe normal restart boundary that preserves existing jobs and services.
 Existing enrolled sessions keep their notes and settings unless deliberately changed through the existing controls.
@@ -84,7 +84,7 @@ python3 /absolute/path/pattern_buffer_codex.py checkpoint-enroll --harness codex
 Use `pattern_buffer_claude.py` and `--harness claude` for Claude.
 Source-checkout usage is `python3 apps/pattern-buffer/pattern_buffer.py`.
 The worktree must already be registered with ordinary Pattern Buffer.
-The exact session must resolve to `orchestrator` or `fleet-coordinator`.
+The exact session must resolve to `orchestrator`, `fleet-coordinator`, or `designer`.
 Implementer sessions, task-bound sessions, and disabled worktrees are ineligible.
 Both harnesses require a matching standard installation with all four hook events before note adoption.
 If the preflight reports missing, partial or stale hooks, use the current package's `install --harness HARNESS` first.
@@ -93,7 +93,7 @@ For Claude, pass the actual native `--session SESSION_ID` unless the harness pro
 The first call prints the take-stock briefing, note template and detected threshold without changing files, hooks or registrations.
 
 OpenCode sessions use the same private checkpoint state and atomic publication rules through the opt-in context plugin.
-Assign the exact native `ses_` session as an orchestrator before enrollment because OpenCode sessions do not inherit a worktree default role.
+Assign the exact native `ses_` session an eligible checkpoint role before enrollment because OpenCode sessions do not inherit a worktree default role.
 The OpenCode plugin observes successful tool completion for draft publication and native compaction lifecycle events for bounded telemetry.
 Its event stream has no replay guarantee, so observed completion counts are explicitly uncertain when the plugin was inactive or disconnected.
 OpenCode percentage-based `--compact-at`, reminder thresholds and lead points remain disabled.
@@ -148,7 +148,7 @@ Confirm actual model-visible reception and ordinary automatic publication during
 ### Migrate older session-specific hooks
 
 Before enabling the standard source across old pilots, coordinate their existing process-local copies so the same event is not supplied twice.
-An already enrolled Codex orchestrator can explicitly prepare removal of those owned native copies without changing its note, thresholds or enrollment:
+An already enrolled Codex checkpoint owner can explicitly prepare removal of those owned native copies without changing its note, thresholds or enrollment:
 
 ```sh
 python3 /absolute/path/pattern_buffer_codex.py checkpoint-enroll --harness codex --prepare-restart
@@ -190,7 +190,7 @@ Do not create a second competing checkpoint if a lane already maintains a suitab
 
 ## Start and save a checkpoint
 
-First initialize Pattern Buffer in the disposable or approved owner worktree, then register the exact native orchestrator or Fleet Coordinator identity.
+First initialize Pattern Buffer in the disposable or approved owner worktree, then register the exact native orchestrator, Fleet Coordinator, or designer identity.
 
 ```sh
 python3 apps/pattern-buffer/pattern_buffer.py --cwd /absolute/worktree init --default-role orchestrator
@@ -354,6 +354,6 @@ Codex pressure sampling uses bounded, session-checked local token-usage records;
 Claude pressure sampling uses its session-specific status-line usage cache.
 Actual model-visible reminders and post-compaction reading must be measured separately from CLI fixtures and emitted hook output.
 Manual `/compact` verifies recovery without filling a window; it does not prove automatic pressure timing.
-Child implementers, Muse and broad rollout acceptance remain separate from orchestrator self-enrollment.
+Child implementers, Muse and broad rollout acceptance remain separate from primary-session checkpoint enrollment.
 
 Official surfaces: [Codex hooks](https://learn.chatgpt.com/docs/hooks), [Codex limits](https://learn.chatgpt.com/docs/config-file/config-reference), [Claude hooks](https://code.claude.com/docs/en/hooks) and [Claude status line](https://code.claude.com/docs/en/statusline).

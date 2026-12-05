@@ -142,6 +142,9 @@ class PatternBufferTests(unittest.TestCase):
         template_dir = SCRIPT.parent / "templates"
         default = (template_dir / "default.md").read_text()
         self.assertEqual(ci.TEMPLATE, default)
+        self.assertIn("# designer", default)
+        self.assertIn("PStack Prototype", default)
+        self.assertIn("Session pickup", default)
         self.assertIn("**Test failures and claims about systems**", default)
         self.assertNotIn("SO MUCH time is lost", default)
         self.assertFalse(hasattr(ci, "REPO_PROFILES"))
@@ -207,7 +210,7 @@ class PatternBufferTests(unittest.TestCase):
         session = "budget-boundary"
         env = {"STARFLEET_CONTEXT_DISPATCH": "",
                "XDG_STATE_HOME": str((self.root.parent / "owned-state").resolve())}
-        tail = "\n# implementer\ny\n# orchestrator\ny\n# fleet-coordinator\ny\n# confirmation\nz\n"
+        tail = "\n# implementer\ny\n# orchestrator\ny\n# fleet-coordinator\ny\n# designer\ny\n# confirmation\nz\n"
         for role in ci.ROLES:
             with self.subTest(role=role):
                 source.write_text("# shared\nx" + tail)
@@ -717,7 +720,8 @@ class PatternBufferTests(unittest.TestCase):
         source.write_text("# shared\n" + "Shared-é-🛰️\n" * 20 +
                           "# implementer\n" + "Implementation-ø\n" * 12 +
                           "# orchestrator\n" + "Decision-Ω\n" * 13 +
-                          "# fleet-coordinator\n" + "Coordination-ü\n" * 11)
+                          "# fleet-coordinator\n" + "Coordination-ü\n" * 11 +
+                          "# designer\n" + "Design-é\n" * 11)
         gitdir = Path(self.git_at(long_root, "rev-parse", "--absolute-git-dir").stdout.strip())
         session = "session-" + "é" * 35
 
@@ -966,6 +970,37 @@ class PatternBufferTests(unittest.TestCase):
         self.assertEqual(json.loads(self.cli("status").stdout)["default_role"], "fleet-coordinator")
         self.assertIn("Coordinate across lanes.", self.content(self.event()))
 
+    def test_designer_is_opt_in_and_keeps_legacy_context_role_isolated(self):
+        self.cli("init")
+        context = self.root / ".context-injector" / "context.md"
+        legacy = ("# shared\nShared marker\n# implementer\nImplementer marker\n"
+                  "# orchestrator\nOrchestrator marker\n")
+        context.write_text(legacy)
+        before = self.registration().read_bytes()
+
+        self.cli("init")
+        self.assertEqual(context.read_text(), legacy)
+        self.assertEqual(self.registration().read_bytes(), before)
+        self.assertIsNone(json.loads(self.cli("status").stdout)["default_role"])
+
+        refused_default = self.cli("init", "--default-role", "designer", success=False)
+        self.assertIn("add # designer to the existing context", refused_default.stderr)
+        self.assertEqual(context.read_text(), legacy)
+        self.assertEqual(self.registration().read_bytes(), before)
+
+        refused = self.assign("designer-session", "designer", success=False)
+        self.assertIn("missing section for assigned role: designer", refused.stderr)
+        self.assertEqual(context.read_text(), legacy)
+
+        context.write_text(legacy + "# designer\nDesigner marker\n")
+        self.assign("designer-session", "designer")
+        rendered = self.content(self.event(session="designer-session"))
+        self.assertIn("Shared marker", rendered)
+        self.assertIn("Designer marker", rendered)
+        self.assertNotIn("Implementer marker", rendered)
+        self.assertNotIn("Orchestrator marker", rendered)
+        self.assertIsNone(json.loads(self.cli("status").stdout)["default_role"])
+
     def test_status_explains_delivery_is_not_tracked(self):
         self.cli("init", "--default-role", "orchestrator")
         settings, runtime, options = self.install_args()
@@ -998,7 +1033,7 @@ class PatternBufferTests(unittest.TestCase):
         self.assertTrue(all(check["ok"] for check in report["checks"].values()))
         self.assertTrue(all(check.get("next_action") for check in report["checks"].values()))
         self.assertEqual(set(report["checks"]["context"]["budgets"]),
-                         {"implementer", "orchestrator", "fleet-coordinator"})
+                         {"implementer", "orchestrator", "fleet-coordinator", "designer"})
         for budget in report["checks"]["context"]["budgets"].values():
             self.assertLessEqual(budget["bytes_used"], budget["limit_bytes"])
         self.assertEqual(report["delivery_state"], "not_tracked")

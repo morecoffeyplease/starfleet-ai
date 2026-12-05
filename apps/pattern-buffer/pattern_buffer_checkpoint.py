@@ -637,7 +637,7 @@ def _primary(ci, root, gitdir, harness, session):
     config, _ = ci.load(root, gitdir)
     role, _, binding = ci.resolve_role(root, gitdir, config, harness, session)
     if role not in ci.CHECKPOINT_ROLES:
-        raise ValueError("checkpoints require a primary orchestrator or fleet-coordinator session")
+        raise ValueError("checkpoints require a primary orchestrator, fleet-coordinator, or designer session")
     if binding.get("task_id"):
         raise ValueError("task-bound sessions cannot own checkpoints")
     return config

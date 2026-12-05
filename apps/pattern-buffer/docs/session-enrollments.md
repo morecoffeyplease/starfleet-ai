@@ -4,7 +4,7 @@ Standing context defines an agent's approved mission, tracker, assignment and au
 A checkpoint is its separate, pruned current-state letter to its future self.
 Neither document grants authority beyond the user's instructions.
 
-## Multiple orchestrators in one worktree
+## Multiple exact-session roles in one worktree
 
 Use session enrollment when different agents share a checkout but have different missions.
 First initialize the worktree if it is not already registered, preserving any existing context and installation.
@@ -19,8 +19,9 @@ pattern-buffer --cwd /absolute/worktree validate --harness codex --session SESSI
 ```
 
 Use the actual native session ID and `--harness claude` for Claude.
-The reviewed standing file uses the `# shared`, `# implementer`, and `# orchestrator` sections.
+The reviewed standing file uses the `# shared`, `# implementer`, and `# orchestrator` sections, plus an optional section for the selected role.
 For a Fleet Coordinator, include `# fleet-coordinator` and pass `--role fleet-coordinator` at enrollment.
+For a designer, include `# designer` and pass `--role designer` at enrollment.
 Pattern Buffer appends only the selected role's guidance to shared context.
 A reviewed update or successor adoption keeps the assigned role.
 Omit `--role` to use the exact enrollment's role.
@@ -46,7 +47,17 @@ Direct changes to the registered file are treated as unreviewed until adopted th
 pattern-buffer --cwd /absolute/worktree session-enroll --harness codex --session SESSION_UUID --context-file /absolute/private/reviewed-standing.md --reviewed-update --evidence USER_APPROVAL_REFERENCE
 ```
 
-Then enroll the separate checkpoint from that session using its reviewed current-state note.
+For an existing designer who was enrolled as an orchestrator, use an explicitly approved reviewed role change from that exact native session.
+Set both the expected current role and the new role.
+The operation retains the enrollment ID and current checkpoint, and records the previous role in enrollment history.
+The same operation with the roles reversed uses the reviewed orchestrator context for an approved rollback.
+Ordinary reviewed updates and successor adoption continue to preserve the assigned role.
+
+```sh
+pattern-buffer --cwd /absolute/worktree session-enroll --harness claude --session SESSION_UUID --context-file /absolute/private/designer-standing.md --from-role orchestrator --role designer --reviewed-update --evidence USER_APPROVAL_REFERENCE
+```
+
+For a new session, enroll the separate checkpoint using its reviewed current-state note.
 Keep all existing native compaction thresholds and approvals; do not guess a Codex threshold.
 
 ```sh
