@@ -43,7 +43,10 @@ The prompt uses one safety line and an exact inbox reader command that carries t
 The monitor never copies message bodies into its database or logs.
 Recipients preserve each sender's request scope and existing holds, and address actionable requests at a safe checkpoint without canceling running work solely because a reminder arrived.
 
-The default timing is a reminder after 300 seconds, escalation after 900 seconds, a 600-second per-recipient cooldown for each kind of prompt, and a scan every 30 seconds.
+An exact Codex or Claude session with confirmed idle activity and an empty composer can get its first reminder on the next scan.
+The worker rechecks idle readiness immediately before reserving an early reminder, and preserves the selected transport, normal safety guards, per-recipient cooldown and durable attempt records.
+Working sessions and unknown idle states retain the 300-second guarded reminder threshold.
+The default scan interval is 30 seconds, the per-recipient cooldown is 600 seconds per prompt kind, and escalation starts after 900 seconds.
 These are configurable initial defaults, not a claim that the operator has approved a fleet-wide timing policy.
 Changing a timing setting requires stopping the monitor and editing its private `config.json` before restarting.
 `init` also accepts `--remind-after`, `--escalate-after`, `--cooldown`, and `--interval`, all in seconds.
