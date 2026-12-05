@@ -2,6 +2,7 @@
 
 Agent Notify opens and manages one Discord forum post per conversation for a configured Discord user.
 Use `--title` for the discussion topic.
+Include a verified GitHub link in the message body for each issue or pull request you mention.
 Agent Notify names the thread `<worktree short name>: <topic>`.
 Every new thread pings the configured user, including threads tagged FYI.
 It can route a short attention notice to the current CMUX chat when the optional Away Mode tool is available.

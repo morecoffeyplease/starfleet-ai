@@ -36,11 +36,14 @@ Keep a requested ongoing contact conversation open until the operator no longer 
 ## Format the body for Discord
 
 Discord renders Markdown, so structure the body instead of sending one paragraph.
+In opening posts, replies, and closing notes, link each GitHub issue or pull request you mention in the Discord body.
+Use the verified URL for the exact repository and item, with a label such as `[issue #154](https://github.com/OWNER/REPO/issues/154)` or `[PR #155](https://github.com/OWNER/REPO/pull/155)`.
+Keep passing `--issue N` on issue-related opening posts.
 Pass it on stdin with a quoted heredoc, never as `--body "..."`: inside double quotes, `\n` stays a literal backslash and `n` and appears as `\n` in Discord.
 
 ```sh
-agent-notify open --urgency normal --issue 155 --title "Merge and roll out PR 155?" <<'EOF'
-PR 155 is ready: https://github.com/OWNER/REPO/pull/155
+agent-notify open --urgency normal --issue 154 --title "Merge and roll out PR 155?" <<'EOF'
+[PR #155](https://github.com/OWNER/REPO/pull/155) is ready for review on [issue #154](https://github.com/OWNER/REPO/issues/154).
 
 **What it does**
 - **Shows byte headroom** in existing receipts and status.

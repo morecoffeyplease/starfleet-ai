@@ -22,6 +22,7 @@ The Hailing installer also installs the `agent-notify` Discord conversation comm
 Print its setup instructions with `agent-notify guide --print` before creating Discord configuration or a worker.
 Agent Notify keeps its existing private configuration and thread routing state, and registers posts with the existing Discord Watch worker when available.
 Use `--title` for the topic.
+When a Discord message mentions GitHub work, link to the exact issue or pull request in the body as shown in the [agent skill](skills/agent-notify/SKILL.md#format-the-body-for-discord).
 Agent Notify adds the worktree short name and pings the configured user on every new thread, including FYI.
 Use `agent-notify reply THREAD_ID --ping` to ask for action in an existing thread and a plain reply for a silent update.
 Use repeatable `--attach FILE` options on `open` and `reply` to upload up to 10 readable regular files per message, with a default limit of 10 MiB per file and 25 MiB total.
