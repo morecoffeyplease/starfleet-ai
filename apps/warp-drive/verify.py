@@ -956,6 +956,37 @@ def test_scheduler_refreshes_policy_version(temp):
           "policy label refresh rewrote history or emitted the wrong current event version")
 
 
+def test_attempt_metadata(temp):
+    state = temp / "attempt-metadata-state"
+    checkout = temp / "attempt-metadata-checkout"
+    checkout.mkdir()
+    owner = {"harness": "codex", "session": uuid_text(), "surface": uuid_text()}
+    common = [*owner_args(owner), "--worktree", checkout, "--family", "verify",
+              "--size", "light", "--workers", "1", "--expected-runtime", "30"]
+
+    def submit(key, *extra, ok=True):
+        return run_cli(state, "submit", "--key", key, *common, *extra, "--", "/bin/true", ok=ok)
+
+    legacy = parse_json(submit("legacy"))["request_id"]
+    check(not parse_json(submit("legacy"))["created"], "An untagged stable key should be reusable")
+    first = parse_json(submit("first", "--intent", "required"))["request_id"]
+    submit("early", "--retry-of", first, ok=False)
+    run_cli(state, "cancel", first, "--reason", "candidate changed")
+    run_cli(state, "cancel", first, "--reason", "duplicate call")
+    first_row = parse_json(run_cli(state, "inspect", first))["reservation"]
+    check(first_row["cancel_reason"] == "candidate changed", "Keep the original cancellation reason")
+    retry = parse_json(submit("retry", "--intent", "required", "--retry-of", first.upper(),
+                              "--retry-reason", "revised candidate"))["request_id"]
+    row = parse_json(run_cli(state, "inspect", retry))["reservation"]
+    check((row["intent"], row["retry_of"], row["retry_reason"]) ==
+          ("required", first, "revised candidate"), "Persist and display retry metadata")
+    submit("retry", "--intent", "diagnostic", "--retry-of", first, ok=False)
+    submit("unlinked", "--retry-reason", "missing reference", ok=False)
+    run_cli(state, "cancel", legacy)
+    check(parse_json(run_cli(state, "inspect", legacy))["reservation"]["cancel_reason"] is None,
+          "Keep unrecorded cancellation reasons unknown")
+
+
 def test_explicit_cpu_estimates(temp):
     owner = {"harness": "codex", "session": uuid_text(), "surface": uuid_text()}
     owner_flags = owner_args(owner)
@@ -4370,6 +4401,7 @@ def main():
             test_warning_reserved_claims_and_inherited_multiples(temp)
             test_scheduler_refreshes_policy_version(temp)
             test_explicit_cpu_estimates(temp)
+            test_attempt_metadata(temp)
             test_owner_args_cli(temp)
             test_owner_args_anonymous_codex_feed(temp)
             test_new_recipient_enrollment_guard(temp)

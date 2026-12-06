@@ -232,6 +232,9 @@ def connect(state_dir):
             db.execute("ALTER TABLE reservations ADD COLUMN requested_cpu_cores REAL")
         if "cpu_basis" not in columns:
             db.execute("ALTER TABLE reservations ADD COLUMN cpu_basis TEXT")
+        for name in ("intent", "retry_of", "retry_reason", "cancel_reason"):
+            if name not in columns:
+                db.execute(f"ALTER TABLE reservations ADD COLUMN {name} TEXT")
     defaults = {
         "schema_version": 1,
         "target_cpu_fraction": 0.95,
@@ -313,6 +316,14 @@ def current_repo(path):
         return str(Path(path).expanduser().resolve())
 
 
+def optional_reason(value, flag):
+    if value is None:
+        return None
+    require(isinstance(value, str) and 0 < len(value.strip()) <= 300 and value.strip().isprintable(),
+            f"{flag} must be 1-300 printable characters")
+    return value.strip()
+
+
 def request_content(args, owner, command):
     worktree_path = str(Path(args.worktree or os.getcwd()).expanduser().resolve())
     repo = str(Path(args.repo).expanduser().resolve()) if args.repo else current_repo(worktree_path)
@@ -342,6 +353,17 @@ def request_content(args, owner, command):
                 "--cpu-basis must be nonempty")
         values["requested_cpu_cores"] = requested_cpu_cores
         values["cpu_basis"] = cpu_basis.strip()
+    intent = getattr(args, "intent", None)
+    require(intent in (None, "required", "diagnostic"), "--intent must be required or diagnostic")
+    if intent is not None:
+        values["intent"] = intent
+    retry_of = getattr(args, "retry_of", None)
+    retry_reason = optional_reason(getattr(args, "retry_reason", None), "--retry-reason")
+    require(retry_reason is None or retry_of is not None, "--retry-reason requires --retry-of")
+    if retry_of is not None:
+        values["retry_of"] = canonical_uuid(retry_of, "--retry-of").lower()
+    if retry_reason is not None:
+        values["retry_reason"] = retry_reason
     require(values["size"] in ("light", "heavy"), "--size must be light or heavy")
     require(values["family"], "--family must be nonempty")
     require(values["workers"] > 0, "--workers must be positive")
@@ -377,6 +399,13 @@ def submit_one(db, request_key, content, owner, hailing_snapshot):
     worktree_id = worktree_identity(db, content["worktree_path"])
     if content.get("requested_cpu_cores") is not None:
         require_compatible_cpu_policy(db)
+    if content.get("retry_of") is not None:
+        predecessor = db.execute("SELECT * FROM reservations WHERE id=?", (content["retry_of"],)).fetchone()
+        require(predecessor is not None and predecessor["worktree_id"] == worktree_id and
+                predecessor["family"] == content["family"],
+                "--retry-of must reference an existing reservation in this checkout and family")
+        require(predecessor["state"] in ("finished", "cancelled") and predecessor["outcome"] != "succeeded",
+                "--retry-of must reference a terminal reservation without a successful outcome")
     identifier = str(uuid.uuid4())
     sequence = db.execute("SELECT COALESCE(MAX(sequence),0)+1 FROM reservations").fetchone()[0]
     created = now()
@@ -385,18 +414,20 @@ def submit_one(db, request_key, content, owner, hailing_snapshot):
         (id,request_key,content_sha256,sequence,worktree_id,repo,worktree_path,
          owner_harness,owner_session,owner_surface,size,family,workers,requested_cpu_cores,
          cpu_basis,expected_runtime,
-         command_json,state,created_at,eligible_at,wait_reason)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'waiting',?,?,?)""",
+         command_json,intent,retry_of,retry_reason,state,created_at,eligible_at,wait_reason)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'waiting',?,?,?)""",
         (identifier, request_key, digest, sequence, worktree_id, content["repo"],
          content["worktree_path"], owner["harness"], owner["session"], owner["surface"],
          content["size"], content["family"], content["workers"],
          content.get("requested_cpu_cores"), content.get("cpu_basis"), content["expected_runtime"],
-         json_text(content["command"]), created, start_at, "awaiting attached helper"))
+         json_text(content["command"]), content.get("intent"), content.get("retry_of"),
+         content.get("retry_reason"), created, start_at, "awaiting attached helper"))
     event(db, "submitted", identifier, request_key=request_key, sequence=sequence,
           worktree_id=worktree_id, repo=content["repo"], path=content["worktree_path"],
           size=content["size"], family=content["family"], workers=content["workers"],
           expected_runtime=content["expected_runtime"], command=content["command"],
-          policy_version=policy.POLICY_VERSION)
+          policy_version=policy.POLICY_VERSION,
+          **{key: content[key] for key in ("intent", "retry_of", "retry_reason") if key in content})
     if content.get("requested_cpu_cores") is not None:
         event(db, "cpu_estimate_declared", identifier,
               requested_cpu_cores=content["requested_cpu_cores"],
@@ -1788,6 +1819,8 @@ def deliver_completion_wake(db, state_dir, row, target, cmux, sender_surface):
     body = (f"Warp-drive completion {event_key}: reservation {request_id} finished "
             f"with outcome {row['outcome']} and exit code {row['exit_code']}. "
             f"Inspect it with: warp-drive --state-dir {shlex.quote(str(state_dir))} inspect {request_id}")
+    if row["outcome"] == "failed" and row["intent"] == "required":
+        body += " Check the request log before retrying. If repeating this check, use --retry-of with this reservation ID."
     if row["outcome"] == "unknown":
         body = (f"Warp-drive completion {event_key}: reservation {request_id} released capacity "
                 "after the workload was verified stopped. The exit result is unknown. "
@@ -2129,8 +2162,8 @@ def command_batch(args, state_dir):
                     "expected_runtime", "worktree", "command"}
         require(required <= set(item), f"Each item needs: {', '.join(sorted(required))}")
         owner = canonical_owner(item["harness"], item["session"], item["surface"])
-        class Args: pass
-        entry = Args()
+        entry = argparse.Namespace(
+            intent=item.get("intent"), retry_of=item.get("retry_of"), retry_reason=item.get("retry_reason"))
         entry.repo = item.get("repo")
         entry.worktree = item["worktree"]
         entry.size = item["size"]
@@ -2585,6 +2618,7 @@ def build_parser():
     inspect.add_argument("request_id")
     cancel = sub.add_parser("cancel", help="cancel a waiting or not-yet-started reservation")
     cancel.add_argument("request_id")
+    cancel.add_argument("--reason", help="optional reason for cancelling before launch")
     delay = sub.add_parser("delay", help="set or clear eligibility time")
     delay.add_argument("request_id")
     group = delay.add_mutually_exclusive_group(required=True)
@@ -2670,6 +2704,10 @@ def _add_request_args(parser):
                         help=f"optional positive CPU admission estimate; requires scheduler policy {policy.POLICY_VERSION}")
     parser.add_argument("--cpu-basis",
                         help="nonempty evidence or bound basis required with --cpu-cores")
+    parser.add_argument("--intent", choices=("required", "diagnostic"),
+                        help="optional purpose for first-attempt reporting")
+    parser.add_argument("--retry-of", help="terminal reservation ID being retried")
+    parser.add_argument("--retry-reason", help="optional reason for this retry")
     parser.add_argument("--expected-runtime", type=float, required=True,
                         help="expected duration of this command phase in seconds")
     parser.add_argument("--repo")
@@ -2820,6 +2858,7 @@ def _main(argv, product_umask):
                               "evidence_recorded": True,
                               "wake_status": "pending" if finished else None}, indent=2))
         elif args.command_name == "cancel":
+            reason = optional_reason(args.reason, "--reason")
             with immediate_transaction(db):
                 row = current_request(db, args.request_id)
                 if row["state"] == "cancelled":
@@ -2827,10 +2866,11 @@ def _main(argv, product_umask):
                 else:
                     require(row["state"] == "waiting" or (row["state"] == "reserved" and row["launch_intent_at"] is None),
                             "Started work is not stopped by warp-drive; the owner remains responsible")
-                    cur = db.execute("UPDATE reservations SET state='cancelled',outcome='cancelled',ended_at=?,lease_active=0 WHERE id=? AND state=? AND launch_intent_at IS ?",
-                                     (now(), row["id"], row["state"], row["launch_intent_at"]))
+                    cur = db.execute("UPDATE reservations SET state='cancelled',outcome='cancelled',ended_at=?,lease_active=0,cancel_reason=? WHERE id=? AND state=? AND launch_intent_at IS ?",
+                                     (now(), reason, row["id"], row["state"], row["launch_intent_at"]))
                     require(cur.rowcount == 1, "Reservation changed while cancelling; inspect current status")
-                    event(db, "cancelled", row["id"], idempotent=False)
+                    event(db, "cancelled", row["id"], idempotent=False,
+                          **({"reason": reason} if reason is not None else {}))
             print(json.dumps({"request_id": row["id"], "state": "cancelled"}, indent=2))
         elif args.command_name == "delay":
             with immediate_transaction(db):
