@@ -174,6 +174,16 @@ The scheduler does not preempt commands, and this soft target can temporarily ex
 The light reserve applies when light work is ready.
 A heavy command admitted while no light request is ready can consume that headroom until it exits, so a later light request may wait for that non-preemptible command.
 
+Use optional `--intent required` for work that must pass or `--intent diagnostic` for diagnostic runs including expected red controls.
+When deliberately repeating a terminal unsuccessful or canceled reservation, use a new key and pass its exact ID as `--retry-of REQUEST_ID`, with an optional `--retry-reason "short reason"`.
+The predecessor must belong to the same checkout and workload family.
+Use `warp-drive cancel REQUEST_ID --reason "short reason"` to explain a cancellation before launch.
+Use `inspect` to see recorded intent, retry lineage and cancellation reasons.
+Keep reasons short and omit secrets or command output.
+Batch items support the same optional submission fields as `intent`, `retry_of` and `retry_reason`.
+Wrappers can supply the fields they know, and omitted fields remain unknown.
+A failed required job gets a short retry hint in its existing completion notice.
+
 Use a stable request key for a client retry.
 An identical retry attaches to the same request, while changed command details, CPU estimate, or basis under that key are rejected.
 Use a new key only when you deliberately intend a new product-command run.
