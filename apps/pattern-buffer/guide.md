@@ -130,7 +130,7 @@ Unregistered worktrees emit no context.
 ## Required reads
 
 The worktree owner may register a reviewed manifest that names each required document, its absolute or home-relative path, and its applicable roles.
-An entry applies to the roles you list, using `orchestrator`, `implementer`, or `fleet-coordinator`.
+An entry applies to the roles you list, using `orchestrator`, `implementer`, `fleet-coordinator`, or `designer`.
 For example:
 
 ```json
@@ -317,7 +317,7 @@ The delivery seat does not infer repair-round decisions from those records or en
 If several agents share this worktree with different missions, first use `session-enroll --harness HARNESS --session SESSION_UUID --context-file /absolute/private/reviewed-standing.md`.
 It creates an ignored session-named file that completely replaces the worktree context for that session.
 Keep the separate checkpoint for current work and recovery.
-Use `--role fleet-coordinator` with a reviewed `# fleet-coordinator` section.
+For designers and Fleet Coordinators, see the [session enrollment guide](docs/session-enrollments.md).
 Use `status --harness HARNESS --session SESSION_UUID` to inspect the selected file; missing or invalid required files emit a blocking stop-and-notify alarm instead of borrowing another mission.
 Use `enrollment-release` and `enrollment-adopt` for an explicitly authorized successor, preserving exact identity and outgoing timer cancellation.
 If a required binding is missing, invalid or inactive, pause product work and inspect `enrollment-status --harness HARNESS --session SESSION_UUID`.
@@ -334,7 +334,7 @@ Use `reliability --json` for structured evidence and `reliability-config --reten
 Emission, submission, receipt and publication are different facts; note accuracy and model obedience are not inferred.
 
 Checkpoint enrollment is opt-in and does not assign a role.
-Primary sessions assigned to `orchestrator` or `fleet-coordinator` can enroll and publish a checkpoint.
+Primary `orchestrator`, `fleet-coordinator`, and `designer` sessions can enroll and publish checkpoints.
 The initial call is a read-only take-stock briefing:
 
 ```sh

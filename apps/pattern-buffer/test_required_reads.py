@@ -861,6 +861,23 @@ class RequiredReadsTests(unittest.TestCase):
                                  response_shape="claude" if harness == "claude" else None)
                 self.assertTrue(self.status(session=fleet_session, harness=harness)["gate_open"])
 
+    def test_required_read_can_target_designers_without_applying_to_other_roles(self):
+        self.register([{"name": "design-playbook", "path": str(self.document),
+                        "roles": ["designer"]}])
+        designer_session = "explicit-designer-session"
+        self.cli("assign", "--harness", "codex", "--session", designer_session,
+                 "--role", "designer")
+        self.start(session=designer_session)
+        self.start(session="ordinary-orchestrator-session")
+
+        self.assertFalse(self.status(session=designer_session)["gate_open"])
+        self.assertTrue(self.status(session="ordinary-orchestrator-session")["gate_open"])
+        rejected = self.read(name="design-playbook", session="ordinary-orchestrator-session", success=False)
+        self.assertIn("does not apply to the session role", rejected.stderr)
+
+        self.native_read(name="design-playbook", session=designer_session)
+        self.assertTrue(self.status(session=designer_session)["gate_open"])
+
     def test_pending_fleet_successor_preserves_role_and_checkpoint_requirement(self):
         self.initialize_checkpoint()
         self.save_checkpoint()

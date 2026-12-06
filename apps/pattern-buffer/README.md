@@ -68,7 +68,7 @@ An owner-linked child worktree always uses its owner's context and cannot select
 
 Use `compose` to place a reviewed rules file and a per-worktree mission into an ordinary context file.
 The rules file must include `# shared`, `# implementer`, and `# orchestrator`.
-It may also include `# fleet-coordinator` and an optional final `# confirmation` section.
+It may also include `# fleet-coordinator`, `# designer`, and an optional final `# confirmation` section.
 The mission file must include `# shared` and may include any role section.
 Mission text comes before rules text in each section, and only the rules file supplies confirmation text.
 The command reports SHA-256 digests, paragraph bytes, exact rendered role budgets, and local reference findings.
@@ -86,6 +86,9 @@ Session enrollment replaces the worktree context for that exact identity and fai
 For a Fleet Coordinator, select `--role fleet-coordinator` explicitly and provide the approved `# fleet-coordinator` section.
 The role receives shared and Fleet Coordinator guidance and can enroll a private checkpoint.
 See the [Fleet Coordinator setup guide](../../docs/fleet-coordinator/README.md).
+For a designer, select `--role designer` explicitly and provide the approved `# designer` section.
+Designer sessions receive only shared and designer guidance and can enroll a private checkpoint.
+The default starter tells designers to read the installed PStack Prototype playbook before settling a design fork and the installed Session pickup playbook when resuming.
 Use the [session enrollment guide](docs/session-enrollments.md) for replacement handoffs, identity checks, trust limits and recovery.
 The exact pending successor can inspect its binding with `enrollment-status` and run `enrollment-adopt` while standing context is pending, including when an existing checkpoint or required reads already hold ordinary tools.
 The hook admits this one recovery operation only when it matches the explicit safe release.
@@ -159,6 +162,8 @@ Keep existing enrollments, tasks and human holds intact rather than substituting
 ## Required reads
 
 An owner can register a reviewed JSON list of absolute or home-relative document paths and the roles that must read each entry.
+For every installation that assigns the designer role, include the installed PStack Prototype and Session pickup playbooks as separate required-read entries with `roles: ["designer"]`, alongside project-specific documents.
+Use each installation's actual playbook paths when preparing the manifest.
 Run `required-reads set` or `required-reads clear` from an interactive terminal outside every harness session, then type the worktree directory name when prompted.
 Agents may draft a list and inspect its status, but only the owner registers or clears it because harness sessions share the owner's operating-system account.
 The owner can temporarily open one exact session with `required-reads override --harness HARNESS --session SESSION_ID --reason REASON --minutes 1-60`; the terminal prompt requires the typed target session ID, and the override expires or resets with the context generation.

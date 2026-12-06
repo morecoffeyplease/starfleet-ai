@@ -24,7 +24,7 @@ MAX_EVENTS = 2048
 MAX_EVIDENCE_BYTES = 1024
 LOCK_TIMEOUT_SECONDS = 5
 HARNESS_NAMES = ("claude", "codex", "opencode")
-ROLE_NAMES = ("implementer", "orchestrator", "fleet-coordinator")
+ROLE_NAMES = ("implementer", "orchestrator", "fleet-coordinator", "designer")
 
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z")
 _SAFE_SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
@@ -720,11 +720,13 @@ def status(root, gitdir, harness, session_id):
 
 
 def enroll(root, gitdir, harness, session_id, source_file, role, validator, *,
-           reviewed_update=False, evidence=None):
+           reviewed_update=False, evidence=None, from_role=None):
     """Create an enrollment or explicitly review an update by its active owner."""
     harness, session_id, role = _harness(harness), _normalize_session(session_id, strict=True), _role(role)
     if type(reviewed_update) is not bool:
         raise ValueError("reviewed_update must be an explicit boolean")
+    if from_role is not None and (not reviewed_update or {from_role, role} != {"orchestrator", "designer"}):
+        raise ValueError("reviewed role changes support only orchestrator and designer")
     evidence = _evidence(evidence) if reviewed_update else None
     root, gitdir = _root_gitdir(root, gitdir)
     source_file, text, data = _source(source_file)
@@ -736,21 +738,21 @@ def enroll(root, gitdir, harness, session_id, source_file, role, validator, *,
         record, current = _find_record(registry, harness, session_id)
         if current:
             if (current["state"] != "active" or record["active_identity"] != identity
-                    or not reviewed_update or current["role"] != role):
+                    or not reviewed_update or current["role"] != (from_role or role)):
                 raise ValueError("only the active same owner may submit a reviewed context update")
             _check_marker(meta, root, record["enrollment_id"], current)
             old, observed_size, observed_digest = _read_reviewable_session(root, harness, session_id)
-            if (old is not None and observed_digest == current["source_sha256"]
+            if (from_role is None and old is not None and observed_digest == current["source_sha256"]
                     and old == data and current["source_file"] == str(source_file)):
                 return _public(root, gitdir, record["enrollment_id"], record, current)
             previous = current["source_sha256"]
-            current.update(source_file=str(source_file), source_sha256=_digest(data),
+            current.update(role=role, source_file=str(source_file), source_sha256=_digest(data),
                            source_bytes=len(data), updated_at=_now())
             _append_event(record, "reviewed_update", identity=identity, role=role,
                           previous_sha256=previous, source_sha256=current["source_sha256"],
                           observed_previous_sha256=observed_digest,
-                          observed_previous_bytes=observed_size,
-                          evidence=evidence)
+                          observed_previous_bytes=observed_size, evidence=evidence,
+                          **({"previous_role": from_role} if from_role is not None else {}))
             _check_registry_size(registry)
             _write_session(root, harness, session_id, data)
             _write_marker(meta, record["enrollment_id"], identity, "active", role,

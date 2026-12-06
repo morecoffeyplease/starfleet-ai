@@ -167,6 +167,33 @@ print(json.dumps({"event_key":sys.argv[-1],"outcome":"submitted","attempted":Tru
         self.assertIn("BETA_MISSION", self.hook(self.other))
         self.assertIn("STOP:", self.hook())
 
+    def test_designer_exact_session_handoff_preserves_role_and_checkpoint_requirement(self):
+        self.alpha.write_text(self.context("INITIAL") + "# designer\nFirst design assignment.\n")
+        self.beta.write_text(self.context("UPDATED") + "# designer\nNext design assignment.\n")
+        enrollment = json.loads(self.cli(
+            "session-enroll", "--harness", "codex", "--session", self.session,
+            "--context-file", str(self.alpha), "--role", "designer").stdout)
+        self.cli("enrollment-release", "--harness", "codex", "--session", self.session,
+                 "--enrollment-id", enrollment["enrollment_id"], "--next-harness", "codex",
+                 "--next-session", self.other, "--evidence", "approved designer handoff")
+        note = self.home / "designer-checkpoint.md"
+        note.write_text(NOTE)
+        adopt = ["enrollment-adopt", "--harness", "codex", "--session", self.other,
+                 "--enrollment-id", enrollment["enrollment_id"], "--context-file", str(self.beta),
+                 "--evidence", "reviewed designer successor"]
+
+        refused = self.cli(*adopt, success=False, env={"CODEX_THREAD_ID": self.other})
+        self.assertIn("designer adoption requires a fresh reviewed --checkpoint-file", refused.stderr)
+        adopted = json.loads(self.cli(*adopt, "--checkpoint-file", str(note),
+                                      env={"CODEX_THREAD_ID": self.other}).stdout)
+        self.assertEqual(adopted["enrollment"]["role"], "designer")
+        self.assertTrue(adopted["checkpoint_setup_required"])
+        self.assertEqual(adopted["reviewed_checkpoint_file"], str(note))
+        rendered = self.hook(self.other)
+        self.assertIn("Next design assignment.", rendered)
+        self.assertNotIn("Orchestrator marker", rendered)
+        self.assertNotIn("Implementer marker", rendered)
+
     def test_unenrolled_session_keeps_default_and_failed_update_preserves_good_file(self):
         self.assertIn("DEFAULT_MISSION", self.hook(self.other))
         binding = self.enroll()

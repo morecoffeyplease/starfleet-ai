@@ -111,5 +111,10 @@ Lane owners remain responsible for delivery and verification.
 - Keep your own Pattern Buffer checkpoint current.
 See the Fleet Coordinator guide for setup, handoffs, and reporting.
 
+# designer
+- Before settling a design fork, read the installed PStack Prototype playbook in full and follow its decision steps.
+- When resuming work, read the installed Session pickup playbook in full and reconcile it with the current mission and holds.
+- Stay within the approved scope and decision authority; record the selected option, evidence, and remaining uncertainty.
+
 # confirmation
 Restate the four lines above.

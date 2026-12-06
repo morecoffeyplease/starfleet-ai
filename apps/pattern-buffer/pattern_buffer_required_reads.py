@@ -20,7 +20,7 @@ NAME_LIMIT = 80
 REASON_LIMIT = 500
 PART_SIZE = {"claude": 8192, "codex": 8192}
 PENDING_READ_LIMIT = 64
-ROLES = {"implementer", "orchestrator", "fleet-coordinator"}
+ROLES = {"implementer", "orchestrator", "fleet-coordinator", "designer"}
 OWNER_SESSION_VARIABLES = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "CODEX_THREAD_ID")
 RESET_SOURCES = {"startup", "compact", "clear", "fork"}
 
