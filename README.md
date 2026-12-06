@@ -98,6 +98,7 @@ Implementers follow their parent's dispatch and task-replay instructions instead
 Use the [Fleet Operations setup guide](docs/fleet-coordinator/README.md) when the operator assigns a session to coordinate work across lanes.
 Enroll the coordinator in Pattern Buffer with `--role fleet-coordinator`, then use the guide to set up its roadmap, reporting routes, and role-specific skills.
 Use the [Backlog instance setup guide](docs/fleet-coordinator/backlog-setup.md) to create or adopt the project and configure its fields and views.
+Use [Fleet Roadmap](docs/fleet-coordinator/skills/fleet-roadmap/SKILL.md) for placement and native dependencies, and [Fleet Handoff](docs/fleet-coordinator/skills/fleet-handoff/SKILL.md) for the assignment checklist.
 
 ## Choose a component
 

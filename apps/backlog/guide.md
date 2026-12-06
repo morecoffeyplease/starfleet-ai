@@ -13,12 +13,16 @@ Run `backlog list --json` to confirm project access and read the current board.
 ## Read and dispatch
 
 Use `backlog list [--lane NAME] [--json]` to read board issues in milestone and priority order.
+In the canonical Backlog view, keep milestone and numeric priority ahead of status.
+Keep Status visible and turn off Show hierarchy so every delivery issue has its own Backlog row.
+Use the configured Trackers view for umbrella issues.
 Use `backlog next [--lane NAME] [--count N] [--json]` to see issue-eligible work and dependency read gaps.
 `backlog next` reads the board and live issue dependencies only.
 `--lane` sets the intended recipient context for unassigned candidates.
 Fleet checks lane, worktree, and all-work holds before handoff, and a lane context does not prove availability.
 Use `backlog check [--json]` to report the nine backlog hygiene rules.
-Use `backlog check --fix [--dry-run]` to sync only the Blocked by text field from complete native dependency reads.
+Use native GitHub issue dependencies as the blocker source.
+For instances that still show the legacy Blocked by field, `backlog check --fix [--dry-run]` refreshes only that projection from complete native reads.
 Use `OWNER/REPO#NUMBER` when an issue number appears in more than one configured repository.
 
 ## Change the board
@@ -39,4 +43,4 @@ Confirm each proposed icebox move with `approvedAction: "icebox"`.
 Keep the companion `FILE.undo.json` created by preview and apply.
 Use `backlog migrate apply --file FILE --dry-run` to inspect a migration before applying it.
 Use `backlog migrate undo --file FILE.undo.json` to restore the saved board state where GitHub permits.
-The Backlog and Trackers views need a one-time manual sort and grouping setup.
+The configured Backlog and Trackers views need a one-time manual sort setup.

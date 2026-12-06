@@ -26,19 +26,22 @@ Use one repository label named `tracker` for progress trackers.
 ## Create the views
 
 Create a table view named `Backlog` with filter `-closed:<@today-7d -label:tracker`.
-Use Backlog as the canonical roadmap view.
+Use Backlog as the canonical roadmap view for individual delivery issues.
+Turn off Show hierarchy so ranked sub-issues display in their own rows.
 Show Title, Priority milestone, Priority, Status, Hold, Notes, Lane, and Linked pull requests in the Backlog view.
 Create a table view named `Trackers` with filter `-closed:<@today-7d label:tracker`.
 Show Title, Priority milestone, Sub-issues progress, and Notes in the Trackers view.
+Use Trackers for umbrella records. Leave their numeric Priority empty.
 The API can create the views and filters, but one manual step remains.
 The Backlog placement order is Priority milestone, numeric Priority, then Status.
-Leave Backlog ungrouped so a status change keeps an issue beside its ranked neighbors.
+If Backlog uses Status groups, keep the milestone and priority sort within each group.
 If the Sort by menu supports only two fields, choose Priority milestone first and Priority second and keep Status visible.
 Use unique priority numbers within each milestone so a third sort key is unnecessary.
 Priority numbers restart in each milestone, so sorting by Priority alone mixes milestones together.
 Sort Trackers by Priority milestone.
 Changes stay in the browser until **Save view** is clicked and the confirmation that saves them for everyone is accepted.
-Confirm the result through the API: Backlog has empty `groupByFields`, and `sortByFields` starts with Priority milestone and Priority.
+Confirm through the API that Backlog `sortByFields` starts with Priority milestone and Priority.
+Check in the saved table that a ranked sub-issue appears as its own row.
 
 ## Configure and check the instance
 

@@ -84,6 +84,8 @@ test("migration preview maps trackers first and closed wins, and lists every dis
   assert.equal(byNumber.get(16).readyRoomApprovalLabel, "ready-room:blocker-fix");
   assert.equal(byNumber.get(16).next.priority, 900);
   assert.match(preview.priorityRule, /lower old Priority comes first/);
+  assert.match(preview.manualStep, /Turn off Show hierarchy in "Backlog" and sort by "Priority milestone" then "Priority"/);
+  assert.match(preview.manualStep, /Keep "Status" visible and hide the legacy "Blocked by" text field/);
   assert.equal(byNumber.get(4).next.status, "Done", "closed wins over old To do");
   assert.equal(byNumber.get(5).action, "review", "open Done is not carried silently");
   assert.equal(byNumber.get(6).action, "stay");
@@ -157,6 +159,7 @@ test("apply writes fields and views, a second apply sends nothing, and undo rest
   fs.writeFileSync(file, JSON.stringify(data, null, 2));
   const original = runner.getState();
   const dry = runner.run("migrate", "apply", "--file", file, "--dry-run");
+  assert.match(dry.all, /Turn off Show hierarchy in "Backlog"/);
   expectSuccess(t, dry);
   const dryCalls = runner.getState().calls.slice(original.calls.length);
   assert.ok(dryCalls.every((call) => ["BacklogProject", "BacklogItems"].includes(call.op)), "migration dry-run sends no GitHub writes");

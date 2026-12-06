@@ -12,6 +12,13 @@ export async function migrate(gh, config, argv, globalArgs) {
   throw new Error("Use backlog migrate preview --out FILE, migrate apply --file FILE, or migrate undo --file MANIFEST.");
 }
 
+function viewSetupInstructions(config) {
+  const { milestone, priority, status, blockedBy } = config.fields;
+  return `Turn off Show hierarchy in "${config.views.backlog}" and sort by "${milestone.name}" then "${priority.name}". `
+    + `Keep "${status.name}" visible and hide the legacy "${blockedBy.name}" text field. `
+    + `Use "${config.views.trackers}" for umbrella issues and sort it by "${milestone.name}".`;
+}
+
 async function preview(gh, config, args) {
   if (!args.out) throw new Error("Use backlog migrate preview --out FILE.");
   let project = await gh.project();
@@ -167,7 +174,7 @@ async function preview(gh, config, args) {
     priorityRule: "Within each milestone, lower old Priority comes first; equal or missing old Priority uses issue number ascending, then repository name ascending. Missing old Priority values follow numeric values.",
     discrepancies, rows,
     requiredViews: { backlog: "-closed:<@today-7d -label:" + config.trackerLabel, trackers: "-closed:<@today-7d label:" + config.trackerLabel },
-    manualStep: "Set Backlog view grouping to Status and sort by Priority milestone then Priority. Set Trackers sort by Priority milestone." };
+    manualStep: viewSetupInstructions(config) };
   const output = args.out;
   if (args["dry-run"]) {
     console.log(`Dry run: would write ${rows.length} issue rows and ${discrepancies.length} discrepancies to ${output}.`);
@@ -290,6 +297,7 @@ function newApplyManifestPath(previewFile) {
 async function apply(gh, config, args) {
   if (!args.file) throw new Error("Use backlog migrate apply --file FILE.");
   const data = readPreview(args.file);
+  data.manualStep = viewSetupInstructions(config);
   const previewUndoFile = `${args.file}.undo.json`;
   if (!fs.existsSync(previewUndoFile)) throw new Error(`Undo manifest is required before apply: ${previewUndoFile}. Recreate a fresh migration preview.`);
   if (data.applied) { console.log("Migration preview is already applied. No GitHub requests sent."); return; }

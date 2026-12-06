@@ -19,9 +19,10 @@ If the target or authority is unclear, confirm it before changing GitHub.
 - **Place issues.** Verify placement on additions and edits in this order: priority milestone, numeric priority, then status, using the instance's configured field names.
   Set the milestone and numeric priority on each actionable item and follow the requested neighbors regardless of their status.
   Keep unrelated priorities unchanged where there is room.
-  Keep status visible without grouping by it ahead of milestone and priority.
+  Keep status visible. Where the view groups by status, preserve milestone and priority order within each group.
   Preview operations that could renumber other rows.
-  Umbrella trackers follow the instance's tracker rules.
+  Give every deliverable its own ranked Backlog row.
+  Put umbrella trackers in the configured Trackers view using its tracker label, and leave their numeric priority unset.
   Keep approval separate from placement and dispatch.
 - **Record relationships.** Use native GitHub blocked-by links for actual prerequisites and sub-issues for parentage.
   Record related issues in the issue body so readers can navigate the work.
@@ -30,6 +31,7 @@ If the target or authority is unclear, confirm it before changing GitHub.
 - **Keep ownership and holds current.** Use the configured status and lane fields for verified state.
   If a hold stops pickup or implementation, record the owner and release condition in the configured hold and notes fields.
   Preserve existing operator holds and release authority.
+  Ordinary handoff checks and the GO prompt do not need a Hold value.
 
 ## Verify the change
 
@@ -38,7 +40,8 @@ If the target or authority is unclear, confirm it before changing GitHub.
   A legacy Blocked by text field is a display projection and may be hidden or stale.
   Surface a partial dependency read as unknown.
 - Verify membership in the actual configured saved view as well as project membership.
-  Check the saved view's filters and sort if an item is present on the project but absent or misplaced in the view.
+  If a ranked issue is missing or out of order in the table, check filters, status groups, and Show hierarchy.
+  Keep Show hierarchy off in Backlog so native sub-issues appear as individual ranked rows rather than under a collapsed parent.
   Read back the changed fields, the intended neighbors and the native relationships before reporting completion.
   If a write result is uncertain, check GitHub before retrying.
 - Use [Fleet handoff](../fleet-handoff/SKILL.md) for lane acceptance and dispatch.
