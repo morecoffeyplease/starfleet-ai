@@ -14,9 +14,9 @@ export async function migrate(gh, config, argv, globalArgs) {
 
 function viewSetupInstructions(config) {
   const { milestone, priority, status, blockedBy } = config.fields;
-  return `Leave the "${config.views.backlog}" view ungrouped and sort by "${milestone.name}" then "${priority.name}". `
+  return `Turn off Show hierarchy in "${config.views.backlog}" and sort by "${milestone.name}" then "${priority.name}". `
     + `Keep "${status.name}" visible and hide the legacy "${blockedBy.name}" text field. `
-    + `Sort "${config.views.trackers}" by "${milestone.name}".`;
+    + `Use "${config.views.trackers}" for umbrella issues and sort it by "${milestone.name}".`;
 }
 
 async function preview(gh, config, args) {

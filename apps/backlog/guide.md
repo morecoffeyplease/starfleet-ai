@@ -14,7 +14,8 @@ Run `backlog list --json` to confirm project access and read the current board.
 
 Use `backlog list [--lane NAME] [--json]` to read board issues in milestone and priority order.
 In the canonical Backlog view, keep milestone and numeric priority ahead of status.
-Keep Status visible without grouping by it.
+Keep Status visible and turn off Show hierarchy so every delivery issue has its own Backlog row.
+Use the configured Trackers view for umbrella issues.
 Use `backlog next [--lane NAME] [--count N] [--json]` to see issue-eligible work and dependency read gaps.
 `backlog next` reads the board and live issue dependencies only.
 `--lane` sets the intended recipient context for unassigned candidates.
