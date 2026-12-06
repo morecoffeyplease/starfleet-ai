@@ -18,22 +18,27 @@ Create one option per roadmap milestone, with names beginning `01 `, `02 `, and 
 Put the milestone's `Done means` text in its option description.
 Create a number field named `Priority`.
 Create a single-select field named `Hold` with the options `Operator` and `Fleet`.
-Create text fields named `Notes`, `Blocked by`, and `Lane`.
+Create text fields named `Notes` and `Lane`.
+Keep a `Blocked by` text field for Backlog's compatibility projection and leave it hidden in the canonical view.
+Native GitHub issue dependencies are authoritative.
 Use one repository label named `tracker` for progress trackers.
 
 ## Create the views
 
 Create a table view named `Backlog` with filter `-closed:<@today-7d -label:tracker`.
-Show Title, Priority milestone, Priority, Hold, Blocked by, Notes, Lane, and Linked pull requests in the Backlog view.
+Use Backlog as the canonical roadmap view.
+Show Title, Priority milestone, Priority, Status, Hold, Notes, Lane, and Linked pull requests in the Backlog view.
 Create a table view named `Trackers` with filter `-closed:<@today-7d label:tracker`.
 Show Title, Priority milestone, Sub-issues progress, and Notes in the Trackers view.
 The API can create the views and filters, but one manual step remains.
-Set Backlog grouping to Status and sort by Priority milestone then Priority.
-Choose Priority milestone first and Priority second in the Sort by menu, which accepts up to two fields in the order picked.
+The Backlog placement order is Priority milestone, numeric Priority, then Status.
+Leave Backlog ungrouped so a status change keeps an issue beside its ranked neighbors.
+If the Sort by menu supports only two fields, choose Priority milestone first and Priority second and keep Status visible.
+Use unique priority numbers within each milestone so a third sort key is unnecessary.
 Priority numbers restart in each milestone, so sorting by Priority alone mixes milestones together.
 Sort Trackers by Priority milestone.
 Changes stay in the browser until **Save view** is clicked and the confirmation that saves them for everyone is accepted.
-Confirm the result through the API: the view's `groupByFields` and `sortByFields` must list the fields above.
+Confirm the result through the API: Backlog has empty `groupByFields`, and `sortByFields` starts with Priority milestone and Priority.
 
 ## Configure and check the instance
 
@@ -48,6 +53,7 @@ Pass the configuration with `--config FILE` or set `BACKLOG_CONFIG`.
 Run `backlog doctor --json` to check local configuration without reading or writing GitHub.
 Run `backlog list --json` to confirm board access and inspect configured values.
 Run `backlog check --json` as the first hygiene check and resolve its reported issue and field gaps.
+Use [Fleet roadmap](skills/fleet-roadmap/SKILL.md) to operate and verify the board.
 
 ## Roles and holds
 

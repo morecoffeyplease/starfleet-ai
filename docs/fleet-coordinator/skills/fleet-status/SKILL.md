@@ -10,6 +10,8 @@ metadata:
 Use this skill only when the operator or approved standing context identifies the session as the Fleet Coordinator.
 An orchestrator reporting on its own lane should use its normal reporting workflow.
 
+Use [Fleet roadmap](../fleet-roadmap/SKILL.md) when reconciling or changing the GitHub roadmap.
+
 ## Use the fleet's reporting settings
 
 Read the operator-approved settings from the coordinator's standing context or current instruction:
@@ -56,7 +58,7 @@ An ad hoc report needs no timers.
    Correct verified discrepancies on existing items within your authority and keep the operator's priorities and holds in force.
    For waiting items and pending decisions, show the verified condition beside the accountable lane or owner in Notes.
    Mark an item unassigned when it has no owner, and mark uncertain ownership or conditions as needing confirmation.
-   Use native blocked-by links and link directly to the blocking issue, PR, or shareable evidence when available.
+   Use the roadmap skill for native issue dependencies and link directly to shareable blocker evidence where available.
    Keep issue-level pickup and implementation holds in Hold and Notes, and keep worktree, lane, all-work, merge-only, and production-only holds in Fleet's records.
    Summarize holds, decisions, proof windows, or external conditions in short text, with private links kept in their approved channels.
    Clear a condition once evidence confirms it has passed, then reassess readiness under existing holds.
