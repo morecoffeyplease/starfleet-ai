@@ -1,0 +1,43 @@
+---
+name: fleet-roadmap
+description: Maintain an approved GitHub Projects roadmap as the Fleet Coordinator. Use when adding or ordering work, recording issue relationships, checking roadmap fields, or verifying the canonical Backlog view.
+metadata:
+  starfleet-owner: fleet-coordinator
+---
+
+# Fleet roadmap
+
+Use the roadmap and authority identified in the coordinator's standing context.
+Resolve the GitHub project, repositories, canonical Backlog view, tracker label, and field and option mappings from the instance's existing Backlog configuration.
+Use the configured file with `BACKLOG_CONFIG` or `--config FILE`.
+GitHub Projects holds the roadmap state.
+The canonical view is the operator's reading surface, and other views can show subsets or different ordering.
+If the target or authority is unclear, confirm it before changing GitHub.
+
+## Maintain approved work
+
+- **Place issues.** Use the configured milestone and numeric priority fields on each actionable item.
+  Follow the requested neighbors and keep unrelated priorities unchanged where there is room.
+  Preview operations that could renumber other rows.
+  Umbrella trackers follow the instance's tracker rules.
+  Keep approval separate from placement and dispatch.
+- **Record relationships.** Use native GitHub blocked-by links for actual prerequisites and sub-issues for parentage.
+  Record related issues in the issue body so readers can navigate the work.
+  Board order alone never creates a dependency.
+  Use the repository's existing issue-writing guidance for the rest of the body.
+- **Keep ownership and holds current.** Use the configured status and lane fields for verified state.
+  If a hold stops pickup or implementation, record the owner and release condition in the configured hold and notes fields.
+  Preserve existing operator holds and release authority.
+
+## Verify the change
+
+- Use `backlog list --json` to check the roadmap rows and `backlog check --json` for hygiene findings such as missing or duplicate priorities, dependency cycles and undocumented holds.
+  Check native GitHub dependencies before treating a candidate as unblocked.
+  A legacy Blocked by text field is a display projection and may be hidden or stale.
+  Surface a partial dependency read as unknown.
+- Verify membership in the actual configured saved view as well as project membership.
+  Check the saved view's filters and sort if an item is present on the project but absent or misplaced in the view.
+  Read back the changed fields, the intended neighbors and the native relationships before reporting completion.
+  If a write result is uncertain, check GitHub before retrying.
+- Use [Fleet handoff](../fleet-handoff/SKILL.md) for lane acceptance and dispatch.
+  Use [Fleet status](../fleet-status/SKILL.md) to report roadmap changes and unresolved conditions.

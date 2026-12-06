@@ -18,13 +18,16 @@ Create one option per roadmap milestone, with names beginning `01 `, `02 `, and 
 Put the milestone's `Done means` text in its option description.
 Create a number field named `Priority`.
 Create a single-select field named `Hold` with the options `Operator` and `Fleet`.
-Create text fields named `Notes`, `Blocked by`, and `Lane`.
+Create text fields named `Notes` and `Lane`.
+Keep a `Blocked by` text field for Backlog's compatibility projection and leave it hidden in the canonical view.
+Native GitHub issue dependencies are authoritative.
 Use one repository label named `tracker` for progress trackers.
 
 ## Create the views
 
 Create a table view named `Backlog` with filter `-closed:<@today-7d -label:tracker`.
-Show Title, Priority milestone, Priority, Hold, Blocked by, Notes, Lane, and Linked pull requests in the Backlog view.
+Use Backlog as the canonical roadmap view.
+Show Title, Priority milestone, Priority, Status, Hold, Notes, Lane, and Linked pull requests in the Backlog view.
 Create a table view named `Trackers` with filter `-closed:<@today-7d label:tracker`.
 Show Title, Priority milestone, Sub-issues progress, and Notes in the Trackers view.
 The API can create the views and filters, but one manual step remains.
@@ -48,6 +51,7 @@ Pass the configuration with `--config FILE` or set `BACKLOG_CONFIG`.
 Run `backlog doctor --json` to check local configuration without reading or writing GitHub.
 Run `backlog list --json` to confirm board access and inspect configured values.
 Run `backlog check --json` as the first hygiene check and resolve its reported issue and field gaps.
+Use [Fleet roadmap](skills/fleet-roadmap/SKILL.md) to operate and verify the board.
 
 ## Roles and holds
 

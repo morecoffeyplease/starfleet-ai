@@ -10,6 +10,7 @@ metadata:
 Use this skill only when the operator or approved standing context identifies this session as the Fleet Coordinator.
 An orchestrator dispatching work to its own implementer follows its existing dispatch workflow.
 Skill discovery alone grants no assignment, resource, merge, or production authority.
+Use [Fleet roadmap](../fleet-roadmap/SKILL.md) for issue placement, native relationships, and board readback.
 
 ## Before dispatch
 
@@ -47,7 +48,7 @@ Skill discovery alone grants no assignment, resource, merge, or production autho
    Run `backlog list --json` to verify the board values and update the lane's assigned-work pointer through its supported path.
    Keep any verified waiting or decision condition visible beside the owner in Notes.
    Mark an item unassigned if it has no owner, and mark uncertain ownership or conditions as needing confirmation.
-   Use linked dependencies where supported, with direct links to shareable blockers or evidence and short text for unlinked conditions.
+   Use the roadmap skill to record actual dependencies in GitHub and use Notes for unlinked conditions.
    Clear a condition after verifying it has passed, then reassess readiness under existing holds.
    Retain standing mission and policy unless the operator approves a reviewed update.
    Record the new assignment in the published checkpoint.

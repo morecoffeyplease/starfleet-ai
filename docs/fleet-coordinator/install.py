@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 
 
-SKILL_NAMES = ("fleet-handoff", "fleet-status")
+SKILL_NAMES = ("fleet-handoff", "fleet-roadmap", "fleet-status")
 OWNER_MARKER = "  starfleet-owner: fleet-coordinator"
 
 

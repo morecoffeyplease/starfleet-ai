@@ -46,7 +46,7 @@ Keep each lane's checkpoint under its own owner.
 
 ## Install the coordinator skills
 
-Install both skills into a coordinator-specific directory that the harness discovers when available.
+Install the Fleet skills into a coordinator-specific directory that the harness discovers when available.
 Run the installer from a Starfleet checkout and pass that directory with `--skills-dir`.
 For a harness that uses a shared user skill directory, use the applicable command:
 
@@ -56,10 +56,10 @@ python3 docs/fleet-coordinator/install.py --skills-dir "$HOME/.claude/skills"
 ```
 
 In a shared directory the skills can be visible to other sessions, so each checks the coordinator mandate before acting.
-The installer copies the maintained [Fleet handoff](skills/fleet-handoff/SKILL.md) and [Fleet status](skills/fleet-status/SKILL.md) skills and prints their installed paths.
+The installer copies the maintained [Fleet handoff](skills/fleet-handoff/SKILL.md), [Fleet roadmap](skills/fleet-roadmap/SKILL.md), and [Fleet status](skills/fleet-status/SKILL.md) skills and prints their installed paths.
 Read the installed files or ask the harness to list its skills to check discovery.
 Re-run the same installer to update the Starfleet-owned copies.
-To remove the skills, remove the installed `fleet-handoff/SKILL.md` and `fleet-status/SKILL.md` you own.
+To remove the skills, remove the installed `fleet-handoff/SKILL.md`, `fleet-roadmap/SKILL.md`, and `fleet-status/SKILL.md` you own.
 Installation creates no session registration, hook, worker, or assignment.
 
 ## Monitor Fleet disk space
@@ -73,6 +73,7 @@ The [disk monitoring guide](../../apps/hailing-frequencies/fleet-operations.md) 
 - **Roadmap.** Use the configured GitHub project and run `backlog list --json` for issue status, milestone, priority, hold, blocker, and lane values.
   Keep only approved work on the board and leave unapproved work in the icebox.
   Use [the Backlog setup guide](backlog-setup.md) to configure a project for any Starfleet instance.
+  Use [Fleet roadmap](skills/fleet-roadmap/SKILL.md) for changes to the configured view, issue placement, field hygiene, and native relationships.
   Use [Fleet handoff](skills/fleet-handoff/SKILL.md) to select work with `backlog next` and reconcile the board after handoff.
 - **Dispatch.** Use [Fleet handoff](skills/fleet-handoff/SKILL.md) to move approved work between lanes or assign the next item to an available lane.
   For an orchestrator replacement or custody transfer, follow the authorized [Replicator handoff guide](../../apps/replicator/guide.md).
