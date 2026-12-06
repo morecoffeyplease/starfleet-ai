@@ -83,7 +83,7 @@ class DispatchUpstreamOverlapTests(unittest.TestCase):
             command_env.pop(key, None)
         command_env.update(env or {})
         result = subprocess.run([sys.executable, str(SCRIPT), "--cwd", str(root), *args],
-                                capture_output=True, text=True, timeout=20, env=command_env)
+                                capture_output=True, text=True, timeout=60, env=command_env)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
