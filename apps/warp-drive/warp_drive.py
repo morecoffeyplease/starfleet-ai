@@ -324,6 +324,12 @@ def optional_reason(value, flag):
     return value.strip()
 
 
+def cpu_profile_name(value):
+    require(isinstance(value, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", value),
+            "CPU profile name must contain 1-64 lowercase letters, digits or hyphens")
+    return value
+
+
 def request_content(args, owner, command):
     worktree_path = str(Path(args.worktree or os.getcwd()).expanduser().resolve())
     repo = str(Path(args.repo).expanduser().resolve()) if args.repo else current_repo(worktree_path)
@@ -353,6 +359,9 @@ def request_content(args, owner, command):
                 "--cpu-basis must be nonempty")
         values["requested_cpu_cores"] = requested_cpu_cores
         values["cpu_basis"] = cpu_basis.strip()
+    profile = getattr(args, "cpu_profile", None)
+    if profile is not None:
+        values["cpu_profile"] = cpu_profile_name(profile)
     intent = getattr(args, "intent", None)
     require(intent in (None, "required", "diagnostic"), "--intent must be required or diagnostic")
     if intent is not None:
@@ -397,6 +406,15 @@ def submit_one(db, request_key, content, owner, hailing_snapshot):
         return existing["id"], False
     require_hailing_enrollment(owner, hailing_snapshot)
     worktree_id = worktree_identity(db, content["worktree_path"])
+    # Hash caller input before resolving local defaults, so configuration changes
+    # never change the identity or estimate of an existing request.
+    profile = content.get("cpu_profile")
+    if profile is not None and "requested_cpu_cores" not in content:
+        profiles = get_setting(db, "cpu_profiles") or {}
+        estimate = profiles.get(profile, {}).get(str(content["workers"]))
+        if estimate is not None and get_setting(db, "policy_version") == policy.POLICY_VERSION:
+            content = {**content, "requested_cpu_cores": estimate["cores"],
+                       "cpu_basis": estimate["basis"]}
     if content.get("requested_cpu_cores") is not None:
         require_compatible_cpu_policy(db)
     if content.get("retry_of") is not None:
@@ -427,7 +445,7 @@ def submit_one(db, request_key, content, owner, hailing_snapshot):
           size=content["size"], family=content["family"], workers=content["workers"],
           expected_runtime=content["expected_runtime"], command=content["command"],
           policy_version=policy.POLICY_VERSION,
-          **{key: content[key] for key in ("intent", "retry_of", "retry_reason") if key in content})
+          **{key: content[key] for key in ("intent", "retry_of", "retry_reason", "cpu_profile") if key in content})
     if content.get("requested_cpu_cores") is not None:
         event(db, "cpu_estimate_declared", identifier,
               requested_cpu_cores=content["requested_cpu_cores"],
@@ -2171,6 +2189,7 @@ def command_batch(args, state_dir):
         entry.workers = item["workers"]
         entry.cpu_cores = item.get("cpu_cores")
         entry.cpu_basis = item.get("cpu_basis")
+        entry.cpu_profile = item.get("cpu_profile")
         entry.expected_runtime = item["expected_runtime"]
         content = request_content(entry, owner, item["command"])
         prepared.append((item["key"], content, owner))
@@ -2665,6 +2684,16 @@ def build_parser():
     notifications = config_sub.add_parser("notifications")
     notifications.add_argument("mode", choices=("on", "off"))
     notifications.add_argument("--actor", required=True)
+    profile = config_sub.add_parser("cpu-profile", help="configure a machine-local CPU estimate")
+    profile_modes = profile.add_subparsers(dest="profile_action", required=True)
+    for name in ("set", "remove"):
+        action = profile_modes.add_parser(name)
+        action.add_argument("name")
+        action.add_argument("workers", type=int)
+        action.add_argument("--actor", required=True)
+        if name == "set":
+            action.add_argument("cores", type=float)
+            action.add_argument("--basis", required=True)
     config_sub.add_parser("show")
     doctor = sub.add_parser("doctor", help="inspect local scheduler, sample and Hailing readiness")
     doctor.add_argument("--starfleet-json", action="store_true",
@@ -2704,6 +2733,7 @@ def _add_request_args(parser):
                         help=f"optional positive CPU admission estimate; requires scheduler policy {policy.POLICY_VERSION}")
     parser.add_argument("--cpu-basis",
                         help="nonempty evidence or bound basis required with --cpu-cores")
+    parser.add_argument("--cpu-profile", help="optional local profile for this known workload")
     parser.add_argument("--intent", choices=("required", "diagnostic"),
                         help="optional purpose for first-attempt reporting")
     parser.add_argument("--retry-of", help="terminal reservation ID being retried")
@@ -2978,11 +3008,30 @@ def _main(argv, product_umask):
                     enabled = args.mode == "on"
                     set_setting(db, "notifications_enabled", enabled)
                     event(db, "notifications_changed", None, enabled=enabled)
+                elif action == "cpu-profile":
+                    resolve_actor(db, args.actor)
+                    name = cpu_profile_name(args.name)
+                    require(args.workers > 0, "Profile workers must be positive")
+                    profiles = get_setting(db, "cpu_profiles") or {}
+                    slots = profiles.setdefault(name, {})
+                    workers = str(args.workers)
+                    if args.profile_action == "set":
+                        require(math.isfinite(args.cores) and args.cores > 0,
+                                "Profile cores must be a finite positive number")
+                        basis = optional_reason(args.basis, "--basis")
+                        slots[workers] = {"cores": args.cores, "basis": basis}
+                    else:
+                        slots.pop(workers, None)
+                        if not slots:
+                            del profiles[name]
+                    set_setting(db, "cpu_profiles", profiles)
+                    event(db, "cpu_profile_changed", name=name, workers=args.workers,
+                          action=args.profile_action, actor=args.actor)
                 elif action == "show":
                     print(json.dumps({key: get_setting(db, key) for key in
                                       ("target_cpu_fraction", "operator", "delegates", "notifications_enabled",
                                        "warning_heavy_limit", "policy_version", "current_round",
-                                       "order_revision")}, indent=2))
+                                       "order_revision")} | {"cpu_profiles": get_setting(db, "cpu_profiles") or {}}, indent=2))
                     return 0
             if args.config_action != "show":
                 print(json.dumps({"action": args.config_action, "updated": True}, indent=2))

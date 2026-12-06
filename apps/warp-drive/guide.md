@@ -157,6 +157,23 @@ If the state reports an older or unknown policy, wait for the coordinator-author
 Before rolling back to a scheduler that predates v7, allow active explicit-estimate commands to finish and let waiting requests run under v9, v8, or a compatible v7 scheduler, or cancel them.
 Restore the older scheduler only after no waiting or active request has an explicit estimate because that scheduler will use the generic fallback for those rows.
 Batch items may add the optional `cpu_cores` and `cpu_basis` fields together.
+An operator or delegate can set a machine-local estimate for a workload name and declared slot count.
+
+```sh
+warp-drive config cpu-profile set scoped-check 2 3 --basis "Measured startup and steady CPU on this host" --actor OPERATOR_ID
+warp-drive config cpu-profile remove scoped-check 2 --actor OPERATOR_ID
+```
+
+Pass `--cpu-profile scoped-check` on `run` or `submit`, or use `cpu_profile` in a batch item.
+The profile name selects an estimate for the workload the submitter identifies, and Warp Drive does not infer cache state from a command or path.
+Use a profile only if its basis covers what can actually launch after waiting.
+If a job can silently turn into a cold build, use the fallback or split that build into its own reservation.
+An explicit estimate takes precedence.
+An unconfigured profile or slot count uses the fallback, as does a scheduler without the compatible policy.
+`config show` lists local profiles.
+The selected estimate is recorded at submission and profile edits affect only new keys.
+Retry a stable key with the same original profile flag, regardless of later configuration changes.
+
 The target defaults to 95 percent and can be changed by the configured operator with `warp-drive config target 0.90 --actor OPERATOR_ID`.
 New grants stay in projected load until a host sample arrives at least ten seconds after their helper start or grant time.
 Fitting work receives its ordinary worktree turn before an aged request protects its worktree from heavy backfill.

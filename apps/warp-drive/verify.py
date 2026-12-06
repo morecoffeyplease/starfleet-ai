@@ -956,6 +956,47 @@ def test_scheduler_refreshes_policy_version(temp):
           "policy label refresh rewrote history or emitted the wrong current event version")
 
 
+def test_local_cpu_profiles(temp):
+    state = temp / "local-cpu-profiles"
+    owner = {"harness": "codex", "session": uuid_text(), "surface": uuid_text()}
+    actor = parse_json(run_cli(state, "init"))["operator"]
+    with contextlib.closing(warp_drive.connect(state)) as db, db:
+        warp_drive.set_setting(db, "policy_version", policy.POLICY_VERSION)
+    def configure(action, slots, *args):
+        return run_cli(state, "config", "cpu-profile", action, "profile", slots,
+                       "--actor", actor, *args)
+
+    def submit(key, slots, *args):
+        return parse_json(run_cli(state, "submit", "--key", key, *owner_args(owner),
+                                  "--size", "heavy", "--family", "verify", "--workers", slots,
+                                  "--expected-runtime", 30, "--cpu-profile", "profile", *args,
+                                  "--", "/bin/sh", "-c", "exit 0"))
+
+    def estimate(key):
+        return parse_json(run_cli(state, "inspect", key))["reservation"]["requested_cpu_cores"]
+
+    configure("set", 2, 6, "--basis", "local measurement")
+    configure("set", 4, 13, "--basis", "local measurement")
+    first = submit("two", 2)
+    check(estimate("two") == 6, "Resolve the local slot estimate")
+    batch_file = state / "batch.json"
+    batch_file.write_text(json.dumps([{
+        **owner, "key": "four", "worktree": str(ROOT), "size": "heavy", "family": "verify",
+        "workers": 4, "expected_runtime": 30, "cpu_profile": "profile", "command": ["/bin/sh"],
+    }]))
+    run_cli(state, "batch", "--file", batch_file)
+    check(estimate("four") == 13, "Resolve the batch profile")
+    check(not parse_json(run_cli(state, "batch", "--file", batch_file))["requests"][0]["created"],
+          "Reuse a batch profile without a duplicate")
+    submit("explicit", 2, "--cpu-cores", 7, "--cpu-basis", "explicit override")
+    check(estimate("explicit") == 7, "Caller estimates take precedence")
+    configure("remove", 2)
+    check(submit("two", 2)["request_id"] == first["request_id"] and estimate("two") == 6,
+          "Stable-key retry retains the recorded estimate after removal")
+    submit("fallback", 2)
+    check(estimate("fallback") is None, "Use the fallback for an unconfigured slot count")
+
+
 def test_attempt_metadata(temp):
     state = temp / "attempt-metadata-state"
     checkout = temp / "attempt-metadata-checkout"
@@ -4402,6 +4443,7 @@ def main():
             test_scheduler_refreshes_policy_version(temp)
             test_explicit_cpu_estimates(temp)
             test_attempt_metadata(temp)
+            test_local_cpu_profiles(temp)
             test_owner_args_cli(temp)
             test_owner_args_anonymous_codex_feed(temp)
             test_new_recipient_enrollment_guard(temp)
