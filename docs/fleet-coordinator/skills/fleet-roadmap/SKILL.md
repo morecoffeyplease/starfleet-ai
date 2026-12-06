@@ -16,8 +16,10 @@ If the target or authority is unclear, confirm it before changing GitHub.
 
 ## Maintain approved work
 
-- **Place issues.** Use the configured milestone and numeric priority fields on each actionable item.
-  Follow the requested neighbors and keep unrelated priorities unchanged where there is room.
+- **Place issues.** Verify placement on additions and edits in this order: priority milestone, numeric priority, then status, using the instance's configured field names.
+  Set the milestone and numeric priority on each actionable item and follow the requested neighbors regardless of their status.
+  Keep unrelated priorities unchanged where there is room.
+  Keep status visible without grouping by it ahead of milestone and priority.
   Preview operations that could renumber other rows.
   Umbrella trackers follow the instance's tracker rules.
   Keep approval separate from placement and dispatch.

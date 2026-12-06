@@ -31,12 +31,14 @@ Show Title, Priority milestone, Priority, Status, Hold, Notes, Lane, and Linked 
 Create a table view named `Trackers` with filter `-closed:<@today-7d label:tracker`.
 Show Title, Priority milestone, Sub-issues progress, and Notes in the Trackers view.
 The API can create the views and filters, but one manual step remains.
-Set Backlog grouping to Status and sort by Priority milestone then Priority.
-Choose Priority milestone first and Priority second in the Sort by menu, which accepts up to two fields in the order picked.
+The Backlog placement order is Priority milestone, numeric Priority, then Status.
+Leave Backlog ungrouped so a status change keeps an issue beside its ranked neighbors.
+If the Sort by menu supports only two fields, choose Priority milestone first and Priority second and keep Status visible.
+Use unique priority numbers within each milestone so a third sort key is unnecessary.
 Priority numbers restart in each milestone, so sorting by Priority alone mixes milestones together.
 Sort Trackers by Priority milestone.
 Changes stay in the browser until **Save view** is clicked and the confirmation that saves them for everyone is accepted.
-Confirm the result through the API: the view's `groupByFields` and `sortByFields` must list the fields above.
+Confirm the result through the API: Backlog has empty `groupByFields`, and `sortByFields` starts with Priority milestone and Priority.
 
 ## Configure and check the instance
 
