@@ -76,6 +76,7 @@ The [disk monitoring guide](../../apps/hailing-frequencies/fleet-operations.md) 
   Use [Fleet roadmap](skills/fleet-roadmap/SKILL.md) for changes to the configured view, issue placement, field hygiene, and native relationships.
   Use [Fleet handoff](skills/fleet-handoff/SKILL.md) to select work with `backlog next` and reconcile the board after handoff.
 - **Dispatch.** Use [Fleet handoff](skills/fleet-handoff/SKILL.md) to move approved work between lanes or assign the next item to an available lane.
+  The checklist starts with owner cleanup and ends with verified recovery, an explicit GO, and owner acceptance.
   For an orchestrator replacement or custody transfer, follow the authorized [Replicator handoff guide](../../apps/replicator/guide.md).
 - **Context.** Verify the published checkpoint, recover it in the receiving session, and keep the assignment pointer current.
   Use the [Pattern Buffer checkpoint guide](../../apps/pattern-buffer/docs/checkpoints.md) for exact commands and evidence.

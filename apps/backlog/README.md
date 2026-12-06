@@ -36,6 +36,7 @@ Run it explicitly because it is not part of `npm test`.
 Applying a migration writes its refreshed undo manifest to a new timestamped file and prints that path; pass the printed path to `migrate undo --file`.
 
 The Fleet Coordinator is the only writer of the custom backlog fields.
+Follow [Fleet Roadmap](../../docs/fleet-coordinator/skills/fleet-roadmap/SKILL.md) for placement, native dependencies, and saved-view readback.
 The coordinator keeps native lane ownership, repository readiness, and existing approval authority in force.
 Lane owners continue to use their authorized issue, pull request, review, verification, merge, and production workflows.
 Backlog does not grant session, resource, merge, or production permissions.
