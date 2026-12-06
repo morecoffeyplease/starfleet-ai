@@ -36,7 +36,8 @@ Use [Fleet roadmap](../fleet-roadmap/SKILL.md) for issue placement, native relat
    Record the receiving lane and any waiting condition on the roadmap.
    Have the owner update the Pattern Buffer assignment pointer and its owned mission, then publish the new checkpoint.
    Verify it names the issue, scope, base, next action, jobs and retained evidence and holds.
-   The new assignment starts only after verified recovery and GO.
+   The new assignment starts after verified recovery and GO.
+   These routine handoff steps are part of assignment and do not set a board Hold.
 5. **Compact and verify recovery.**
    Verify the same live owner is idle, the composer is empty and there is no draft, dialog or human-input hold.
    Treat a suggestion as empty only if the native interface distinguishes it or the operator confirms it.

@@ -31,6 +31,7 @@ If the target or authority is unclear, confirm it before changing GitHub.
 - **Keep ownership and holds current.** Use the configured status and lane fields for verified state.
   If a hold stops pickup or implementation, record the owner and release condition in the configured hold and notes fields.
   Preserve existing operator holds and release authority.
+  Ordinary handoff checks and the GO prompt do not need a Hold value.
 
 ## Verify the change
 
