@@ -36,7 +36,9 @@ INBOX_RECEIPT_READINESS = "inbox_receipt"
 CMUX_READINESS_POLICIES = frozenset((NATIVE_PROMPT_READINESS, NATIVE_QUEUE_READINESS,
                                     DISCORD_REPLY_READINESS, INBOX_RECEIPT_READINESS))
 CODEX_QUEUE_TRANSPORT = "codex_queue"
-SUPPORTED_DELIVERY_TRANSPORTS = frozenset(("cmux", CODEX_QUEUE_TRANSPORT))
+CLAUDE_QUEUE_TRANSPORT = "claude_cmux_queue"
+CLAUDE_QUEUE_SENDER = "hailing-frequencies"
+SUPPORTED_DELIVERY_TRANSPORTS = frozenset(("cmux", CODEX_QUEUE_TRANSPORT, CLAUDE_QUEUE_TRANSPORT))
 INSTALL_MARKER = "# starfleet-hailing-frequencies:v1"
 INSTALLED_LAUNCHER_ENV = "STARFLEET_HAILING_LAUNCHER"
 RUNTIME_SOURCE_NAMES = ("hailing_frequencies.py", "service.py", "temporal_beacon.py",
@@ -441,6 +443,9 @@ class Cmux:
         """Validate the live owner and selected native input-readiness policy."""
         readiness_policy = self.readiness_policy_for(target, readiness_policy)
         require(readiness_policy in CMUX_READINESS_POLICIES, "Unknown CMUX readiness policy")
+        if target.get("delivery_transport") == CLAUDE_QUEUE_TRANSPORT:
+            return self._claude_native_message_binding(
+                target, require_input=readiness_policy != DISCORD_REPLY_READINESS)
         if target.get("harness") == "opencode":
             require(readiness_policy == NATIVE_PROMPT_READINESS,
                     "Discord reply readiness is only available for Claude and Codex")
@@ -523,10 +528,14 @@ class Cmux:
 
     def claude_inbox_wake_binding(self, target, *, allow_draft=True):
         """Validate exact Claude ownership for the inbox-only async hook route."""
+        require(target.get("claude_inbox_wake", {}).get("enabled") is True,
+                "Claude inbox wake requires its exact per-session opt-in")
+        return self._claude_native_message_binding(target, allow_draft=allow_draft)
+
+    def _claude_native_message_binding(self, target, *, allow_draft=True, require_input=True):
         from claude_inbox_wake import _require_live_hook_process
 
-        require(target.get("harness") == "claude" and target.get("claude_inbox_wake", {}).get("enabled") is True,
-                "Claude inbox wake requires its exact per-session opt-in")
+        require(target.get("harness") == "claude", "Claude native messaging requires a Claude target")
         current = self.command("current", "--limit", "200")
         require(not current.get("truncated", True), "CMUX current snapshot is incomplete")
         require(current.get("owner_availability", {}).get("agent_sessions") == "available",
@@ -541,9 +550,10 @@ class Cmux:
         require(len(matches) == 1, "Surface is missing or ambiguous")
         item, projection = matches[0]
         require(identity(projection["workspace_id"]) == target["workspace"], "Workspace changed")
-        require(any(a.get("session_id", "").upper() == target["session"] and a.get("kind") == "claude"
-                    and a.get("state") in ("working", "idle") for a in item.get("agents", [])),
-                "Exact Claude session is absent, ended or waiting for input")
+        agents = [a for a in item.get("agents", [])
+                  if a.get("session_id", "").upper() == target["session"] and a.get("kind") == "claude"]
+        require(len(agents) == 1 and agents[0].get("state") in ("working", "idle"),
+                "Exact Claude session is absent, ambiguous, ended or waiting for input")
         store_path = self.hook_directory / "claude-hook-sessions.json"
         try:
             raw = _read_private_file(str(store_path), "Claude hook store", 2 * 1024 * 1024)
@@ -561,17 +571,18 @@ class Cmux:
                 "Claude session was replaced on its native surface")
         require(record.get("startedAt") == target["started_at"], "Claude session generation changed")
         _require_live_hook_process(target, record, sessions)
-        guard = self.rpc("surface.input_state", surface_id=target["surface"])
-        require(guard.get("surface_id", "").upper() == target["surface"] and
-                guard.get("workspace_id", "").upper() == target["workspace"], "Input owner changed")
-        agent = guard.get("agent")
-        # CMUX only sets blocks_typing for drafts when its pane agent entry exists.
-        empty = recognized_empty_composer(guard) and guard.get("blocks_typing") is False
-        draft = (guard.get("state") == "draft" and guard.get("blocks_typing") is agent and
-                 type(guard.get("draft_length")) is int and guard["draft_length"] > 0)
-        require(type(agent) is bool and guard.get("terminal") is True and
-                (empty or (allow_draft and draft)) and guard.get("waiting_on_human") is False,
-                "Unknown input, human obligation, approval, or unsupported composer state")
+        if require_input:
+            guard = self.rpc("surface.input_state", surface_id=target["surface"])
+            require(guard.get("surface_id", "").upper() == target["surface"] and
+                    guard.get("workspace_id", "").upper() == target["workspace"], "Input owner changed")
+            agent = guard.get("agent")
+            # CMUX only sets blocks_typing for drafts when its pane agent entry exists.
+            empty = recognized_empty_composer(guard) and guard.get("blocks_typing") is False
+            draft = (guard.get("state") == "draft" and guard.get("blocks_typing") is agent and
+                     type(guard.get("draft_length")) is int and guard["draft_length"] > 0)
+            require(type(agent) is bool and guard.get("terminal") is True and
+                    (empty or (allow_draft and draft)) and guard.get("waiting_on_human") is False,
+                    "Unknown input, human obligation, approval, or unsupported composer state")
         settings = self.rpc("agent.message.settings", target=target["surface"])
         require(all(settings.get(key) is True for key in
                     ("messages_enabled", "receiving", "workspace_receiving")),
@@ -702,14 +713,27 @@ class Cmux:
             if on_transport_start is not None:
                 on_transport_start()
             return opencode_prompt(target, password, text)
-        if target.get("delivery_transport", "cmux") == CODEX_QUEUE_TRANSPORT:
+        transport = target.get("delivery_transport", "cmux")
+        if transport in (CODEX_QUEUE_TRANSPORT, CLAUDE_QUEUE_TRANSPORT):
             try:
-                self.binding(target, readiness_policy=readiness_policy)
+                policy = NATIVE_PROMPT_READINESS if transport == CLAUDE_QUEUE_TRANSPORT else readiness_policy
+                self.binding(target, readiness_policy=policy)
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 raise DeliveryHoldError(str(exc)) from exc
             if on_transport_start is not None:
                 on_transport_start()
-            return self.codex_queue(target, text)
+            if transport == CODEX_QUEUE_TRANSPORT:
+                return self.codex_queue(target, text)
+            result = self.command("agent", "message", target["surface"], "--from", CLAUDE_QUEUE_SENDER, "--", text)
+            require(isinstance(result, dict)
+                    and str(result.get("recipient_surface_id", "")).upper() == target["surface"]
+                    and str(result.get("recipient_workspace_id", "")).upper() == target["workspace"]
+                    and result.get("recipient_has_agent") is True
+                    and result.get("state") in ("queued", "delivered", "read")
+                    and isinstance(result.get("id"), str),
+                    "Claude native queue admission was not confirmed for the exact surface")
+            return {"submitted": True, "transport": transport, "admission": "confirmed",
+                    "message_id": identity(result.get("id"))}
         # One host paste/submit operation, never a force flag or separate Escape/Ctrl-C.
         # A multiline Claude paste selects the host's agent-aware submit key.
         try:
@@ -784,6 +808,8 @@ class Monitor:
                     "Unsupported native delivery transport")
             require(transport != CODEX_QUEUE_TRANSPORT or harness == "codex",
                     "Codex native queue transport requires a Codex target")
+            require(transport != CLAUDE_QUEUE_TRANSPORT or harness == "claude",
+                    "Claude native queue transport requires a Claude target")
             claude_wake = target.get("claude_inbox_wake")
             claude_wake_project = target.get("claude_inbox_wake_project")
             if claude_wake_project is not None:
@@ -1149,6 +1175,9 @@ class Monitor:
                 elif target.get("delivery_transport") == CODEX_QUEUE_TRANSPORT:
                     outcome, detail, attempted = "submitted", (
                         "Codex CLI confirmed queue admission for the exact thread; native receipt is unconfirmed"), True
+                elif target.get("delivery_transport") == CLAUDE_QUEUE_TRANSPORT:
+                    outcome, detail, attempted = "submitted", (
+                        "CMUX confirmed Claude queue admission for the exact surface; native receipt is unconfirmed"), True
                 else:
                     outcome, detail, attempted = "submitted", "CMUX confirmed submit", True
             with db:
@@ -1205,7 +1234,7 @@ class Monitor:
                 if recorded is None or self.inbox_message_fingerprint(recorded) != self.inbox_message_fingerprint(message):
                     continue
             # Never treat our own reminders or outbound messages as an inbound request.
-            if message.get("sender_name") == "hailing-frequencies" or \
+            if message.get("sender_name") == CLAUDE_QUEUE_SENDER or \
                     str(message.get("sender_surface_id") or "").upper() == target["surface"]:
                 continue
             identity(message["id"])
@@ -1235,6 +1264,8 @@ class Monitor:
         require(transport in SUPPORTED_DELIVERY_TRANSPORTS, "Unsupported native delivery transport")
         require(transport != CODEX_QUEUE_TRANSPORT or target["harness"] == "codex",
                 "Codex native queue transport requires a Codex target")
+        require(transport != CLAUDE_QUEUE_TRANSPORT or target["harness"] == "claude",
+                "Claude native queue transport requires a Claude target")
         require(not self.custody_adoption_hold("hailing_session", session),
                 "Session is held by an explicit custody adoption")
 
@@ -1252,7 +1283,12 @@ class Monitor:
         workspace_hint = os.environ.get("CMUX_WORKSPACE_ID")
         require(workspace_hint, "Run transport change from the exact enrolled CMUX workspace")
         stale_workspace_hint = identity(workspace_hint) != target["workspace"]
-        if stale_workspace_hint:
+        if transport == CLAUDE_QUEUE_TRANSPORT or target.get("delivery_transport") == CLAUDE_QUEUE_TRANSPORT:
+            from claude_inbox_wake import _native_caller_record
+
+            _native_caller_record(self, target, session)
+            self.cmux._claude_native_message_binding(target)
+        elif stale_workspace_hint:
             require(target["harness"] == "codex", "Run transport change from the exact enrolled CMUX workspace")
             self.cmux.binding(target, readiness_policy=NATIVE_PROMPT_READINESS, require_codex_caller=True)
         else:
@@ -1536,7 +1572,7 @@ class Monitor:
         require(not self.custody_adoption_hold("hailing_session", target["session"]),
                 "Session is held by an explicit custody adoption")
         binding = self.cmux.binding
-        if native_delivery:
+        if native_delivery and target.get("delivery_transport") != CLAUDE_QUEUE_TRANSPORT:
             require(target.get("claude_inbox_wake"), "Native delivery acknowledgment requires Claude inbox wake")
             binding = self.cmux.claude_inbox_wake_binding
         binding(target)
@@ -1546,12 +1582,7 @@ class Monitor:
         matches = [message for message in sources if identity(message["id"]) == source_id]
         require(len(matches) == 1, "Message is missing, ambiguous, or outside this session's enrollment")
         if native_delivery:
-            message = matches[0]
-            delivered_at = message.get("delivered_at")
-            require(message.get("state") in ("delivered", "read")
-                    and message.get("delivered_via") in ("claude.prompt-submit", "claude.wake")
-                    and type(delivered_at) in (int, float) and math.isfinite(delivered_at)
-                    and message["created_at"] <= delivered_at <= self.clock(),
+            require(self.has_native_claude_delivery(matches[0], self.clock()),
                     "Exact native Claude delivery is not recorded; no acknowledgment recorded")
         binding(target)
         with contextlib.closing(self.database()) as db:
@@ -1584,6 +1615,31 @@ class Monitor:
             return self.cmux.idle_attention_ready(target)
         except (ValueError, OSError, subprocess.SubprocessError):
             return False
+
+    @staticmethod
+    def has_native_claude_delivery(message, now):
+        delivered_at = message.get("delivered_at")
+        return (message.get("state") in ("delivered", "read")
+                and message.get("delivered_via") in ("claude.prompt-submit", "claude.wake")
+                and type(delivered_at) in (int, float) and math.isfinite(delivered_at)
+                and message["created_at"] <= delivered_at <= now)
+
+    def reminder_commands(self, target, messages, now):
+        native, pending = [], []
+        for message in messages:
+            if (target.get("delivery_transport") == CLAUDE_QUEUE_TRANSPORT
+                    and self.has_native_claude_delivery(message, now)):
+                native.append(message["id"])
+            else:
+                pending.append(message["id"])
+        commands = []
+        if native:
+            commands.append("If you already received these exact messages natively, acknowledge the alert with:")
+            commands.extend(self.native_wake_ack_command(target, native[offset:offset + INBOX_MESSAGE_LIMIT])
+                            for offset in range(0, len(native), INBOX_MESSAGE_LIMIT))
+        if pending:
+            commands.append(self.inbox_commands(target, pending))
+        return "\n".join(commands)
 
     def deliver(self, db, target, messages, kind, destination, now, remind_after):
         # Recheck source and reply evidence after planning; the recipient may have
@@ -1639,7 +1695,7 @@ class Monitor:
         else:
             text = ("CMUX still records these messages as unread. Review them at your next safe checkpoint; "
                     "acknowledgment resolves only this queue alert, not task completion or authority.\n"
-                    f"{self.inbox_commands(target, ids)}")
+                    f"{self.reminder_commands(target, messages, now)}")
         try:
             self.cmux.submit(destination, text)
             outcome, detail = "submitted", kind
@@ -2168,7 +2224,7 @@ def parser():
     ack.add_argument("--session", required=True)
     ack.add_argument("--message", required=True, action="append")
     ack.add_argument("--native-delivery", action="store_true",
-                     help="Require native Claude delivery for a Claude inbox wake acknowledgment")
+                     help="Require recorded native Claude delivery before acknowledging")
     attention = sub.add_parser("attention-once", help="Submit one deduplicated prompt to your own enrolled session")
     attention.add_argument("--session", required=True)
     attention.add_argument("--event-key", required=True)
