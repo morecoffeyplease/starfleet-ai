@@ -285,7 +285,9 @@ class TemporalBeacon:
             reason = "no fresh Temporal Beacon worker heartbeat; restart the current installed worker"
         elif quota and not quota_supported:
             reason = "worker heartbeat does not advertise quota alerts; use the current installed worker"
-        transport = "guarded_opencode_api" if target["harness"] == "opencode" else "guarded_cmux"
+        transport = target.get("delivery_transport", "cmux")
+        if transport == "cmux":
+            transport = "guarded_opencode_api" if target["harness"] == "opencode" else "guarded_cmux"
         result = {"transport": transport, "worker_running": running, "send_enabled": sending,
                   "owner_in_send_scope": covered,
                   "timer_worker_ready": timer_worker_ready, "timer_scan_age_seconds": timer_scan_age,
@@ -777,7 +779,11 @@ class TemporalBeacon:
                     else:
                         self.app.cmux.submit(target, wake, on_transport_start=lambda: self.require_idle(target, idle_seconds))
                     db.execute("BEGIN IMMEDIATE")
-                    db.execute("UPDATE timer_occurrences SET status='submitted',detail='CMUX confirmed guarded submission' WHERE id=? AND status='uncertain'", (occurrence_id,))
+                    transport = target.get("delivery_transport", "cmux")
+                    detail = ("CMUX confirmed guarded submission" if transport == "cmux"
+                              else f"Confirmed {transport} queue admission; owner receipt pending")
+                    db.execute("UPDATE timer_occurrences SET status='submitted',detail=? "
+                               "WHERE id=? AND status='uncertain'", (detail, occurrence_id))
                     db.commit()
                     results.append({"timer_id": timer["id"], "occurrence_id": occurrence_id, "status": "submitted"})
                 except hf.DeliveryHoldError as exc:

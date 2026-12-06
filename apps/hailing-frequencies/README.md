@@ -38,7 +38,7 @@ Print its [cleanup guide](discord-cleanup.md) with `hailing-frequencies discord-
 Print the concise [safe setup guide](guide.md) from any directory, before initialization, with `hailing-frequencies guide --print`.
 
 An ordinary peer message can remain queued while its recipient works.
-Hailing Frequencies sends a short attention prompt through the recipient's terminal input path instead of putting another reminder into that same message queue.
+The default Hailing Frequencies route sends a short attention prompt through the recipient's guarded terminal input path.
 The prompt uses one safety line and an exact inbox reader command that carries the selected message IDs.
 The monitor never copies message bodies into its database or logs.
 Recipients preserve each sender's request scope and existing holds, and address actionable requests at a safe checkpoint without canceling running work solely because a reminder arrived.
@@ -50,6 +50,16 @@ The default scan interval is 30 seconds, the per-recipient cooldown is 600 secon
 These are configurable initial defaults, not a claim that the operator has approved a fleet-wide timing policy.
 Changing a timing setting requires stopping the monitor and editing its private `config.json` before restarting.
 `init` also accepts `--remind-after`, `--escalate-after`, `--cooldown`, and `--interval`, all in seconds.
+
+## Opt one Claude session into queued delivery
+
+From the exact enrolled owner in stock CMUX, run `hailing-frequencies transport --session CLAUDE_SESSION_UUID --use claude_cmux_queue`.
+CMUX admits the wake to its native agent inbox while leaving the terminal composer alone.
+The route supports recognized drafts, while approvals, human-input holds, unknown input, and changed ownership still block admission.
+Temporal Beacon and Discord Watch keep their exact-owner receive commands, and each retry or uncertainty rule remains in effect.
+The native message itself is excluded from Hailing's source inbox scan to prevent a reminder loop.
+An existing Claude inbox wake opt-in keeps using its own finite native hook for inbox reminders.
+See the [setup guide](guide.md#opt-one-claude-session-into-native-queued-attention) for exact rollout and rollback commands.
 
 ## Opt one Claude inbox into finite native wake coverage
 

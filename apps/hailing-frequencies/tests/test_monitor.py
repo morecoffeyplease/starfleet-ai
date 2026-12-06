@@ -120,6 +120,21 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(prompt.count(self.host.rows[0]["id"]), 1)
         self.assertEqual(len(prompt.splitlines()), 2)
 
+    def test_claude_native_reminder_uses_receipt_for_delivered_source_and_ignores_service_message(self):
+        self.lane["delivery_transport"] = hf.CLAUDE_QUEUE_TRANSPORT
+        self.save()
+        delivered = message(self.lane, state="delivered", delivered_via="claude.wake", delivered_at=101)
+        unread = message(self.lane)
+        reminder = message(self.lane, sender_name=hf.CLAUDE_QUEUE_SENDER)
+        self.host.rows = [delivered, unread, reminder]
+
+        self.app.scan(send=True)
+
+        _, prompt = self.host.sent[0]
+        self.assertIn(self.app.native_wake_ack_command(self.lane, [delivered["id"]]), prompt)
+        self.assertIn(self.app.inbox_command(self.lane, [unread["id"]]), prompt)
+        self.assertNotIn(reminder["id"], prompt)
+
     def test_prompt_batches_reader_commands_without_repeating_message_ids(self):
         self.host.rows = [message(self.lane) for _ in range(21)]
         self.app.scan(send=True)
@@ -1452,6 +1467,44 @@ class BindingTests(unittest.TestCase):
         self.current["items"][0]["agents"][0]["state"] = "ended"
         with self.assertRaisesRegex(ValueError, "ended"):
             self.cmux.binding(self.t)
+
+    def test_claude_native_queue_preserves_draft_and_requires_exact_admission(self):
+        self.t["delivery_transport"] = hf.CLAUDE_QUEUE_TRANSPORT
+        self.guard.update(state="draft", blocks_typing=True, draft_length=8)
+        self.save()
+        message_id = uid()
+        result = {"id": message_id, "state": "queued", "recipient_has_agent": True,
+                  "recipient_surface_id": self.t["surface"],
+                  "recipient_workspace_id": self.t["workspace"]}
+        command = self.cmux.command
+        calls = []
+
+        def native_command(*args):
+            if args[:2] == ("agent", "message"):
+                calls.append(args)
+                return result
+            return command(*args)
+
+        self.cmux.command = native_command
+        started = []
+        with patch("claude_inbox_wake._require_live_hook_process") as process:
+            admission = self.cmux.submit(self.t, "one native event",
+                                         on_transport_start=lambda: started.append(True))
+            self.assertEqual(admission["message_id"], message_id)
+            self.assertTrue(admission["submitted"])
+            self.assertEqual(calls, [("agent", "message", self.t["surface"], "--from",
+                                      hf.CLAUDE_QUEUE_SENDER, "--", "one native event")])
+            self.assertEqual(started, [True])
+            process.assert_called_once()
+            self.guard["waiting_on_human"] = True
+            with self.assertRaises(hf.DeliveryHoldError):
+                self.cmux.submit(self.t, "held", on_transport_start=lambda: started.append(True))
+            self.assertEqual(started, [True])
+            self.assertEqual(len(calls), 1)
+            self.guard["waiting_on_human"] = False
+            result["recipient_surface_id"] = uid()
+            with self.assertRaisesRegex(ValueError, "admission was not confirmed"):
+                self.cmux.submit(self.t, "wrong recipient")
 
     def test_codex_native_queue_preserves_known_draft_and_holds_unknown_input(self):
         self.t.update(harness="codex", delivery_transport=hf.CODEX_QUEUE_TRANSPORT)

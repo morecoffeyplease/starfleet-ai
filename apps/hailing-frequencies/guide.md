@@ -134,6 +134,27 @@ The route change preserves pending work and receipts.
 After the rollback route change, run `discord-watch recover THREAD_ID` for each registered thread owned by this session, then verify with `discord-watch managed THREAD_ID`.
 Recovery preserves queued replies and prior attempts; uncertain and awaiting-receipt groups are never submitted again automatically.
 
+## Opt one Claude session into native queued attention
+
+From the exact enrolled Claude Code session in stock CMUX, run:
+
+```sh
+hailing-frequencies transport --session CLAUDE_SESSION_UUID --use claude_cmux_queue
+```
+
+CMUX delivers queued events through its native agent hooks while preserving a recognized unsent composer draft.
+The live process, native session generation, exact surface, workspace, and message receiving must all agree.
+Unknown input, permission prompts, human holds, and stale owners still block delivery.
+Queue admission confirms that CMUX accepted the message.
+Verify actual delivery and each tool's separate receipt before expanding a rollout.
+An uncertain attempt remains recorded for reconciliation.
+
+This opt-in covers timers, managed Discord reply wakes, Hailing reminders and escalations sent to this target, and Pattern Buffer one-shot attention.
+An existing Claude inbox wake opt-in still handles that session's inbox reminders through its existing hook.
+After a route change, recover each managed Discord thread from its exact owner and verify the saved route.
+Restore CMUX paste from the same owner with `hailing-frequencies transport --session CLAUDE_SESSION_UUID --use cmux`, then recover and verify the threads again.
+Pending events and receipts are preserved.
+
 ### Replace an ended session on your pane
 
 For Claude or Codex on the same CMUX pane and workspace, use the exact enrolled predecessor from `hailing-frequencies status` and the exact current identity from CMUX.
