@@ -15,7 +15,11 @@ Use [Fleet roadmap](../fleet-roadmap/SKILL.md) for issue placement, native relat
 ## New work assignment
 
 1. **Close out the previous assignment.**
-   Confirm its outcome and have the lane owner clean up retired resources through supported procedures.
+   Compare the delivered result with the issue's full accepted scope.
+   Record what shipped and retain each unfinished slice with an accepted successor or a ranked Ready item before releasing the lane.
+   If the work is paused, record the next pickup action and any dependency.
+   Mark the item Done only when the accepted scope is complete or the operator has agreed to track or defer the remainder.
+   Have the lane owner clean up retired resources through supported procedures.
    Preserve live jobs, unpushed work, required evidence, and anything held.
 2. **Confirm the next assignment and recipient.**
    Use `backlog next --lane LANE --json` to find approved candidates in roadmap order.
@@ -50,7 +54,8 @@ Use [Fleet roadmap](../fleet-roadmap/SKILL.md) for issue placement, native relat
 6. **Send GO and verify acceptance.**
    Send an explicit, scoped GO to the recovered owner through the configured agent channel.
    Include the first action, the applicable approval limits and the evidence to return.
-   Require explicit acceptance from the recipient before marking the item In Progress.
+   Require explicit acceptance and confirmation of the first delivery action before marking the item In Progress.
+   Leave a queued assignment in Ready until an owner can start it.
    Read back the roadmap through the roadmap skill and record the acceptance with the existing handoff evidence.
 
 ## Holds before handoff
