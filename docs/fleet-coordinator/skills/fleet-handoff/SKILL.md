@@ -23,7 +23,13 @@ Use [Fleet roadmap](../fleet-roadmap/SKILL.md) for issue placement, native relat
    Preserve live jobs, unpushed work, required evidence, and anything held.
 2. **Confirm the next assignment and recipient.**
    Use `backlog next --lane LANE --json` to find approved candidates in roadmap order.
-   Verify dependencies, scope, acceptance evidence, overlapping file owners, and any existing lane, worktree, or all-work hold.
+   Before preparing a handoff, the coordinator reads each candidate's issue body, relevant comments, and linked approved plans or decisions for prerequisites that must be complete before work can start.
+   Compare those prerequisites with GitHub's native Blocked by links and check the current state of the prerequisite issues.
+   When a confirmed, unfinished start prerequisite is missing a native link, resolve both issue identities and run `backlog depend add ISSUE --blocked-by PREREQUISITE` using the configured roadmap.
+   Read back the native link in GitHub, then rerun candidate selection in roadmap order before proceeding.
+   Board priority, shared-file overlap, and merge-only sequencing alone do not establish a start prerequisite.
+   If a possible start prerequisite or its GitHub issue is unclear, record what needs confirmation and leave that candidate unassigned until it is resolved.
+   Verify scope, acceptance evidence, overlapping file owners, and any existing lane, worktree, or all-work hold.
    An incomplete dependency read or a lane argument does not establish readiness.
    Bind the receiving lane to its exact native session and surface.
    Use the applicable supported workflow for any ownership or custody transfer.
