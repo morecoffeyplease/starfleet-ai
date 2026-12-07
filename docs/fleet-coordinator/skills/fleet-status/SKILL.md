@@ -62,6 +62,15 @@ An ad hoc report needs no timers.
    Keep issue-level pickup and implementation holds in Hold and Notes, and keep worktree, lane, all-work, merge-only, and production-only holds in Fleet's records.
    Summarize holds, decisions, proof windows, or external conditions in short text, with private links kept in their approved channels.
    Clear a condition once evidence confirms it has passed, then reassess readiness under existing holds.
+   Reconcile every In Progress card during hourly prep and at the night-end recap, including cards absent from owner reports and newly changed on the board.
+   Use any existing authorized overnight checkpoint for the same reconciliation.
+   Check its owner, current evidence, next action and any active wait against the roadmap skill.
+   At the next prep, investigate missing ownership or overdue waits.
+   Two missed owner updates or one local working day without confirmed movement also trigger a check.
+   A live job, a current merge-queue entry, or a documented decision wait may account for the interval.
+   A missing reply alone is insufficient to move or close a card.
+   After checking the owner and current evidence, correct verified drift within your authority.
+   Keep unresolved cases visible in the next report with an accountable person and next check.
    Report unresolved discrepancies and any supported changes you could not apply.
 5. Check Warp Drive sequencing before publishing each report, using the steps below.
 6. Link each issue and PR on first mention where its URL can be verified.

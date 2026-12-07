@@ -32,6 +32,12 @@ If the target or authority is unclear, confirm it before changing GitHub.
   If a hold stops pickup or implementation, record the owner and release condition in the configured hold and notes fields.
   Preserve existing operator holds and release authority.
   Ordinary handoff checks and the GO prompt do not need a Hold value.
+- **Use In Progress for accepted delivery.** Record an accountable owner, the latest confirmed activity or proof, and the next concrete action.
+  An active delivery wait needs a named resolver, a release condition, and a next check in Notes.
+  Apply this rule to all In Progress cards, including edits made directly on the board.
+  Pending pickups belong in Ready.
+  When an item returns to Ready, retain its unfinished scope, links, dependencies and holds.
+  Change its priority only as the operator directs.
 
 ## Verify the change
 
