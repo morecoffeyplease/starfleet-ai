@@ -755,6 +755,7 @@ class Monitor:
         self.directory = Path(directory).expanduser().absolute()
         self.cmux = cmux or Cmux()
         self.clock = clock
+        self.codex_quota_sample = None
 
     @contextlib.contextmanager
     def locked(self, timeout=0):
@@ -2257,12 +2258,16 @@ def parser():
     set_timer.add_argument("--request-id")
     set_timer.add_argument("--replace-key")
     temporal_sub.add_parser("list", help="List this exact owner's timers")
-    quota_watch = temporal_sub.add_parser("quota-watch", help="Wake on a Claude weekly quota change")
+    quota = temporal_sub.add_parser("quota", help="Show weekly Claude and Codex allowance")
+    quota.add_argument("--provider", choices=("all", "claude", "codex"), default="all")
+    quota_watch = temporal_sub.add_parser("quota-watch", help="Wake on a weekly provider quota threshold")
     quota_watch.add_argument("--message", required=True, help="Continuation to retrieve when woken")
     quota_watch.add_argument("--at-or-below", type=float, metavar="PERCENT",
                              help="wake at or below this remaining percentage, once per reset")
-    temporal_sub.add_parser("quota-status", help="Inspect this exact owner's quota watch and cache")
-    temporal_sub.add_parser("quota-stop", help="Stop this exact owner's quota watch")
+    quota_status = temporal_sub.add_parser("quota-status", help="Inspect this exact owner's quota watch")
+    quota_stop = temporal_sub.add_parser("quota-stop", help="Stop this exact owner's quota watch")
+    for command in (quota_watch, quota_status, quota_stop):
+        command.add_argument("--provider", choices=("claude", "codex"), default="claude")
     inspect = temporal_sub.add_parser("inspect", help="Inspect a timer and its occurrence history")
     inspect.add_argument("timer_id")
     preflight = temporal_sub.add_parser("cancel-preflight", help="Review metadata for one timer as coordinator")
@@ -2404,12 +2409,14 @@ def main(argv=None):
         if args.temporal_command == "set":
             return beacon.set(args.after, args.at, args.every, args.until, args.message,
                               args.request_id, args.replace_key, after_idle=args.after_idle)
+        if args.temporal_command == "quota":
+            return beacon.quota(args.provider)
         if args.temporal_command == "quota-watch":
-            return beacon.quota_watch(args.message, args.at_or_below)
+            return beacon.quota_watch(args.message, args.at_or_below, args.provider)
         if args.temporal_command == "quota-status":
-            return beacon.quota_status()
+            return beacon.quota_status(args.provider)
         if args.temporal_command == "quota-stop":
-            return beacon.quota_stop()
+            return beacon.quota_stop(args.provider)
         target, owner_key, _worktree = beacon.owner()
         if args.temporal_command == "list":
             return beacon.list(owner_key)

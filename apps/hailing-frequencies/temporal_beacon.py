@@ -250,7 +250,7 @@ class TemporalBeacon:
         value["due_at_local"] = timestamp(value["due_at"])
         return value
 
-    def capability(self, target, *, quota=False):
+    def capability(self, target, *, quota=False, provider="claude"):
         try:
             service_state = json.loads((self.directory / "service.json").read_text())
         except (OSError, ValueError, TypeError):
@@ -268,6 +268,8 @@ class TemporalBeacon:
                                   and 0 <= timer_scan_age <= max(120, interval * 4))
             if quota and timer_worker_ready and timer_scan.get("supports_quota") is True:
                 quota_supported, direct_worker = self._quota_worker(timer_scan, service_state)
+                providers = timer_scan.get("quota_providers", ["claude"])
+                quota_supported = quota_supported and isinstance(providers, list) and provider in providers
         except (OSError, ValueError, KeyError, TypeError):
             timer_scan_age, timer_worker_ready = None, False
         sending = scan.get("mode") == "send"
@@ -445,7 +447,13 @@ class TemporalBeacon:
         self.binding(target, worktree)
         return target, owner_key, worktree
 
-    def quota_watch(self, continuation, threshold=None):
+    def quota(self, provider="all"):
+        providers = quota_alert.PROVIDER_TABLES if provider == "all" else (provider,)
+        return {name: quota_alert.read_provider(name, self.quota_cache, self.clock) for name in providers}
+
+    def quota_watch(self, continuation, threshold=None, provider="claude"):
+        table = quota_alert.PROVIDER_TABLES[provider]
+        require(provider != "codex" or threshold is not None, "Codex quota watches require --at-or-below")
         require(isinstance(continuation, str) and continuation.strip(),
                 "Continuation message cannot be empty")
         require(threshold is None or (quota_alert.finite_number(threshold) and 0 <= threshold <= 100),
@@ -455,35 +463,36 @@ class TemporalBeacon:
         with self.locked(), contextlib.closing(self.database()) as db:
             require(target in self.app.config()["targets"], "Quota watch owner enrollment changed")
             db.execute("BEGIN IMMEDIATE")
-            watch = quota_alert.get_watch(db, owner_key)
+            watch = quota_alert.get_watch(db, owner_key, provider)
             idempotent = watch is not None and watch["active"]
             if idempotent:
                 require((watch["continuation"], watch["threshold"]) == (continuation, threshold),
                         "An active quota watch differs; stop it before changing its settings")
             else:
-                db.execute("""
-                    INSERT INTO quota_watches (owner_key, session, canonical_worktree, continuation, threshold, active)
+                db.execute(f"""
+                    INSERT INTO {table} (owner_key, session, canonical_worktree, continuation, threshold, active)
                     VALUES (?, ?, ?, ?, ?, 1)
                     ON CONFLICT(owner_key) DO UPDATE SET continuation=excluded.continuation,
                         threshold=excluded.threshold, active=1, observed_at=NULL,
                         resets_at=NULL, remaining_percent=NULL
                 """, (owner_key, target["session"], worktree, continuation, threshold))
-                watch = quota_alert.get_watch(db, owner_key)
+                watch = quota_alert.get_watch(db, owner_key, provider)
             db.commit()
         return {"watch": watch, "idempotent": idempotent,
-                "delivery_capability": self.capability(target, quota=True)}
+                "delivery_capability": self.capability(target, quota=True, provider=provider)}
 
-    def quota_status(self):
+    def quota_status(self, provider="claude"):
+        table = quota_alert.PROVIDER_TABLES[provider]
         target, owner_key, _ = self._quota_owner()
         path = self.directory / "receipts.sqlite3"
         require(not path.is_symlink(), "Refusing symlink database")
         watch = timer = occurrence = None
         if path.is_file():
             with contextlib.closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
-                exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='quota_watches'").fetchone()
+                exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
                 if exists:
                     db.execute("BEGIN")
-                    watch = quota_alert.get_watch(db, owner_key)
+                    watch = quota_alert.get_watch(db, owner_key, provider)
                     if watch is not None and watch["timer_id"] is not None:
                         timer = self._timer(db, watch["timer_id"])
                         row = db.execute(
@@ -493,19 +502,20 @@ class TemporalBeacon:
                         ).fetchone()
                         if row is not None:
                             occurrence = self._occurrence_dict(row)
-        return {"watch": watch, "sample": quota_alert.read_cache(self.quota_cache, self.clock()),
-                "timer": timer, "occurrence": occurrence, "delivery_capability": self.capability(target, quota=True)}
+        return {"watch": watch, "sample": quota_alert.read_provider(provider, self.quota_cache, self.clock),
+                "timer": timer, "occurrence": occurrence, "delivery_capability": self.capability(target, quota=True, provider=provider)}
 
-    def quota_stop(self):
+    def quota_stop(self, provider="claude"):
+        table = quota_alert.PROVIDER_TABLES[provider]
         target, owner_key, _ = self._quota_owner()
         with self.locked(), contextlib.closing(self.database()) as db:
             require(target in self.app.config()["targets"], "Quota watch owner enrollment changed")
             db.execute("BEGIN IMMEDIATE")
-            watch = quota_alert.get_watch(db, owner_key)
+            watch = quota_alert.get_watch(db, owner_key, provider)
             timer_id = watch["timer_id"] if watch is not None else None
             canceled = False
             if watch is not None and watch["active"]:
-                db.execute("UPDATE quota_watches SET active=0 WHERE owner_key=?", (owner_key,))
+                db.execute(f"UPDATE {table} SET active=0 WHERE owner_key=?", (owner_key,))
                 if quota_alert.timer_active(db, timer_id):
                     attempted = db.execute("SELECT 1 FROM timer_occurrences WHERE timer_id=? "
                                            "AND status IN ('submitted','uncertain')", (timer_id,)).fetchone()
@@ -640,9 +650,11 @@ class TemporalBeacon:
             payload = {"timer_id": occurrence["timer_id"], "occurrence_id": occurrence["id"],
                        "sequence": occurrence["sequence"], "due_at": occurrence["due_at_local"],
                        "continuation": occurrence["continuation"], "receipt_means_task_completed": False}
-            quota_observation = json.loads(schedule_spec).get("quota_observation")
+            spec = json.loads(schedule_spec)
+            quota_observation = spec.get("quota_observation")
             if quota_observation is not None:
                 payload["quota_observation"] = quota_observation
+                payload["quota_provider"] = spec.get("quota_provider", "claude")
             rendered = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
             written = output.write(rendered)
             require(written == len(rendered), "Output was incomplete; receipt not recorded")
@@ -672,16 +684,42 @@ class TemporalBeacon:
                            "--state-dir", str(self.directory), "--cmux", self.app.cmux.executable,
                            "temporal", "receive", "--timer-id", timer_id])
 
+    def _codex_watch_sample(self, allowed):
+        path = self.directory / "receipts.sqlite3"
+        if path.is_symlink() or not path.is_file():
+            return None
+        try:
+            with contextlib.closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True,
+                                                    timeout=0)) as db:
+                exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                    "AND name='codex_quota_watches'").fetchone()
+                sessions = {row[0] for row in db.execute(
+                    "SELECT session FROM codex_quota_watches WHERE active=1")} if exists else set()
+        except sqlite3.OperationalError:
+            # A concurrent state operation can defer polling to the next scan.
+            return None
+        if not sessions or (allowed is not None and not sessions.intersection(allowed)):
+            return None
+        cached = self.app.codex_quota_sample
+        polled = time.monotonic()
+        if cached is None or polled - cached[0] >= quota_alert.CODEX_POLL_INTERVAL:
+            cached = (polled, quota_alert.read_codex(self.clock))
+            self.app.codex_quota_sample = cached
+        return cached[1]
+
     def tick(self, send=True, only_sessions=None):
-        now = self.clock()
         allowed = None
         if only_sessions is not None:
             import hailing_frequencies as hf
             allowed = {hf.session_identity(session) for session in only_sessions}
+        codex_sample = self._codex_watch_sample(allowed) if send else None
+        now = self.clock()
         with self.locked(), contextlib.closing(self.database()) as db:
             if send:
                 db.execute("BEGIN IMMEDIATE")
                 quota_alert.enqueue(self, db, now, allowed)
+                if codex_sample is not None:
+                    quota_alert.enqueue(self, db, now, allowed, "codex", codex_sample)
                 db.commit()
             timers = db.execute("SELECT * FROM timers WHERE status='active' AND due_at<=? ORDER BY due_at", (now,)).fetchall()
             results = []
@@ -799,6 +837,7 @@ class TemporalBeacon:
                     db.commit()
                     results.append({"timer_id": timer["id"], "occurrence_id": occurrence_id, "status": "uncertain", "detail": detail})
             report = {"at": now, "timers": results, "supports_idle": True, "supports_quota": True,
+                      "quota_providers": list(quota_alert.PROVIDER_TABLES),
                       "worker_pid": os.getpid(), "worker_token": os.environ.get("STARFLEET_HF_WORKER_TOKEN")}
             import hailing_frequencies as hf
             hf.atomic_json(self.directory / "timer-last-scan.json", report)

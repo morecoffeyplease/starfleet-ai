@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import hailing_frequencies as hf
+import quota_alert
 import temporal_beacon as tb
 
 
@@ -841,9 +842,54 @@ class TemporalBeaconTests(unittest.TestCase):
         self.beacon.tick()
         self.assertEqual(self.host.sent, [])
 
-    def test_quota_cache_unavailable_for_stale_malformed_or_unsafe_inputs(self):
-        import quota_alert
+    def test_main_codex_weekly_window_is_selected_by_duration(self):
+        now = self.clock.value
+        weekly = {"usedPercent": 82.5, "windowDurationMins": 10080, "resetsAt": now + 3600}
+        short = {"usedPercent": 99, "windowDurationMins": 300, "resetsAt": now + 10}
+        for primary, secondary in ((weekly, short), (short, weekly)):
+            result = {"rateLimits": {"limitId": "codex", "primary": primary, "secondary": secondary}}
+            self.assertEqual(quota_alert.codex_sample(result, now)["remaining_percent"], 17.5)
+        result = {"rateLimitsByLimitId": {"codex_other": {"primary": weekly}}}
+        self.assertFalse(quota_alert.codex_sample(result, now)["available"])
 
+    def test_status_keeps_claude_when_codex_is_unavailable(self):
+        self.publish_quota(42, self.clock.value + 3600)
+        with patch.object(quota_alert, "read_codex", return_value={"available": False}) as codex:
+            self.assertEqual(self.beacon.quota("claude")["claude"]["remaining_percent"], 42)
+            codex.assert_not_called()
+            result = self.beacon.quota()
+        self.assertFalse(result["codex"]["available"])
+        self.assertTrue(result["claude"]["available"])
+
+    def test_codex_watch_is_independent_and_sends_once_per_week(self):
+        reset = self.clock.value + 3600
+        self.publish_quota(40, reset)
+        self.watch_quota(3)
+        with patch.dict("os.environ", self.env):
+            with self.assertRaisesRegex(ValueError, "--at-or-below"):
+                self.beacon.quota_watch("Codex quota", provider="codex")
+            self.beacon.quota_watch("Codex quota", threshold=10, provider="codex")
+
+        def codex(clock):
+            return {"available": True, "observed_at": clock(), "resets_at": reset, "remaining_percent": 9}
+
+        with patch.object(quota_alert, "read_codex", side_effect=codex) as read:
+            self.beacon.tick(send=False)
+            read.assert_not_called()
+            event, = self.beacon.tick()["timers"]
+            receipt = self.receive_quota(event["timer_id"])
+            self.assertEqual(receipt["quota_provider"], "codex")
+            self.assertEqual(receipt["continuation"], "Codex quota")
+            self.clock.value += 1
+            self.app.codex_quota_sample = None
+            self.assertEqual(self.beacon.tick()["timers"], [])
+            with patch.dict("os.environ", self.env):
+                self.assertTrue(self.beacon.quota_stop("codex")["stopped"])
+            self.assertEqual(len(self.host.sent), 1)
+        with patch.dict("os.environ", self.env):
+            self.assertTrue(self.beacon.quota_status()["watch"]["active"])
+
+    def test_quota_cache_unavailable_for_stale_malformed_or_unsafe_inputs(self):
         now = self.clock.value
         reset = now + 3600
         cache = self.publish_quota(2.5, reset, observed_at=now - 180)

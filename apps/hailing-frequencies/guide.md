@@ -71,12 +71,15 @@ hailing-frequencies inbox-wake disable --session YOUR_CLAUDE_SESSION_UUID
 
 Configured opt-in and recent hook coverage are delivery evidence only; neither proves receipt, reading, or task completion.
 
-## Claude Code weekly quota alerts
+## Claude Code and Codex weekly quota alerts
 
+Run `temporal-beacon quota` for both weekly readings, or use `--provider claude` or `--provider codex` for one.
 From your exact enrolled Claude or Codex session, use `temporal-beacon quota-watch --message 'Review the new Claude weekly quota reading.'` to wake on changes in the local weekly allowance.
 Add `--at-or-below 3` for one alert per reset at 3% remaining or less.
 Use `temporal-beacon quota-status` to check the source and alert state, and `temporal-beacon quota-stop` to end the watch.
-The existing Hailing worker needs send coverage for your session and a fresh Claude Code status-line cache.
+For a Codex threshold alert, run `temporal-beacon quota-watch --provider codex --at-or-below 3 --message 'Review Codex weekly quota.'`.
+Pass `--provider codex` to check or stop the Codex watch independently.
+The existing Hailing worker needs send coverage for your session, a fresh Claude Code status-line cache for Claude and a signed-in Codex CLI for Codex.
 Receive a quota alert with the command in its wake and apply only the operator's approved continuation.
 See [quota watch setup](https://github.com/morecoffeyplease/starfleet-ai/blob/main/apps/hailing-frequencies/temporal-beacon.md#watch-claude-code-weekly-quota).
 
