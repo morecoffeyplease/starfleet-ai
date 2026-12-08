@@ -168,6 +168,13 @@ After sleep or worker downtime, missed intervals collapse into one catch-up noti
 An `--until` deadline also expires held recurring occurrences.
 Actual submission can be later than the due time because the worker is stopped, CMUX is unavailable, or input is held.
 
+## Check weekly quota
+
+Run `temporal-beacon quota` for the remaining weekly percentage and reset time from both providers.
+Use `--provider claude` or `--provider codex` to read just one.
+Each unavailable reading includes a reason, and the other provider can still return a reading.
+Reset times use Unix epoch seconds.
+
 ## Watch Claude Code weekly quota
 
 Run the watch commands from the Claude or Codex session that should receive the wake.
@@ -208,6 +215,22 @@ Use `quota-stop` to stop the watch.
 An already submitted or uncertain wake remains available for normal receipt.
 A watch stays with its exact owner generation.
 Register a new watch from the successor after a session change.
+
+## Watch Codex weekly quota
+
+From your exact enrolled session, set a Codex threshold, for example:
+
+```sh
+temporal-beacon quota-watch --provider codex --at-or-below 3 --message 'Review Codex weekly quota.'
+temporal-beacon quota-status --provider codex
+temporal-beacon quota-stop --provider codex
+```
+
+The same worker reads the signed-in Codex CLI through its App Server `account/rateLimits/read` method and selects the main allowance window of 10,080 minutes.
+The worker polls only while a Codex watch is active in its send scope.
+Each provider sends at most one threshold alert per recipient session and weekly reset.
+The Claude and Codex watches have independent thresholds, status and stop commands.
+Use the wake's normal `receive` command to obtain the observation and continuation.
 
 ## Wake and receipt
 

@@ -1,16 +1,21 @@
-"""Read the local Claude status-line cache and persist weekly quota alerts."""
+"""Read weekly provider quotas and persist exact-owner alerts."""
 
 from decimal import Decimal
 import json
 import math
 import os
+import select
 import stat
 import subprocess
+import time
 import uuid
 
 
 CACHE_LIMIT = 64 * 1024
 MAX_AGE = 180
+CODEX_TIMEOUT = 5
+CODEX_POLL_INTERVAL = 60
+PROVIDER_TABLES = {"claude": "quota_watches", "codex": "codex_quota_watches"}
 WATCH_COLUMNS = (
     "owner_key", "session", "canonical_worktree", "continuation", "threshold",
     "active", "observed_at", "resets_at", "remaining_percent", "last_alert_reset", "timer_id",
@@ -65,15 +70,98 @@ def read_cache(path, now):
             "remaining_percent": float(100 - Decimal(str(used)))}
 
 
+def codex_sample(result, now):
+    if not isinstance(result, dict):
+        return {"available": False, "reason": "Codex rate limits are unavailable"}
+    by_id = result.get("rateLimitsByLimitId")
+    bucket = by_id.get("codex") if isinstance(by_id, dict) else None
+    if bucket is None:
+        bucket = result.get("rateLimits")
+    if not isinstance(bucket, dict) or bucket.get("limitId") not in (None, "codex"):
+        return {"available": False, "reason": "Codex main allowance is unavailable"}
+    windows = [window for key in ("primary", "secondary")
+               if isinstance(window := bucket.get(key), dict)
+               and window.get("windowDurationMins") == 10080]
+    if len(windows) != 1:
+        return {"available": False, "reason": "Codex weekly window is missing or ambiguous"}
+    used, resets_at = windows[0].get("usedPercent"), windows[0].get("resetsAt")
+    if not finite_number(used) or not 0 <= used <= 100 or not finite_number(resets_at) or resets_at <= now:
+        return {"available": False, "reason": "Codex weekly usage or reset is invalid"}
+    return {"available": True, "observed_at": now, "resets_at": float(resets_at),
+            "remaining_percent": float(100 - Decimal(str(used)))}
+
+
+def _codex_limits(process):
+    deadline = time.monotonic() + CODEX_TIMEOUT
+    buffer = b""
+    total = 0
+
+    def send(message):
+        process.stdin.write((json.dumps(message) + "\n").encode("utf-8"))
+        process.stdin.flush()
+
+    def response(request_id):
+        nonlocal buffer, total
+        while True:
+            if b"\n" in buffer:
+                line, buffer = buffer.split(b"\n", 1)
+                message = json.loads(line)
+                if isinstance(message, dict) and message.get("id") == request_id:
+                    return message.get("result")
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([process.stdout], [], [], remaining)[0]:
+                raise TimeoutError
+            chunk = os.read(process.stdout.fileno(), 8192)
+            total += len(chunk)
+            if not chunk or total >= CACHE_LIMIT:
+                raise ValueError("Incomplete or oversized app-server response")
+            buffer += chunk
+
+    send({"method": "initialize", "id": 1,
+          "params": {"clientInfo": {"name": "starfleet-quota", "version": "1.0.0"}}})
+    if not isinstance(response(1), dict):
+        return None
+    send({"method": "initialized"})
+    send({"method": "account/rateLimits/read", "id": 2})
+    return response(2)
+
+
+def read_codex(clock=time.time):
+    try:
+        # This starts a short-lived RPC client, never an interactive Codex session.
+        env = dict(os.environ, CMUX_CODEX_HOOKS_DISABLED="1")
+        with subprocess.Popen(["codex", "app-server", "--listen", "stdio://"], env=env,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as process:
+            try:
+                result = _codex_limits(process)
+            finally:
+                # Exit even if a CLI or local integration refuses the protocol.
+                if process.poll() is None:
+                    process.kill()
+        return codex_sample(result, clock())
+    except (OSError, ValueError, UnicodeError, RecursionError, subprocess.SubprocessError):
+        return {"available": False, "reason": "Codex app-server rate limit read failed"}
+
+
+def read_provider(provider, cache_path, clock):
+    if provider == "claude":
+        return read_cache(cache_path, clock())
+    return read_codex(clock)
+
+
 def initialize(db):
-    db.execute("""
-        CREATE TABLE IF NOT EXISTS quota_watches (
-            owner_key TEXT PRIMARY KEY, session TEXT NOT NULL, canonical_worktree TEXT,
-            continuation TEXT NOT NULL, threshold REAL, active INTEGER NOT NULL,
-            observed_at REAL, resets_at REAL, remaining_percent REAL,
-            last_alert_reset REAL, timer_id TEXT REFERENCES timers(id)
-        )
-    """)
+    # Keep the existing Claude schema readable by a previous installed worker.
+    for table in PROVIDER_TABLES.values():
+        db.execute(f"""
+            CREATE TABLE IF NOT EXISTS {table} (
+                owner_key TEXT PRIMARY KEY, session TEXT NOT NULL, canonical_worktree TEXT,
+                continuation TEXT NOT NULL, threshold REAL, active INTEGER NOT NULL,
+                observed_at REAL, resets_at REAL, remaining_percent REAL,
+                last_alert_reset REAL, timer_id TEXT REFERENCES timers(id)
+            )
+        """)
 
 
 def watch_dict(row):
@@ -84,8 +172,9 @@ def watch_dict(row):
     return watch
 
 
-def get_watch(db, owner_key):
-    return watch_dict(db.execute("SELECT * FROM quota_watches WHERE owner_key=?", (owner_key,)).fetchone())
+def get_watch(db, owner_key, provider="claude"):
+    table = PROVIDER_TABLES[provider]
+    return watch_dict(db.execute(f"SELECT * FROM {table} WHERE owner_key=?", (owner_key,)).fetchone())
 
 
 def timer_active(db, timer_id):
@@ -113,12 +202,14 @@ def confirmed_ended(beacon, target):
         return False
 
 
-def enqueue(beacon, db, now, allowed):
-    watches = [watch_dict(row) for row in db.execute("SELECT * FROM quota_watches WHERE active=1")]
+def enqueue(beacon, db, now, allowed, provider="claude", sample=None):
+    table = PROVIDER_TABLES[provider]
+    watches = [watch_dict(row) for row in db.execute(f"SELECT * FROM {table} WHERE active=1")]
     if not watches:
         return
-    sample = read_cache(beacon.quota_cache, now)
-    if not sample["available"]:
+    if provider == "claude":
+        sample = read_cache(beacon.quota_cache, now)
+    if sample is None or not sample["available"] or sample["resets_at"] <= now:
         return
     targets = {target["session"]: target for target in beacon.app.config()["targets"]}
     for watch in watches:
@@ -136,6 +227,10 @@ def enqueue(beacon, db, now, allowed):
             continue
         timer_id = watch["timer_id"]
         alert_reset = watch["last_alert_reset"]
+        if watch["threshold"] is not None:
+            watch["last_alert_reset"] = db.execute(
+                f"SELECT max(last_alert_reset) FROM {table} WHERE session=?", (session,)
+            ).fetchone()[0]
         if should_alert(watch, sample):
             if confirmed_ended(beacon, target):
                 continue
@@ -148,11 +243,11 @@ def enqueue(beacon, db, now, allowed):
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'at', ?, 'active', ?, ?, ?)
             """, (timer_id, watch["owner_key"], target["harness"], session, target["surface"],
                   target["workspace"], target["started_at"], worktree, watch["continuation"],
-                  now, now, now, json.dumps({"quota_observation": sample})))
+                  now, now, now, json.dumps({"quota_observation": sample, "quota_provider": provider})))
             if watch["threshold"] is not None:
                 alert_reset = sample["resets_at"]
-        db.execute("""
-            UPDATE quota_watches SET observed_at=?, resets_at=?, remaining_percent=?,
+        db.execute(f"""
+            UPDATE {table} SET observed_at=?, resets_at=?, remaining_percent=?,
                 last_alert_reset=?, timer_id=? WHERE owner_key=?
         """, (sample["observed_at"], sample["resets_at"], sample["remaining_percent"],
               alert_reset, timer_id, watch["owner_key"]))
