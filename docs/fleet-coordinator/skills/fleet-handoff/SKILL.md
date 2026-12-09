@@ -50,7 +50,13 @@ Use [Fleet roadmap](../fleet-roadmap/SKILL.md) for issue placement, native relat
    These routine handoff steps are part of assignment and do not set a board Hold.
 5. **Compact and verify recovery.**
    Verify the same live owner is idle, the composer is empty and there is no draft, dialog or human-input hold.
-   Treat a suggestion as empty only if the native interface distinguishes it or the operator confirms it.
+   Claude Code can display a suggested prompt in an empty composer.
+   If the native interface or the operator has not already confirmed that the visible line is a suggestion, send one Backspace to the exact idle pane under the operator's authorization and compare the prompt before and after.
+   If the line stays unchanged and you can confirm the keystroke reached the composer, the displayed line is a suggestion and the input is empty.
+   If the readback cannot distinguish an ignored keystroke, type one temporary character without submitting it.
+   Confirm the character appears alone, remove it with Backspace, and verify the composer is empty or the suggestion has returned.
+   If the initial Backspace removes a character, restore that character only if its identity and position are certain, then stop.
+   Stop for other input, a dialog, an active turn, or any result that leaves the composer state uncertain.
    Use the standing guarded-compaction grant if available, otherwise have the authorized actor compact.
    For an authorized pane, use `cmux --json paste --workspace WORKSPACE_ID --surface SURFACE_ID --submit -- '/compact'`.
    Honor a native refusal and report the concrete hold.
