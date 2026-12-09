@@ -464,6 +464,8 @@ def load(root, gitdir):
         raise ValueError("invalid repository profile registration")
     if not isinstance(config.get("enabled", True), bool):
         raise ValueError("invalid enabled state")
+    if config.get("required_reads_mode", "advisory") not in ("advisory", "strict"):
+        raise ValueError("invalid required-reads mode")
     owner = config.get("context_owner")
     if owner is not None:
         owner_root, owner_gitdir = validate_owner(root, owner)
@@ -2218,8 +2220,14 @@ def runtime_bundle_matches(left_script, right_script):
         return False
 
 
-def compatible_installed_command(harness, hook_command):
-    """Find a known installed alias matching the hook bundle without executing it."""
+def compatible_installed_command(harness, hook_command, arguments=None, gate_spelling=False):
+    """Find a known installed alias matching the hook bundle without executing it.
+
+    The returned command is shell-quoted. With gate_spelling, the read-only gate's allowed interpreter
+    name (python or python3) is used: a differently named interpreter such as python3.14 is replaced by
+    python3 only when python3 on PATH resolves to that same interpreter, and otherwise no command is
+    suggested. Without it, the hook's own interpreter spelling is kept, as the refusal guidance expects.
+    """
     try:
         hook_argv = shlex.split(hook_command, comments=True)
         if len(hook_argv) != 5 or hook_argv[2:] != ["hook", "--harness", harness]:
@@ -2233,6 +2241,11 @@ def compatible_installed_command(harness, hook_command):
         interpreter = shutil.which(hook_argv[0])
         if not interpreter or not os.access(interpreter, os.X_OK):
             return None
+        if gate_spelling and Path(interpreter).name not in ("python", "python3"):
+            allowed = shutil.which("python3")
+            if not allowed or Path(allowed).resolve() != Path(interpreter).resolve():
+                return None
+            interpreter = allowed
         runtime_dir = hook_script.parent
         for name in (f"pattern_buffer_{harness}.py", f"context_injector_{harness}.py"):
             candidate = runtime_dir / name
@@ -2243,7 +2256,8 @@ def compatible_installed_command(harness, hook_command):
             except (OSError, ValueError, UnicodeError):
                 continue
             if runtime_bundle_matches(hook_script, candidate):
-                return shlex.join([interpreter, str(candidate), *sys.argv[1:]])
+                argv = sys.argv[1:] if arguments is None else list(arguments)
+                return shlex.join([interpreter, str(candidate), *argv])
     except (OSError, ValueError, TypeError):
         return None
     return None
@@ -2904,7 +2918,213 @@ def clear_owned_idle_timers(root, helper):
             raise ValueError("outgoing idle-timer cancellation remains unresolved; no ownership transfer was made")
 
 
+def _safe_report(section, action):
+    """Run one diagnostic input so an invalid sibling input never hides the others."""
+    try:
+        return action()
+    except (OSError, ValueError, TypeError, UnicodeError, KeyError, subprocess.SubprocessError,
+            auxiliary("required_reads").IntegrityError) as error:
+        return {"status": "error", "section": section, "error": str(error)[:512]}
+
+
+def _runtime_fingerprint():
+    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+
+def hook_runtime_report(harness, explicit_settings=None, arguments=None):
+    """Describe the configured hook runtime; it never proves that the harness loaded it.
+
+    arguments is the exact CLI argument vector (after the script) that a compatible
+    installed alias should receive; it is shell-quoted, never read from sys.argv.
+    """
+    def read():
+        settings = settings_path(harness, explicit_settings)
+        if not settings.exists():
+            return {"status": "unknown", "settings": str(settings), "error": "settings file is missing"}
+        handlers = [handler for group in read_settings(settings).get("hooks", {}).get("SessionStart", [])
+                    for handler in group.get("hooks", []) if owned(handler, harness)]
+        if len(handlers) != 1:
+            return {"status": "unknown", "settings": str(settings),
+                    "error": "expected exactly one owned SessionStart hook in the selected settings"}
+        command = handlers[0]["command"]
+        runtime = Path(shlex.split(command, comments=True)[1])
+        matches = runtime_bundle_matches(runtime, Path(__file__).resolve())
+        return {"status": "configured", "settings": str(settings), "configured_runtime": str(runtime),
+                "matches_queried_cli": matches, "loaded": "unverified",
+                "compatible_command": None if matches else compatible_installed_command(
+                    harness, command, arguments, gate_spelling=True)}
+    return _safe_report("hook_runtime", read)
+
+
+def enrollment_check(root, gitdir, args):
+    """Read-only diagnosis. Every input is reported on its own, and an invalid input never hides the rest."""
+    store = auxiliary("sessions")
+    helper = auxiliary("required_reads")
+    native_variables = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID") if args.harness == "claude" else ("CODEX_THREAD_ID",)
+    native = next((os.environ[name] for name in native_variables if os.environ.get(name)), None)
+    # The exact argument vector a compatible installed alias would receive; shell-quoted before use.
+    argv = ["--cwd", str(root), "enrollment-check", "--harness", args.harness, "--session", args.session]
+    if args.settings:
+        argv.extend(("--settings", args.settings))
+    report = {"worktree": str(root), "harness": args.harness, "session": args.session,
+              "queried_runtime": {"cli": str(Path(__file__).resolve()), "sha256": _runtime_fingerprint(),
+                                  "python": sys.executable},
+              "identity": {"session_id": args.session, "native_session_id": native,
+                           "matches_native": None if native is None else native.lower() == args.session.lower()}}
+
+    binding_object = None
+
+    def read_binding():
+        nonlocal binding_object
+        binding_object = store.lookup_readonly(root, gitdir, args.harness, args.session)
+        if binding_object is None:
+            return {"status": "none", "enrollment_id": None, "role": None}
+        return {"status": binding_object.state, "enrollment_id": binding_object.enrollment_id,
+                "role": binding_object.role, "file_status": binding_object.file_status}
+    report["binding"] = _safe_report("binding", read_binding)
+
+    loaded = {}
+
+    def read_config():
+        config, source = load(root, gitdir)
+        loaded["config"] = config
+        return {"default_role": config.get("default_role"),
+                "configured_mode": config.get("required_reads_mode", "advisory"),
+                "context_source": str(source), "context_owner": bool(config.get("context_owner"))}
+    config_report = _safe_report("worktree_config", read_config)
+    report["worktree_config"] = config_report
+    worktree_config = loaded.get("config", {})
+    # The approved worktree guidance is read-only context; holder or private files are never opened.
+    approved_guidance = config_report.get("context_source") or str(root / ".context-injector" / "context.md")
+    report["approved_guidance"] = approved_guidance
+
+    def read_required():
+        required = helper.load_list(gitdir)
+        if required is None:
+            return {"registered": False, "ok": True}
+        # A readable binding is authoritative. Otherwise the saved assignment or worktree default is shown
+        # with its origin; an unreadable binding never triggers the locking lookup.
+        if binding_object is not None:
+            role, origin = binding_object.role, f"session enrollment ({binding_object.state})"
+        else:
+            try:
+                role, origin, _saved = resolve_role(root, gitdir, worktree_config, args.harness, args.session,
+                                                    binding=None)
+            except (OSError, ValueError, TypeError, UnicodeError, KeyError):
+                role, origin = worktree_config.get("default_role"), "worktree default; saved assignment unreadable"
+            if report["binding"].get("status") == "error":
+                origin = f"{origin}; exact binding unreadable, so this role is provisional"
+        status = helper.status(sys.modules[__name__], root, gitdir, args.harness, args.session, role,
+                               required_list=required)
+        return {"registered": True, "ok": status["ok"], "role": role, "role_basis": origin,
+                "pending_count": status["pending_count"],
+                "integrity_errors": status["integrity_errors"], "gate_open": status["gate_open"],
+                "entries_applicable": [
+                    entry["name"] for entry in status["entries"] if entry["state"] != "not_applicable"],
+                "next_command": status["next_command"]}
+    report["required_reads"] = _safe_report("required_reads", read_required)
+    report["hook_runtime"] = hook_runtime_report(args.harness, args.settings, argv)
+
+    next_actions = []
+    binding = report["binding"]
+    default_role = worktree_config.get("default_role")
+    if binding.get("status") == "error":
+        next_actions.append(f"The exact binding could not be read ({binding['error']}). Do not copy or reconstruct "
+                            "another session's enrollment or checkpoint; the owner must repair the enrollment registry "
+                            "from its approved source, then rerun enrollment-check.")
+    elif binding.get("status") == "none":
+        if config_report.get("status") == "error":
+            next_actions.append(f"The worktree configuration could not be read ({config_report['error']}); the owner "
+                                "must repair it before any enrollment-initialize attempt.")
+        elif not default_role:
+            next_actions.append("This session is unbound and the worktree has no owner-approved default role; the owner "
+                                "must enroll it with session-enroll.")
+        else:
+            holders = _safe_report("seat", lambda: store.role_holders_readonly(root, gitdir, default_role))
+            if isinstance(holders, list) and not holders:
+                next_actions.append(shlex.join(["pattern-buffer", "--cwd", str(root), "enrollment-initialize",
+                                                "--harness", args.harness, "--session", args.session]))
+            elif isinstance(holders, list):
+                holder_ids = ", ".join(holder["enrollment_id"] for holder in holders)
+                next_actions.append(f"The {default_role} seat is held by enrollment {holder_ids}, so this session stays "
+                                    f"unbound. Follow the approved worktree guidance at {approved_guidance} (read-only) "
+                                    "until the owner releases the holder to this session with enrollment-release; then "
+                                    "run enrollment-adopt. Holder files were not read.")
+            else:
+                next_actions.append(f"The {default_role} seat could not be checked ({holders['error']}); this session "
+                                    f"stays unbound. Follow the approved worktree guidance at {approved_guidance} "
+                                    "(read-only) and ask the owner to inspect the enrollment registry.")
+    elif binding.get("status") == "pending":
+        next_actions.append("Run enrollment-adopt from this exact session with the pending enrollment ID and release evidence.")
+    if config_report.get("status") == "error" and binding.get("status") != "none":
+        next_actions.append(f"The worktree configuration could not be read ({config_report['error']}); the owner must "
+                            "repair it.")
+    required_section = report["required_reads"]
+    if required_section.get("status") == "error":
+        next_actions.append(f"Required-read status could not be computed ({required_section['error']}); the owner must "
+                            "restore the manifest or its registered files, then run required-reads status.")
+    elif required_section.get("integrity_errors"):
+        next_actions.append("Required-read integrity failed: " + str(required_section["integrity_errors"][0])
+                            + ". The owner must restore the reviewed file or review and re-register the list.")
+    elif required_section.get("next_command"):
+        next_actions.append("Next read: " + required_section["next_command"])
+    hook = report["hook_runtime"]
+    if hook.get("status") in ("error", "unknown"):
+        next_actions.append(f"The configured hook could not be inspected ({hook.get('error')}); this diagnostic cannot "
+                            "confirm that the harness loaded it.")
+    elif hook.get("compatible_command"):
+        next_actions.append("The configured hook runtime differs from this CLI; use compatible_command in hook_runtime "
+                            "for diagnostics and reads, because the PATH launcher may be older.")
+    report["next_actions"] = next_actions or ["No action required from this diagnostic; it does not prove that the harness loaded the hook."]
+    return report
+
+
+def enrollment_initialize(root, gitdir, args):
+    """Initialize this exact unbound native session from the worktree's approved role, context and manifest."""
+    require_own_session(args.harness, args.session)
+    store = auxiliary("sessions")
+    helper = auxiliary("required_reads")
+    config, source = load(root, gitdir)
+    if config.get("context_owner"):
+        raise ValueError("dispatch-enrolled worktrees use their owner's context; initialize the owner session instead")
+    existing = store.lookup(root, gitdir, args.harness, args.session)
+    if existing is not None:
+        if existing.state != "active":
+            raise ValueError(f"this session already has a {existing.state} binding; use enrollment-status and the supported handoff path")
+        drift = hashlib.sha256(bounded(source, FILE_LIMIT).encode("utf-8")).hexdigest() != existing.source_sha256
+        return {"state": "already_enrolled", "enrollment": binding_report(existing),
+                "source_drift": drift,
+                "next_action": ("The worktree context changed after this enrollment; the owner must review it with session-enroll --reviewed-update."
+                                if drift else "No change; this enrollment is already active.")}
+    role = config.get("default_role")
+    if role is None:
+        raise ValueError("this worktree has no owner-approved default role; the owner must enroll this session with session-enroll")
+    try:
+        required = helper.load_list(gitdir)
+        if required is not None:
+            helper.verify_list_files(required)
+    except helper.IntegrityError as error:
+        raise ValueError(f"the approved required-read manifest failed integrity; the owner must restore it first: {error}") from error
+    ensure_session_ignore(root, gitdir)
+    validator = context_validator(root, args.harness, args.session)
+    binding = store.enroll(root, gitdir, args.harness, args.session, source, role, validator,
+                           exclusive_role=True)
+    record_event(root, "enrollment.enrollment-initialize", args.harness, args.session,
+                 binding.enrollment_id, binding.state)
+    rendered = render(root, args.harness, args.session)
+    status = (helper.status(sys.modules[__name__], root, gitdir, args.harness, args.session, binding.role,
+                            required_list=required) if required is not None else {"registered": False})
+    return {"state": "initialized", "enrollment": binding_report(binding),
+            "standing_context": rendered.text, "required_reads": status,
+            "authority_note": ("Initialization uses only the owner's approved default role, worktree context and registered "
+                               "manifest. It does not transfer another session's enrollment, checkpoint or approvals.")}
+
+
 def session_command(root, gitdir, args):
+    if args.command == "enrollment-check":
+        return enrollment_check(root, gitdir, args)
+    if args.command == "enrollment-initialize":
+        return enrollment_initialize(root, gitdir, args)
     store = auxiliary("sessions")
     _config, context_source = load(root, gitdir)
     if args.command == "enrollment-status":
@@ -3213,10 +3433,12 @@ def checkpoint_event(root, gitdir, harness, payload):
 
 def required_reads_command(root, gitdir, args):
     helper = auxiliary("required_reads")
-    if args.required_reads_action in ("set", "clear", "override"):
+    if args.required_reads_action in ("set", "clear", "override", "mode"):
         load(root, gitdir)
     if args.required_reads_action == "set":
         result = helper.set_list(sys.modules[__name__], root, gitdir, args.file)
+    elif args.required_reads_action == "mode":
+        result = helper.set_mode(sys.modules[__name__], root, gitdir, args.mode)
     elif args.required_reads_action == "clear":
         result = helper.clear_list(sys.modules[__name__], root, gitdir)
     elif args.required_reads_action == "override":
@@ -3398,6 +3620,22 @@ def starfleet_diagnostic_report(root, gitdir, config_path, args):
     return {"schema_version": 1, "checks": checks}
 
 
+def doctor_failure_explanation(args):
+    """After a failed exact-session doctor run, print the independent read-only enrollment-check report.
+
+    The report is printed to stdout, so the doctor's stderr message and error exit status are unchanged.
+    An unavailable report never replaces the original failure.
+    """
+    try:
+        root, gitdir = checkout(args.cwd)
+        report = enrollment_check(root, gitdir, args)
+    except (OSError, ValueError, TypeError, KeyError, ImportError, UnicodeError, subprocess.SubprocessError) as error:
+        print(f"Independent enrollment diagnosis unavailable: {error}", file=sys.stderr)
+        return
+    print("Independent enrollment diagnosis (read-only; same report as enrollment-check):")
+    print(json.dumps(report, indent=2, sort_keys=True))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cwd", default=os.getcwd(), help="worktree or a directory inside it")
@@ -3477,6 +3715,12 @@ def main():
     override_reads.add_argument("--reason", required=True, help="visible reason for opening the gate")
     override_reads.add_argument("--minutes", required=True, type=int,
                                 help="whole minutes from 1 through 60")
+    mode_reads = required_actions.add_parser(
+        "mode", help="owner-only: select advisory (default) or strict required-read enforcement",
+        description="Select whether required reads only produce advisory notices or block ordinary tools until reads are complete. Run it from an interactive terminal outside every harness session.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Example: pattern-buffer --cwd /worktree required-reads mode strict")
+    mode_reads.add_argument("mode", choices=("advisory", "strict"), help="advisory is the default")
     status_reads = required_actions.add_parser(
         "status", help="print the required-read report for one current context window",
         description="Print one JSON report for each required entry that applies to the session's role and generation.",
@@ -3541,6 +3785,8 @@ def main():
         "enrollment-status": "inspect the exact binding, required file and context budget; not model receipt",
         "enrollment-release": "release from the outgoing native owner to an explicitly named successor",
         "enrollment-adopt": "adopt from the named native successor using reviewed handoff inputs",
+        "enrollment-check": "read-only runtime, identity, binding and required-read diagnosis; each input reported separately",
+        "enrollment-initialize": "initialize this exact unbound session from the worktree's approved default role and context",
     }
     for name, description in enrollment_help.items():
         cmd = sub.add_parser(name, help=description, description=description)
@@ -3556,6 +3802,8 @@ def main():
                              help="replace or restore this owner's approved source; requires --evidence")
             cmd.add_argument("--from-role", choices=("orchestrator", "designer"),
                              help="expect this current role for an approved exact-owner designer role change")
+        if name == "enrollment-check":
+            cmd.add_argument("--settings", help="explicit settings JSON to read for the configured hook runtime")
         if name in ("enrollment-release", "enrollment-adopt"):
             cmd.add_argument("--enrollment-id", required=True)
             cmd.add_argument("--evidence", required=True, help="existing authority/handoff evidence reference")
@@ -3579,7 +3827,8 @@ def main():
         cmd.add_argument("--session", default="validation", help="session identity to include in the budget")
         cmd.add_argument("--agent", default="")
         if name == "doctor":
-            cmd.add_argument("--settings", help="inspect this harness settings file without changing it")
+            cmd.add_argument("--settings", help="inspect this harness settings file without changing it; with an exact "
+                                                "--session, a failed run also prints the read-only enrollment-check report")
     cmd = sub.add_parser("compose", help="compose reviewed rules and a worktree mission into a private context file")
     cmd.add_argument("--rules", required=True, help="absolute shared and role rules file")
     cmd.add_argument("--mission", required=True, help="absolute per-worktree mission file")
@@ -4092,6 +4341,8 @@ def main():
         return 0
     except (OSError, ValueError, TypeError, KeyError, ImportError, subprocess.SubprocessError) as error:
         print(f"pattern-buffer: {error}", file=sys.stderr)
+        if args.command == "doctor" and args.session != "validation":
+            doctor_failure_explanation(args)
         if args.command == "hook" and (os.environ.get(DISPATCH_ENV) or isinstance(error, DispatchFailure)):
             print(json.dumps({"continue": False, "stopReason": "Pattern Buffer dispatch failed: " + str(error)}))
         # Hook failures are advisory. Never block the user's session.

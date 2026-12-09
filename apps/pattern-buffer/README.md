@@ -93,6 +93,12 @@ Use the [session enrollment guide](docs/session-enrollments.md) for replacement 
 The exact pending successor can inspect its binding with `enrollment-status` and run `enrollment-adopt` while standing context is pending, including when an existing checkpoint or required reads already hold ordinary tools.
 The hook admits this one recovery operation only when it matches the explicit safe release.
 After adoption, any outstanding read and checkpoint gates still apply.
+An unbound exact session can run `enrollment-check` for a read-only diagnosis of its runtime, identity, binding and manifest.
+When the worktree has an approved default role and no active or pending enrollment holds that role, `enrollment-initialize` creates the session's own enrollment without a restart or override.
+Otherwise the session stays unbound, and the [printable guide](guide.md) names the owner's supported release path.
+`enrollment-check --settings FILE` reads an explicit settings file and reports the configured hook runtime, its exact match to this CLI and whether a compatible installed alias exists; it never proves that the harness loaded the hook.
+A failed `doctor` run with an exact `--session` prints the same read-only report after its error, so a corrupt binding or manifest is explained without a second command.
+The strict gate admits `enrollment-check` and `doctor` with their documented `--settings` argument.
 Use the [checkpoint guide](docs/checkpoints.md) for opt-in short-lived recovery notes, pressure reminders and Hailing Frequencies idle receipts.
 For enrolled Claude and Codex sessions, the standard recovery hook also gates ordinary tools until the latest published checkpoint is delivered in complete framed parts after an observed compaction.
 A checkpoint is a current-state snapshot and does not replace standing context, task authorization or the authoritative tracker.
@@ -169,8 +175,10 @@ Agents may draft a list and inspect its status, but only the owner registers or 
 The owner can temporarily open one exact session with `required-reads override --harness HARNESS --session SESSION_ID --reason REASON --minutes 1-60`; the terminal prompt requires the typed target session ID, and the override expires or resets with the context generation.
 The gate checks the resolved role, current list and required-file digests before allowing work, and known list or file integrity failures remain closed.
 If the owner registers a list after a main session starts and its generation is zero, the first gated tool call starts generation 1 without recording a receipt or opening the gate.
-Pending and binding denials include `pattern-buffer guide --print` for recovery steps.
+Strict-mode and binding denials include `pattern-buffer guide --print` for recovery steps.
 Agents can use `required-reads status`, `status`, `doctor`, and `guide --print` to diagnose a closed gate, then notify the owner to restore a file or review and re-register the list.
+Required reads are advisory by default, so a missing read produces a deduplicated notice rather than a blocked tool call.
+The owner can select strict enforcement with `required-reads mode strict` from an interactive terminal outside every harness session.
 `required-reads status` emits a stable JSON report by default, accepts `--json`, and returns `{"registered": false}` with exit code 0 when no list is registered.
 It can report an absent list in a plain Git worktree without initializing Pattern Buffer.
 Policy Guard consumes this read-only report for [published guidance attestations](../starfleet-policy-guard/guide.md#published-guidance-attestations).

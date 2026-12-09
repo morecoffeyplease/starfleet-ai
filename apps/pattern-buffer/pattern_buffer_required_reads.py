@@ -233,7 +233,8 @@ def _state_parent(path):
 def _new_state(harness, session):
     return {"schema_version": 1, "harness": harness, "session_id": session,
             "generation": 0, "receipts": [], "override": None,
-            "gate_opened_at": None, "list_sha256": None, "pending_reads": []}
+            "gate_opened_at": None, "list_sha256": None, "pending_reads": [],
+            "advisory_nudge": None}
 
 
 def _read_state(path, harness, session):
@@ -255,6 +256,10 @@ def _read_state(path, harness, session):
         raise IntegrityError("required-reads receipts are malformed")
     if state.get("override") is not None and not isinstance(state["override"], dict):
         raise IntegrityError("required-reads override state is malformed")
+    if state.get("advisory_nudge") is not None and (
+            not isinstance(state["advisory_nudge"], str) or len(state["advisory_nudge"]) != 64):
+        raise IntegrityError("required-reads advisory nudge state is malformed")
+    state.setdefault("advisory_nudge", None)
     pending = state.setdefault("pending_reads", [])
     if not isinstance(pending, list) or len(pending) > PENDING_READ_LIMIT:
         raise IntegrityError("required-reads pending snapshots are malformed")
@@ -554,6 +559,13 @@ def _allowed_command_parser():
     enrollment_status = commands.add_parser("enrollment-status", add_help=False, allow_abbrev=False)
     enrollment_status.add_argument("--harness", choices=("claude", "codex"), required=True)
     enrollment_status.add_argument("--session", required=True)
+    enrollment_check = commands.add_parser("enrollment-check", add_help=False, allow_abbrev=False)
+    enrollment_check.add_argument("--harness", choices=("claude", "codex"), required=True)
+    enrollment_check.add_argument("--session", required=True)
+    enrollment_check.add_argument("--settings")
+    initialize = commands.add_parser("enrollment-initialize", add_help=False, allow_abbrev=False)
+    initialize.add_argument("--harness", choices=("claude", "codex"), required=True)
+    initialize.add_argument("--session", required=True)
     adopt = commands.add_parser("enrollment-adopt", add_help=False, allow_abbrev=False)
     adopt.add_argument("--harness", choices=("claude", "codex"), required=True)
     adopt.add_argument("--session", required=True)
@@ -575,6 +587,20 @@ def _allowed_command_parser():
     guide = commands.add_parser("guide", add_help=False, allow_abbrev=False)
     guide.add_argument("--print", action="store_true")
     return parser
+
+
+def _same_runtime_entrypoint(candidate, core):
+    """Accept the running CLI or an installed alias whose runtime bundle is byte-identical to it."""
+    path = Path(candidate)
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        if path.resolve() == Path(core.__file__).resolve():
+            return True
+        return (path.name.startswith("pattern_buffer") and path.suffix == ".py"
+                and core.runtime_bundle_matches(path, core.__file__))
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 def _parse_allowed_cli_command(command, root, harness, session, core):
@@ -599,7 +625,7 @@ def _parse_allowed_cli_command(command, root, harness, session, core):
         arguments = tokens[1:]
     elif (Path(executable).name in ("python", "python3") and len(tokens) >= 2
           and Path(tokens[1]).is_absolute()
-          and Path(tokens[1]).resolve() == Path(core.__file__).resolve()):
+          and _same_runtime_entrypoint(tokens[1], core)):
         arguments = tokens[2:]
     else:
         return None
@@ -611,7 +637,7 @@ def _parse_allowed_cli_command(command, root, harness, session, core):
         cwd = Path(parsed.cwd).expanduser()
         if not cwd.is_absolute() or not cwd.resolve().is_relative_to(Path(root).resolve()):
             return None
-    if parsed.command in {"enrollment-status", "enrollment-adopt"} and Path(executable).name == "pattern-buffer":
+    if parsed.command in {"enrollment-status", "enrollment-adopt", "enrollment-initialize"} and Path(executable).name == "pattern-buffer":
         # Match the current launcher rather than accepting another same-named file.
         launcher = shutil.which("pattern-buffer")
         try:
@@ -639,7 +665,7 @@ def allowed_cli_command(command, root, harness, session, core):
         return parsed.required_action == "status"
     if parsed.command == "read-required":
         return not parsed.next_entry or parsed.part is None
-    return parsed.command in ("status", "validate", "doctor", "guide", "enrollment-status",
+    return parsed.command in ("status", "validate", "doctor", "guide", "enrollment-status", "enrollment-check",
                               "checkpoint-read", "checkpoint-status")
 
 
@@ -649,7 +675,7 @@ def allowed_diagnostic_cli_command(command, root, harness, session, core):
         return False
     if parsed.command == "required-reads":
         return parsed.required_action == "status"
-    return parsed.command in ("status", "validate", "doctor", "guide", "enrollment-status",
+    return parsed.command in ("status", "validate", "doctor", "guide", "enrollment-status", "enrollment-check",
                               "checkpoint-read", "checkpoint-status")
 
 
@@ -676,6 +702,27 @@ def allowed_pending_adoption(core, root, gitdir, harness, session, parsed):
                 "root": str(root), "harness": binding.harness, "session_id": binding.session_id})
 
 
+def allowed_self_initialize(core, root, gitdir, harness, session, parsed):
+    """Admit exact-session initialization only while this native identity has no binding at all."""
+    if parsed is None or parsed.command != "enrollment-initialize":
+        return False
+    try:
+        if parsed.cwd is not None and Path(parsed.cwd).resolve() != Path(root).resolve():
+            return False
+        return core.session_binding_readonly(root, gitdir, harness, session) is None
+    except (OSError, RuntimeError, ValueError, TypeError, UnicodeError, KeyError):
+        return False
+
+
+def configured_mode(core, root, gitdir):
+    """Return the owner-selected gate mode; an unreadable configuration stays advisory."""
+    try:
+        config, _source = core.load(root, gitdir)
+    except (OSError, ValueError, TypeError, UnicodeError, KeyError):
+        return "advisory"
+    return config.get("required_reads_mode", "advisory")
+
+
 def _hook_result(message, decision=None, warning=False):
     output = {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
     if decision == "deny":
@@ -689,10 +736,34 @@ def _hook_result(message, decision=None, warning=False):
     return output
 
 
-def _deny(core, root, harness, session, message, missing=(), result="pending"):
+def _deny(core, root, gitdir, harness, session, message, missing=(), result="pending"):
+    """Block the tool call only in strict mode; advisory mode returns one deduplicated nudge."""
+    if configured_mode(core, root, gitdir) != "strict":
+        return _nudge(core, root, gitdir, harness, session, message, missing, result)
     core.record_event(root, "required_reads.gate_denied", harness=harness, session=session,
-                      result=result, details={"missing_entries": list(missing)})
+                      result=result, details={"missing_entries": list(missing), "mode": "strict"})
     return _hook_result(message, decision="deny")
+
+
+def _nudge(core, root, gitdir, harness, session, message, missing, result):
+    """Return one advisory notice per generation and outcome; unreadable nudge state never blocks."""
+    advisory = (message.replace(" The gate remains closed.", "")
+                + " Advisory mode is the default, so this tool call is not blocked; the owner can select strict mode.")
+    try:
+        path = state_path(gitdir, harness, session)
+        with _state_lock(core, path):
+            state = _read_state(path, harness, session)
+            digest = hashlib.sha256(json.dumps(
+                [state["generation"], result, sorted(missing)]).encode()).hexdigest()
+            if state.get("advisory_nudge") == digest:
+                return None
+            state["advisory_nudge"] = digest
+            _write_state(core, path, state)
+    except (OSError, ValueError, TypeError, UnicodeError, IntegrityError):
+        pass
+    core.record_event(root, "required_reads.gate_nudged", harness=harness, session=session,
+                      result=result, details={"missing_entries": list(missing), "mode": "advisory"})
+    return _hook_result(advisory, warning=True)
 
 
 def _override_notice(core, gitdir, harness, session):
@@ -738,11 +809,15 @@ def pretool_gate(core, root, gitdir, harness, payload):
             parsed = _parse_allowed_cli_command(command, root, harness, session, core)
             if allowed_pending_adoption(core, root, gitdir, harness, session, parsed):
                 return None
+        if tool == "Bash" and isinstance(command, str) and "enrollment-initialize" in command:
+            parsed = _parse_allowed_cli_command(command, root, harness, session, core)
+            if allowed_self_initialize(core, root, gitdir, harness, session, parsed):
+                return None
         required = load_list(gitdir)
         if required is None:
             return None
         if not isinstance(session, str) or not session or len(session) > 512:
-            return _deny(core, root, harness, session,
+            return _deny(core, root, gitdir, harness, session,
                          "Required reads cannot identify this native session because its native session ID "
                          "is missing or malformed. Retry from the active harness session. If the ID remains "
                          "unavailable, run `pattern-buffer guide --print` and notify the worktree owner. "
@@ -751,7 +826,7 @@ def pretool_gate(core, root, gitdir, harness, payload):
         try:
             session_start(core, root, gitdir, harness, session, "pretool_gate")
         except (OSError, ValueError, TypeError, UnicodeError) as error:
-            return _deny(core, root, harness, session,
+            return _deny(core, root, gitdir, harness, session,
                          "Required-read session state could not be initialized. "
                          f"Reason: {type(error).__name__}. "
                          "Run `pattern-buffer guide --print` and notify the worktree owner. "
@@ -773,7 +848,7 @@ def pretool_gate(core, root, gitdir, harness, payload):
             message = (f"Required-read integrity failure. {details}. "
                        "Unread entries: " + ", ".join(names) + ". "
                        f"Run: {status_command}. Notify the worktree owner. The gate remains closed.")
-            return _deny(core, root, harness, session, message,
+            return _deny(core, root, gitdir, harness, session, message,
                          missing=names, result="integrity_failure")
         override_state = report["override"]
         if override_state is not None:
@@ -795,7 +870,7 @@ def pretool_gate(core, root, gitdir, harness, payload):
                     prepared = prepare_pending_read(core, root, gitdir, harness, payload,
                                                     parsed, command, role)
                 except (IntegrityError, ValueError) as error:
-                    return _deny(core, root, harness, session,
+                    return _deny(core, root, gitdir, harness, session,
                                  f"Required read could not be bound because {error}. "
                                  "Run `pattern-buffer guide --print` for recovery steps, then retry "
                                  "from the same harness session. Notify the worktree owner if it still fails. "
@@ -803,7 +878,7 @@ def pretool_gate(core, root, gitdir, harness, payload):
                 if not prepared:
                     if load_list(gitdir) is None:
                         return None
-                    return _deny(core, root, harness, session,
+                    return _deny(core, root, gitdir, harness, session,
                                  "Required read could not be bound because Pattern Buffer did not save "
                                  "a pending snapshot for this native tool call. Retry the read in the same "
                                  "harness session, then run `pattern-buffer guide --print` for recovery steps. "
@@ -822,10 +897,10 @@ def pretool_gate(core, root, gitdir, harness, payload):
         message = ("Required reads are pending for this context window: " + ", ".join(names) + ". "
                    + command_note + " Read the Required reads section in the Pattern Buffer guide.")
         message += " Print the guide with `pattern-buffer guide --print`."
-        return _deny(core, root, harness, session, message, missing=names)
+        return _deny(core, root, gitdir, harness, session, message, missing=names)
     except IntegrityError as error:
         message = f"Required-read integrity failure: {error}. Notify the worktree owner. The gate remains closed."
-        return _deny(core, root, harness, session, message, result="integrity_failure")
+        return _deny(core, root, gitdir, harness, session, message, result="integrity_failure")
     except Exception as error:
         message = ("Pattern Buffer required-reads gate encountered an internal error and allowed this tool call. "
                    f"Notify the worktree owner. Error: {type(error).__name__}.")
@@ -863,6 +938,11 @@ def _require_owner_terminal():
 
 def _confirm(prompt):
     return input(prompt)
+
+
+def verify_list_files(required):
+    """Fail closed when any registered document is missing, unsafe, oversized or not UTF-8."""
+    _check_entry_files(required.entries)
 
 
 def set_list(core, root, gitdir, file_path, confirm=None):
@@ -907,6 +987,26 @@ def clear_list(core, root, gitdir, confirm=None):
                 os.close(directory)
     core.record_event(root, "required_reads.list_changed", result="clear")
     return {"registered": False, "cleared": True}
+
+
+MODES = ("advisory", "strict")
+
+
+def set_mode(core, root, gitdir, mode, confirm=None):
+    """Owner-only selection of advisory or strict required-read enforcement for this worktree."""
+    _require_owner_terminal()
+    if mode not in MODES:
+        raise ValueError("required-reads mode must be advisory or strict")
+    if (confirm or _confirm)(f"Type {Path(root).name} to confirm this worktree: ") != Path(root).name:
+        raise ValueError("worktree confirmation did not match; enforcement mode was unchanged")
+    config_path = Path(gitdir) / "context-injector" / "config.json"
+    with core.locked(config_path.with_suffix(".lock")):
+        config, _source = core.load(root, gitdir)
+        previous = config.get("required_reads_mode", "advisory")
+        core.atomic(config_path, json.dumps({**config, "required_reads_mode": mode}, indent=2))
+    core.record_event(root, "required_reads.mode_changed", result=mode,
+                      details={"previous": previous})
+    return {"required_reads_mode": mode, "previous": previous}
 
 
 def override(core, root, gitdir, harness, session, reason, minutes, confirm=None):

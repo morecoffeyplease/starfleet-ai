@@ -719,9 +719,45 @@ def status(root, gitdir, harness, session_id):
     return lookup(root, gitdir, harness, session_id)
 
 
+def _role_holders(registry, role):
+    """Return enrollments whose active or pending-successor seat already uses this role."""
+    holders = []
+    for record in registry["enrollments"].values():
+        if record["bindings"][-1]["role"] != role:
+            continue
+        if record["active_identity"] is not None or record.get("pending_successor"):
+            holders.append(record)
+    return holders
+
+
+def role_holders_readonly(root, gitdir, role):
+    """List other enrollments holding a role without creating or locking registry state."""
+    role = _role(role)
+    root, gitdir = _root_gitdir(root, gitdir)
+    meta = _meta_path(gitdir)
+    if not _lexists(meta):
+        return []
+    _check_path(meta)
+    registry = _read_registry(meta)
+    if registry is None:
+        return []
+    _validate_registry(registry, root, gitdir)
+    result = []
+    for record in _role_holders(registry, role):
+        identity = record["active_identity"] or record["pending_successor"]
+        result.append({"enrollment_id": record["enrollment_id"], "harness": identity["harness"],
+                       "session_id": identity["session_id"],
+                       "state": "active" if record["active_identity"] is not None else "pending"})
+    return result
+
+
 def enroll(root, gitdir, harness, session_id, source_file, role, validator, *,
-           reviewed_update=False, evidence=None, from_role=None):
-    """Create an enrollment or explicitly review an update by its active owner."""
+           reviewed_update=False, evidence=None, from_role=None, exclusive_role=False):
+    """Create an enrollment or explicitly review an update by its active owner.
+
+    exclusive_role refuses a new enrollment while another active or pending seat in this
+    worktree already uses the same role, so a self-initialized seat cannot duplicate an owner.
+    """
     harness, session_id, role = _harness(harness), _normalize_session(session_id, strict=True), _role(role)
     if type(reviewed_update) is not bool:
         raise ValueError("reviewed_update must be an explicit boolean")
@@ -762,6 +798,9 @@ def enroll(root, gitdir, harness, session_id, source_file, role, validator, *,
             return _public(root, gitdir, record["enrollment_id"], record, current)
         if reviewed_update:
             raise ValueError("reviewed update requires this exact session's active enrollment")
+        if exclusive_role and _role_holders(registry, role):
+            raise ValueError(f"the {role} seat in this worktree is already held by another enrollment; "
+                             "the owner must release it to this session before adoption")
         if len(registry["enrollments"]) >= MAX_ENROLLMENTS:
             raise ValueError("session enrollment registry is full")
         _check_collision(registry, harness, session_id)

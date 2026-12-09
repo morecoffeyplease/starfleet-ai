@@ -48,6 +48,13 @@ class RequiredReadsTests(unittest.TestCase):
         self.manifest_path = self.home / "required-reads.json"
         self.document = self.home / "engineering-guide.md"
         self.document.write_text("# Engineering guide\nRead this complete fixture.\n", encoding="utf-8")
+        # These controls exercise the explicit strict gate; advisory defaults are covered separately.
+        self.set_mode("strict")
+
+    def set_mode(self, mode):
+        with mock.patch.object(self.helper, "_require_owner_terminal", return_value=None):
+            return self.helper.set_mode(ci, self.root, self.gitdir, mode,
+                                        confirm=lambda _prompt: self.root.name)
 
     def git(self, *args):
         return subprocess.run(["git", "-C", str(self.root), *args], check=True,
