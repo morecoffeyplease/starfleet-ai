@@ -113,6 +113,14 @@ Adoption does not copy the predecessor's private checkpoint metadata, timers, na
 Follow the printed checkpoint setup command and verify configuration and eventual model reception separately.
 Do not close the predecessor's tab or restart another agent merely because release or adoption succeeded.
 
+## Unresolved ownership fallback
+
+A new native session has no continuity signal from the harness, so Pattern Buffer does not infer that it replaces an existing owner.
+An unbound session can run `enrollment-initialize` only when the worktree's default role is approved and no active or pending enrollment holds that role.
+That command creates a new enrollment from the approved `context.md` and never reads or moves another session's private files.
+When the role is held, the session stays unbound and the approved worktree guidance applies until the owner releases the holder to it, or the holder's supported release names it.
+Use `enrollment-check` to see which holder blocks initialization and which command is next.
+
 ## Read-only handoff check
 
 ```sh

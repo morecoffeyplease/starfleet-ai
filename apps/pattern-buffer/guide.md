@@ -158,7 +158,7 @@ It can report an absent list in a plain Git worktree without initializing Patter
 Policy Guard consumes this read-only report when it validates a published guidance attestation; see [Published guidance attestations](../starfleet-policy-guard/guide.md#published-guidance-attestations).
 
 Agents may draft a manifest and run read-only status or doctor checks, but they cannot register or clear the list.
-Agents run under the same operating-system account as the owner, so the terminal check is a cooperative safeguard and does not prove who typed the confirmation.
+Agents share the owner's operating-system account, so the terminal check is a cooperative safeguard, not proof of who typed the confirmation.
 If the manifest or a required file is missing or changed, stop and notify the owner instead of editing or replacing the registered requirements.
 The owner can restore the reviewed file or review and register a corrected manifest after confirming every entry.
 
@@ -166,7 +166,7 @@ Each session's `PreToolUse` gate checks the registered list, the resolved role, 
 A new startup, compaction, clear, or fork starts a fresh generation, while a resume keeps the current generation.
 The SessionStart notice names pending reads and the next `read-required` command.
 An already-running main session with no current generation starts generation 1 on its first gated tool call after the owner registers a list.
-That call still follows the read gate and earns no receipt.
+It still follows the read gate and earns no receipt.
 Pending and read-binding denials include `pattern-buffer guide --print` for recovery steps.
 Use the command to print a whole file or its next numbered part:
 
@@ -176,22 +176,12 @@ pattern-buffer --cwd /absolute/worktree read-required --harness codex --session 
 ```
 
 `read-required` prints a canonical frame and performs no state, lock or telemetry writes.
-The frame includes the entry name, part number, document byte count and file digest.
-`PreToolUse` stores a bounded snapshot for the exact native session and tool call, including the current generation, list, entry, part and file identity.
-`PostToolUse` records the existing receipt only when its complete stdout matches that frame and the generation, list and file still match the snapshot.
+`PreToolUse` snapshots the exact tool call, and `PostToolUse` records a receipt only when the complete stdout matches that snapshot and the generation, list and file are unchanged.
 A standalone print, a missing or truncated response, a changed snapshot, or an unpaired tool call does not earn a receipt.
-Receipt state contains metadata only and no document contents.
-Codex supplies stdout as a string without an exit-status field, so a complete frame does not authenticate process exit.
-Claude supplies stdout with stderr and interruption or output flags, which the hook checks before accepting a frame.
-The Claude hook accepts removal of the final footer newline and compares every other frame byte, including the document bytes and footer digest.
-The four recorded native default-budget outputs included complete frames, including an 8192-byte document part, without an explicit output allowance.
-The observations came from Claude 2.1.322 and Codex 0.167.
-The largest observed Codex tool result was 8490 bytes, which is a sample and not a guaranteed output ceiling.
-These observations do not prove general model reception, comprehension or compliance.
 On Codex, receipts reset at the next user turn after a compaction, not at the compaction itself, so a compaction in the middle of a continuing turn is not covered.
+Stdout validation details, recorded observations and their limits are in the [README](README.md#required-reads).
 
 `required-reads status`, `status`, `doctor`, and `guide --print` remain available as read-only diagnostics when the manifest or a required file is invalid.
-Read-only status, doctor and handoff checks do not create locks or change required-read state.
 Doctor reports the registered digest, applicable files, pending session reads, the next command, and whether the selected settings file contains the Pattern Buffer `PreToolUse` hook.
 Hook presence in settings does not prove that the harness loaded or trusted the hook, honored a denial, or delivered its output.
 When no required-read manifest is registered, the gate stays inert and adds no hook output.
@@ -207,6 +197,25 @@ pattern-buffer --cwd /absolute/worktree required-reads override \
 The owner runs the override from an interactive terminal outside every harness session and types the target session ID to confirm it.
 The override belongs only to that session's current generation and ends when it expires or the generation changes.
 An override does not repair a changed manifest or missing required file.
+
+### Enforcement and recovery
+
+Required reads are advisory by default: a missing read, invalid manifest or missing enrollment gives one notice per generation and blocks nothing.
+Owners select strict enforcement from an interactive terminal outside harness sessions.
+Strict mode still allows the diagnostics and recovery commands below.
+
+```sh
+pattern-buffer --cwd /absolute/worktree required-reads mode strict
+pattern-buffer --cwd /absolute/worktree enrollment-check --harness claude --session ACTUAL_SESSION_ID
+```
+
+`enrollment-check` is read-only and reports identity, binding, manifest and the configured hook runtime separately; a failed exact-session `doctor` prints the same report.
+A session with no binding can run `enrollment-initialize` only when the owner approved a default role and no active or pending enrollment holds it.
+It never copies another session's file or checkpoint; see the [session enrollment guide](docs/session-enrollments.md#unresolved-ownership-fallback).
+
+```sh
+pattern-buffer --cwd /absolute/worktree enrollment-initialize --harness claude --session ACTUAL_SESSION_ID
+```
 
 ### Check for overlapping PRs
 
