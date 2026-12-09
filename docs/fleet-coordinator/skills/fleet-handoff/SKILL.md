@@ -16,6 +16,11 @@ Use [Fleet roadmap](../fleet-roadmap/SKILL.md) for issue placement, native relat
 
 1. **Close out the previous assignment.**
    Compare the delivered result with the issue's full accepted scope.
+   Ask the outgoing owner whether they filed follow-up issues for this assignment and request links or an explicit none.
+   Check each issue against the configured roadmap using Fleet Roadmap.
+   In the configured operator decision channel, group any off-roadmap follow-ups with their issue links and a short description, and ask which should be added.
+   Record missing owner replies and unanswered placement decisions in the existing closeout record or checkpoint and keep them visible until resolved.
+   Add and rank only the issues the operator approves.
    Record what shipped and retain each unfinished slice with an accepted successor or a ranked Ready item before releasing the lane.
    If the work is paused, record the next pickup action and any dependency.
    Mark the item Done only when the accepted scope is complete or the operator has agreed to track or defer the remainder.
