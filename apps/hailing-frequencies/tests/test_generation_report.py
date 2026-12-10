@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 from contextlib import closing
 from pathlib import Path
@@ -117,9 +118,64 @@ class GenerationReportTests(unittest.TestCase):
             db.execute("INSERT INTO timer_occurrences(id,timer_id,sequence,due_at,status,continuation) "
                        "VALUES (?,?,?,?,?,?)", (fixtures.uid(), self.timer["id"], 1, 20, "uncertain", "fixture"))
         report = self.report("--consumer-report")["consumers"]
-        self.assertEqual(report["hailing"]["reason"], "attention_attempt_requires_reconciliation")
+        self.assertEqual(report["hailing"]["reason"], "hailing_delivery_attempt_unresolved")
         self.assertEqual(report["hailing"]["requires_preserved_eligibility"], 1)
         self.assertEqual(report["temporal_beacon"]["reason"], "timer_occurrence_or_custody_unresolved")
+
+    def test_hailing_reminder_reservation_holds_without_attention_intent(self):
+        for outcome in ("pending_hook", "uncertain"):
+            with self.subTest(outcome=outcome):
+                with closing(self.app.database()) as db, db:
+                    db.execute("DELETE FROM batches")
+                    db.execute("INSERT INTO batches VALUES (?,?,?,?,?)",
+                               (outcome, self.target["session"], 5, outcome, "reminder"))
+                self.assertEqual(self.report("--consumer-report")["consumers"]["hailing"]["reason"],
+                                 "hailing_delivery_attempt_unresolved")
+
+    def test_backwards_generation_cannot_widen_prior_hailing_eligibility(self):
+        with closing(self.app.database()) as db, db:
+            db.execute("UPDATE timers SET started_at=3,owner_key=?",
+                       (temporal_beacon.TemporalBeacon.owner_key({**self.target, "started_at": 3}, str(self.root.resolve())),))
+        self.target["started_at"] = 3
+        self.write_config()
+        self.record["startedAt"] = 1.5
+        self.save_hook()
+        self.assertEqual(self.report("--consumer-report")["consumers"]["hailing"]["reason"],
+                         "hailing_eligibility_boundary_reversed")
+        self.binding.cmux.messages.assert_not_called()
+
+    def test_discord_current_gateway_epoch_needs_exact_thread_work(self):
+        path = self.discord / "discord-watch.sqlite3"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.executescript(
+                "CREATE TABLE threads(thread_id,owner_json,is_open,remote_closed,owner_generation,"
+                "catchup_before,catchup_max); CREATE TABLE messages(thread_id,state); "
+                "CREATE TABLE delivery_groups(thread_id,status); CREATE TABLE custody_adoption_holds(thread_id); "
+                "CREATE TABLE gateway_state(id,recovery_epoch); INSERT INTO gateway_state VALUES (1,2); "
+                "CREATE TABLE gateway_recovery_work(epoch,thread_id,owner_generation,state);")
+            db.execute("INSERT INTO threads VALUES ('test-thread',?,1,0,1,NULL,NULL)",
+                       (json.dumps(generation_report.exact_owner(self.target)),))
+            db.execute("INSERT INTO gateway_recovery_work VALUES (1,'test-thread',1,'complete')")
+        flags = ("--consumer-report", "--discord-state-dir", str(self.discord))
+        self.assertEqual(self.report(*flags)["consumers"]["discord_watch"]["reason"],
+                         "discord_gateway_recovery_unproven")
+
+    def test_closed_discord_thread_still_reports_unreceived_reply(self):
+        path = self.discord / "discord-watch.sqlite3"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.executescript(
+                "CREATE TABLE threads(thread_id,owner_json,is_open,remote_closed,owner_generation,"
+                "catchup_before,catchup_max); CREATE TABLE messages(thread_id,state); "
+                "CREATE TABLE delivery_groups(thread_id,status); CREATE TABLE custody_adoption_holds(thread_id);")
+            db.execute("INSERT INTO threads VALUES ('test-thread',json_object('session',?),0,1,1,NULL,NULL)",
+                       (self.target["session"],))
+            db.execute("INSERT INTO messages VALUES ('test-thread','pending')")
+        flags = ("--consumer-report", "--discord-state-dir", str(self.discord))
+        self.assertEqual(self.report(*flags)["consumers"]["discord_watch"]["reason"],
+                         "closed_discord_thread_has_unresolved_obligations")
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE messages SET state='received'")
+        self.assertEqual(self.report(*flags)["consumers"]["discord_watch"]["status"], "not_applicable")
 
     def test_wal_database_is_held_without_opening_sqlite_sidecars(self):
         path = self.discord / "discord-watch.sqlite3"

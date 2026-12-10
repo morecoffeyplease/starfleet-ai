@@ -75,16 +75,20 @@ def prior_worktree(db, target, record):
 
 
 def hailing(app, target, next_target, db):
+    hf.require(max(next_target["started_at"], target["cutoff"]) >= max(target["started_at"], target["cutoff"]),
+               "hailing_eligibility_boundary_reversed")
     messages = app.cmux.messages(target)
     old_ids = [row["id"].upper() for row in app.source_messages(target, messages)]
     hf.require(len(old_ids) == len(set(old_ids)), "duplicate_source_message")
     new_ids = {row["id"].upper() for row in app.source_messages(next_target, messages)}
     if db.execute(
         "SELECT 1 FROM attention_intents WHERE session=? AND started_at=? "
-        "AND outcome IN ('reserved','intent','sending','submitting','uncertain') LIMIT 1",
-        (target["session"], target["started_at"]),
+        "AND outcome IN ('reserved','intent','sending','submitting','uncertain') "
+        "UNION ALL SELECT 1 FROM attempts WHERE session=? AND outcome IN ('pending_hook','uncertain') "
+        "UNION ALL SELECT 1 FROM batches WHERE session=? AND outcome IN ('pending_hook','uncertain') LIMIT 1",
+        (target["session"], target["started_at"], target["session"], target["session"]),
     ).fetchone():
-        return result("held", "attention_attempt_requires_reconciliation",
+        return result("held", "hailing_delivery_attempt_unresolved",
                       prior_eligible=len(old_ids), requires_preserved_eligibility=len(set(old_ids) - new_ids))
     return result("eligible", "preserve_original_cutoff_source_eligibility_and_receipts",
                   prior_eligible=len(old_ids), requires_preserved_eligibility=len(set(old_ids) - new_ids))
@@ -117,14 +121,28 @@ def temporal(db, target, worktree):
 
 def discord(db_path, target):
     with read_database(db_path) as db:
+        closed_with_obligations = db.execute(
+            "SELECT 1 FROM threads AS t WHERE (is_open=0 OR remote_closed=1) "
+            "AND upper(json_extract(owner_json,'$.session'))=? AND ("
+            "EXISTS (SELECT 1 FROM messages WHERE thread_id=t.thread_id AND state<>'received') OR "
+            "EXISTS (SELECT 1 FROM delivery_groups WHERE thread_id=t.thread_id AND status<>'received') OR "
+            "EXISTS (SELECT 1 FROM custody_adoption_holds WHERE thread_id=t.thread_id)) LIMIT 1",
+            (target["session"],),
+        ).fetchone()
+        hf.require(closed_with_obligations is None, "closed_discord_thread_has_unresolved_obligations")
         threads = db.execute(
             "SELECT thread_id,owner_json,owner_generation,catchup_before,catchup_max FROM threads "
             "WHERE is_open=1 AND remote_closed=0 AND upper(json_extract(owner_json,'$.session'))=? LIMIT 101",
             (target["session"],),
         ).fetchall()
         hf.require(len(threads) <= 100, "thread_inventory_limit")
+        if not threads:
+            return result("not_applicable", "no_active_threads")
+        state = db.execute("SELECT recovery_epoch FROM gateway_state WHERE id=1").fetchone()
+        hf.require(state is not None and type(state[0]) is int, "discord_gateway_epoch_unavailable")
+        epoch = state[0]
+        owner = exact_owner(target)
         for thread in threads:
-            owner = exact_owner(target)
             thread_id = thread["thread_id"]
             generation = thread["owner_generation"]
             hf.require(json.loads(thread["owner_json"]) == owner and type(generation) is int and generation >= 1,
@@ -133,9 +151,15 @@ def discord(db_path, target):
             hf.require(generation == 1, "discord_thread_has_ownership_history")
             hf.require(thread["catchup_before"] is None and thread["catchup_max"] is None,
                        "discord_catchup_unresolved")
+            if epoch > 0:
+                work = db.execute(
+                    "SELECT state FROM gateway_recovery_work WHERE epoch=? AND thread_id=? AND owner_generation=?",
+                    (epoch, thread_id, generation),
+                ).fetchone()
+                hf.require(work is not None and work[0] in ("complete", "superseded"),
+                           "discord_gateway_recovery_unproven")
             if db.execute(
                 "SELECT 1 FROM custody_adoption_holds WHERE thread_id=? "
-                "UNION ALL SELECT 1 FROM gateway_recovery_work WHERE thread_id=? AND state NOT IN ('complete','superseded') "
                 "UNION ALL SELECT 1 FROM messages WHERE thread_id=? AND state<>'received' "
                 "AND (state NOT IN ('pending','held') OR owner_generation IS NOT ?) "
                 "UNION ALL SELECT 1 FROM delivery_groups WHERE thread_id=? AND status<>'received' "
@@ -144,11 +168,10 @@ def discord(db_path, target):
                 "UNION ALL SELECT 1 FROM delivery_group_attempts AS attempt JOIN delivery_groups AS grp "
                 "ON grp.id=attempt.group_id WHERE grp.thread_id=? AND grp.status<>'received' "
                 "AND attempt.state IN ('intent','transport_started','uncertain','confirmed') LIMIT 1",
-                (thread_id, thread_id, thread_id, generation, thread_id, generation, thread["owner_json"], thread_id),
+                (thread_id, thread_id, generation, thread_id, generation, thread["owner_json"], thread_id),
             ).fetchone():
                 return result("held", "discord_group_or_recovery_unresolved", active_threads=len(threads))
-        return (result("eligible", "exact_thread_owner_and_frozen_history", active_threads=len(threads))
-                if threads else result("not_applicable", "no_active_threads"))
+        return result("eligible", "exact_thread_owner_and_frozen_history", active_threads=len(threads))
 
 
 def claude_lease(app, target, next_target, db):
