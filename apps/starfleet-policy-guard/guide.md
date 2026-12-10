@@ -32,6 +32,17 @@ For a credible serious-but-rare security exposure, data-loss risk, or safety-con
 Existing investigation is allowed, but do not silently defer the risk or mark the PR ready while its safety decision remains unresolved.
 Keep sensitive details in the approved private channel.
 
+### Verify and review a repair
+
+1. Implement the accepted repair batch after completing its required attestation.
+2. Replay the original failure and run focused checks for the changed behavior.
+   Resolve failures that make the candidate unready for review.
+3. Send the exact candidate and focused evidence through the configured review path.
+4. Once review is settled, obtain successful canonical verification for the final revision and record it through the existing report flow before readiness.
+
+For a straightforward patch, review and canonical verification may run in parallel on the same revision.
+If review changes the candidate or its verification inputs, refresh the affected evidence under the [existing verification reuse rules](#reuse-local-verification-after-a-rebase).
+
 ### Handle repair-caused regressions and count attempts
 
 If a repair creates a new regression in the same area, stop that affected repair chain before another product edit or dispatch.
@@ -144,7 +155,7 @@ These checks do not infer approval thresholds, decision quality, timing, or auth
 
 The renderer prints each declared finding assessment once under `Repair assessment`.
 The accepted repair-batch body records completed prerequisites and the approved batch before implementation; it does not claim final candidate verification is complete.
-Run the repository's canonical verification and record the resulting candidate through the existing report flow after the repair.
+Follow [the repair verification and review sequence](#verify-and-review-a-repair) for final candidate proof.
 
 ### Repair assessment example
 
@@ -383,7 +394,7 @@ python3 /clean/starfleet-ai/apps/starfleet-policy-guard/lane.py --cwd /product/w
 The reviewed source must be clean and committed as required by `upgrade-plan`.
 Preserve the existing batch/history references and required-read workflow, add the new assessment, and leave the prior comment intact.
 The repair-batch attestation is prerequisite evidence before work, not final candidate proof.
-After implementation, run canonical verification and record a fresh report for the resulting candidate before covered delivery.
+Follow [the repair verification and review sequence](#verify-and-review-a-repair) and record a fresh report for the resulting candidate before covered delivery.
 
 Under the published policy, an adopted target refuses covered ready or merge unless its current packet attestation, exact local reread bytes and per-PR publication reference match.
 Under that policy, each covered action reads the exact authenticated GitHub comment using the captured `gh` executable with a bounded timeout; unavailable, edited, deleted or mismatched comments fail closed.
