@@ -1,7 +1,7 @@
 import hashlib
 import json
 import os
-from contextlib import closing
+from contextlib import ExitStack, closing
 from pathlib import Path
 import sqlite3
 import unittest
@@ -35,11 +35,13 @@ class GenerationReportTests(unittest.TestCase):
         self.env = {"CMUX_AGENT_LAUNCH_KIND": "claude", "CLAUDE_CODE_SESSION_ID": self.target["session"],
                     "CMUX_WORKSPACE_ID": self.target["workspace"], "CMUX_SURFACE_ID": self.target["surface"]}
         self.source = [fixtures.message(self.target, at=timestamp) for timestamp in (1.5, 2.5, 4.5)]
-        self.enterContext(patch.dict(os.environ, self.env, clear=True))
-        self.enterContext(patch.object(hf, "Cmux", return_value=binding.cmux))
-        self.enterContext(patch.object(binding.cmux, "messages", return_value=self.source))
-        self.enterContext(patch("claude_inbox_wake._process_reader", return_value=self.process))
-        self.enterContext(patch("claude_inbox_wake.os.getppid", side_effect=lambda: self.record["pid"]))
+        patches = ExitStack()
+        self.addCleanup(patches.close)
+        patches.enter_context(patch.dict(os.environ, self.env, clear=True))
+        patches.enter_context(patch.object(hf, "Cmux", return_value=binding.cmux))
+        patches.enter_context(patch.object(binding.cmux, "messages", return_value=self.source))
+        patches.enter_context(patch("claude_inbox_wake._process_reader", return_value=self.process))
+        patches.enter_context(patch("claude_inbox_wake.os.getppid", side_effect=lambda: self.record["pid"]))
         with closing(self.app.database()) as db, db:
             db.execute("INSERT INTO acknowledgements VALUES (?,?,?,?)",
                        (self.target["session"], self.source[1]["id"], 3, "fixture"))
