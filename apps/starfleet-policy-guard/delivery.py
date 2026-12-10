@@ -786,9 +786,61 @@ def main_awareness(record, current, cwd, directory):
     return gaps.result('Recorded assessment covers this candidate and local target snapshot')
 
 
+def verification_patch_series(cwd, revision, target):
+    bases = value(cwd, 'merge-base', '--all', revision, target).splitlines()
+    if len(bases) != 1:
+        raise ValueError('Verification reuse requires one Git merge base for each candidate')
+    base = bases[0]
+    commits = value(cwd, 'rev-list', '--reverse', '--parents', base + '..' + revision).splitlines()
+    if not commits:
+        raise ValueError('Verification reuse requires a nonempty candidate commit series')
+    parent = base
+    patches = []
+    for row in commits:
+        head, *parents = row.split()
+        if parents != [parent]:
+            raise ValueError('Verification reuse requires a linear candidate commit series')
+        # Full blob IDs, modes and literal paths keep whitespace, binaries and submodules in the comparison.
+        patch = git(cwd, '-c', 'core.quotePath=true', 'diff', '--raw', '--no-abbrev', '--no-renames',
+                    '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', '--no-relative', parent, head, '--')
+        if patch.returncode:
+            raise ValueError(patch.stderr.strip() or 'Git could not compare the candidate commit changes')
+        patches.append(patch.stdout)
+        parent = head
+    return base, patches
+
+
+def verification_candidate(record, current, cwd, directory):
+    recorded = commit(cwd, record.get('revision'))
+    if not current['clean']:
+        raise ValueError('Working tree has changes; committed evidence cannot cover them')
+    comparison = {'mode': 'identical-tree', 'evidence_revision': recorded, 'candidate_revision': current['head']}
+    if value(cwd, 'rev-parse', recorded + '^{tree}') == current['tree']:
+        return comparison
+    reuse = record.get('reuse')
+    if not isinstance(reuse, dict):
+        raise ValueError('Candidate source or tracked verification inputs changed since evidence. '
+                         'Record a scoped reuse comparison or rerun canonical verification')
+    if reuse.get('candidate_revision') != current['head']:
+        raise ValueError('Verification reuse comparison must identify the exact current candidate SHA')
+    if reuse.get('evidence_revision') != recorded:
+        raise ValueError('Verification reuse comparison must identify the original evidence revision')
+    artifact(reuse.get('comparison'), directory)
+    scope = text(reuse, 'dependency_scope')
+    old_base, old_patches = verification_patch_series(cwd, recorded, current['base_head'])
+    new_base, new_patches = verification_patch_series(cwd, current['head'], current['base_head'])
+    if (old_base == new_base or git(cwd, 'merge-base', '--is-ancestor', old_base, new_base).returncode
+            or old_patches != new_patches):
+        raise ValueError("Verification reuse requires an unchanged candidate commit series on an advancing target base. "
+                         "Rerun canonical verification")
+    return {**comparison, 'mode': 'reviewed-scope', 'dependency_scope': scope,
+            'limitation': 'The instance records verification dependency coverage. '
+                          'Policy Guard checks candidate changes in Git and the comparison artifact hash.'}
+
+
 def verification(record, current, cwd, directory):
     gaps = Gaps()
-    revision = gaps.check('revision', lambda: candidate(record, current, cwd))
+    comparison = gaps.check('revision', lambda: verification_candidate(record, current, cwd, directory))
     command = record.get('command')
     valid_command = isinstance(command, list) and bool(command) and all(isinstance(x, str) and x for x in command)
     gaps.require('command', valid_command, 'local-verification.command must be a nonempty argv array')
@@ -807,11 +859,19 @@ def verification(record, current, cwd, directory):
     for index, item in enumerate(inputs if isinstance(inputs, list) else []):
         gaps.check('inputs.' + str(index), lambda item=item: artifact(item, directory))
     gaps.check('input_scope', lambda: text(record, 'input_scope'))
+    revision = comparison['evidence_revision'] if comparison else record.get('revision')
     detail = 'Successful canonical result recorded at ' + str(revision)
     if record.get('outcome') == 'nothing-affected':
         gaps.check('nothing_affected_reason', lambda: text(record, 'nothing_affected_reason'))
         detail = 'Explicit successful nothing-affected verdict recorded; no tests-passed claim'
-    return gaps.result(detail + '; tracked tree and declared external inputs match')
+    if comparison and comparison['mode'] == 'reviewed-scope':
+        detail += '. Reviewed scope for ' + comparison['candidate_revision'] + '. ' + comparison['limitation']
+    else:
+        detail += '; tracked tree and declared external inputs match'
+    result = gaps.result(detail)
+    if comparison:
+        result['verification_comparison'] = comparison
+    return result
 
 
 def documented_command(source, command):

@@ -96,6 +96,7 @@ Approval claims require an accepted channel and a decision record; the program r
 Peer relays alone cannot authorize a deviation or ownership change.
 Local verification is evidence for the recorded source and verification inputs, not a substitute for required CI, review, readiness approval or merge authority.
 The reported verification command must exactly match the canonical command documented by the repository.
+A clean candidate with a different tree can reuse local verification after a rebase through the optional [scoped verification comparison](guide.md#reuse-local-verification-after-a-rebase).
 Policy Guard neither guesses a package manager nor runs the command while reporting.
 Configured installation and adapter state are not proof that a native runtime loaded the hook or that a message was delivered.
 The OpenCode plugin uses a local JSON CLI bridge that does not authenticate its event payload cryptographically, so this remains a cooperative workflow guard rather than an adversarial local-process boundary.
