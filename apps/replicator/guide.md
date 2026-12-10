@@ -4,6 +4,8 @@ Use this checklist for an authorized handoff.
 Keep the handoff in the existing private checkpoint or packet.
 Use the approved mission, next action, and holds throughout the handoff.
 
+For an approved move that keeps the native session ID, follow [Move a live Claude or Codex session to another worktree](https://github.com/morecoffeyplease/starfleet-ai/blob/main/apps/replicator/relocate-session.md).
+
 ## Notify the outgoing owner
 
 If you are initiating the authorized handoff, send this alert to the exact outgoing session through native CMUX agent messaging.

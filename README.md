@@ -93,6 +93,8 @@ Reuse shared commands, hooks and workers, and preserve other agents, shared mode
 A new shared service or an existing worker restart still requires coordination with its owner.
 Implementers follow their parent's dispatch and task-replay instructions instead of enrolling an orchestrator checkpoint or taking over the parent's resources.
 
+To keep a Claude or Codex session while changing its worktree, follow [the relocation checklist](apps/replicator/relocate-session.md).
+
 ## Fleet Coordinator
 
 Use the [Fleet Operations setup guide](docs/fleet-coordinator/README.md) when the operator assigns a session to coordinate work across lanes.
