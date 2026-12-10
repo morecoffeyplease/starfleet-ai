@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Install the coordinator-only Fleet skills into a harness skill directory."""
+"""Install Fleet skills and print the coordinator setup values."""
 
 import argparse
+import os
 from pathlib import Path
+import shlex
 import tempfile
 
 
@@ -56,11 +58,36 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--skills-dir", type=Path, required=True,
                         help="skill directory discovered by the coordinator's harness")
+    parser.add_argument("--coordinator-worktree", type=Path,
+                        help="approved worktree for the coordinator session")
+    parser.add_argument("--backlog-config", type=Path,
+                        default=os.environ.get("BACKLOG_CONFIG") or None,
+                        help="approved Backlog configuration file (defaults to BACKLOG_CONFIG)")
     arguments = parser.parse_args()
 
     try:
         for path in install(arguments.skills_dir):
             print(path.absolute())
+        source = Path(__file__).resolve().parents[2]
+        backlog = ["node", str(source / "apps/backlog/bin/backlog.mjs")]
+        config = "<approved Backlog configuration file>"
+        if arguments.backlog_config is not None:
+            config = str(arguments.backlog_config.expanduser().resolve())
+            backlog.extend(["--config", config])
+        worktree = (str(arguments.coordinator_worktree.expanduser().resolve())
+                    if arguments.coordinator_worktree else "<approved coordinator worktree>")
+        print("\nFleet instance values for the approved standing context")
+        print(f"- Starfleet source checkout: {source}")
+        print(f"- Coordinator worktree: {worktree}")
+        print(f"- Backlog command: {shlex.join(backlog)}")
+        print(f"- Backlog config: {config}")
+        print("- Roadmap: <approved tracker or project view>")
+        print("- Fleet Discord channel: <approved channel link>")
+        print("- Tool-owner map: <maintained owner map>")
+        print("- Operator approval route and standing grants: <approved route and grants>")
+        if arguments.backlog_config is None:
+            backlog.extend(["--config", config])
+        print(f"\nReadiness command: {shlex.join([*backlog, 'doctor', '--json'])}")
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
 

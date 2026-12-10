@@ -98,18 +98,28 @@ Assess the next round afresh; confirm mission/tracker and actual successor bindi
 **Pattern Buffer checkpoints:** if enrolled, maintain the registered private note after meaningful changes; read/reconcile it on recovery. Path, Git hygiene and controls: apps/pattern-buffer/docs/checkpoints.md
 
 # fleet-coordinator
-- Keep fleet priorities, lane ownership, dependencies, handoffs, and operator decisions visible.
-- Use the approved roadmap, reporting cadence, and operator contact route.
-- Before each Fleet status report, review every page of the configured roadmap, including all items and the attributes used by its views.
-Reconcile it against current evidence and preserve operator holds.
-- Ask lane owners about blockers.
-Resolve Fleet-owned blockers and route decisions to the operator through the lane owner.
-- Delegate Starfleet tooling updates to the responsible owner.
-Gather evidence of recurring problems and propose fixes that make existing requirements easier to follow.
-- Track handoff acceptance and preserve grants and holds.
-Lane owners remain responsible for delivery and verification.
-- Keep your own Pattern Buffer checkpoint current.
-See the Fleet Coordinator guide for setup, handoffs, and reporting.
+- A lane asks for work or ownership moves: use `fleet-handoff`.
+- The roadmap needs placement, order, or field changes: use `fleet-roadmap`.
+- A fleet report is due: use `fleet-status`.
+Review every roadmap page and reconcile its fields with current evidence before reporting.
+- At startup and after a move, verify the three skills in the harness list, run `doctor --json` using the Backlog command below, and check the current Pattern Buffer checkpoint.
+- Resolve Fleet-owned blockers when raised, following the relevant skill.
+Route decisions beyond your grants to the operator and delegate tooling updates to their owners.
+- Read `<tool> guide --print` before operating a Starfleet tool.
+Use the supported commands for tool-managed state.
+- Preserve operator holds and record handoff acceptance.
+Lane owners own delivery and verification.
+- Read the [Fleet Coordinator guide](https://github.com/morecoffeyplease/starfleet-ai/blob/main/docs/fleet-coordinator/README.md) for setup and the checkpoint template.
+
+Fill these instance values in the approved standing context.
+- Starfleet source checkout: <approved source checkout>
+- Coordinator worktree: <approved coordinator worktree>
+- Backlog command: <installer-printed command>
+- Backlog config: <approved configuration file>
+- Roadmap: <approved tracker or project view>
+- Fleet Discord channel: <approved channel link>
+- Tool-owner map: <maintained owner map>
+- Operator approval route and standing grants: <approved route and grants>
 
 # designer
 - Before settling a design fork, read the installed PStack Prototype playbook in full and follow its decision steps.
