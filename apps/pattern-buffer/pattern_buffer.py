@@ -339,6 +339,8 @@ Ask before changing product behavior or scope.
 - Ask your parent orchestrator for more agents (incl. research and review) unless this task explicitly delegates that authority; delegation still follows current Model Preferences role choices, reviewer count and advanced-review permission.
 - Reproduce reported bugs before editing code.
 - Verify completed changes through the user's path.
+- For browser QA or reproduction, use an isolated `agent-browser --session NAME` and run `agent-browser --session NAME close` when the phase ends.
+- At each QA phase end, stop the dev stack from the checkout that started it using the supported command (`worktree:down` without flags where provided), unless the brief names the stack to keep and who requested it.
 
 # orchestrator
 **Before resuming**
