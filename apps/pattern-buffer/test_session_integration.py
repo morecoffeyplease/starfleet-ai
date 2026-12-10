@@ -78,6 +78,34 @@ class SessionIntegrationTests(unittest.TestCase):
         ignored = subprocess.run(["git", "-C", str(self.root), "check-ignore", "-q", first["path"]])
         self.assertEqual(ignored.returncode, 0)
 
+    def test_changed_fleet_session_advises_reviewed_update_and_doctor_checks_skills(self):
+        with self.alpha.open("a") as source:
+            source.write("# fleet-coordinator\n- Follow the approved roadmap.\n")
+        handoff = self.root / ".agents/skills/fleet-handoff/SKILL.md"
+        handoff.parent.mkdir(parents=True)
+        handoff.write_text("---\nname: fleet-handoff\n---\n")
+        args = ("--harness", "codex", "--session", self.session)
+        binding = json.loads(self.cli("session-enroll", *args, "--role", "fleet-coordinator",
+                                      "--context-file", str(self.alpha)).stdout)
+        self.enroll(self.other, self.beta)
+
+        Path(binding["path"]).write_text(self.alpha.read_text() + "- Synthetic hand edit.\n")
+        unrelated = self.cli("hook", "--harness", "codex", payload={
+            "hook_event_name": "PostToolUse", "cwd": str(self.root), "session_id": self.other})
+        self.assertEqual(unrelated.stdout, "")
+        warning = self.hook(event="PostToolUse")
+        self.assertIn("STOP:", warning)
+        self.assertIn(f"--context-file {self.alpha} --reviewed-update --evidence", warning)
+        doctor = self.cli("doctor", *args, success=False).stdout
+        self.assertIn(f"Fleet skill fleet-handoff: {handoff}", doctor)
+        self.assertIn("Fleet skill fleet-status: missing in checked skill directories", doctor)
+        self.assertIn(f"--context-file {self.alpha} --reviewed-update --evidence", doctor)
+
+        self.cli("session-enroll", *args, "--role", "fleet-coordinator", "--context-file",
+                 str(self.alpha), "--reviewed-update", "--evidence", "synthetic fixture restoration")
+        self.assertIn("ALPHA_MISSION", self.hook())
+        self.assertIn(f"Fleet skill fleet-handoff: {handoff}", self.cli("doctor", *args).stdout)
+
     def test_required_file_missing_alarms_once_and_recovers_without_fallback(self):
         binding = self.enroll()
         path = Path(binding["path"])
