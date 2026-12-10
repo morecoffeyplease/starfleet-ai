@@ -1301,17 +1301,14 @@ def monitor_reservations(db):
 
 
 def active_launch_roots(db):
-    rows = db.execute("""SELECT e.data_json FROM reservations r
+    rows = db.execute("""SELECT r.id, r.launch_intent_at, e.data_json FROM reservations r
         LEFT JOIN events e ON e.id=(SELECT id FROM events
             WHERE reservation_id=r.id AND kind='command_started' ORDER BY id DESC LIMIT 1)
         WHERE r.state='reserved' AND r.launch_intent_at IS NOT NULL""")
-    roots = []
+    roots = {}
     for row in rows:
         launch = json.loads(row["data_json"]) if row["data_json"] else {}
-        pid, started = launch.get("pid"), launch.get("process_started_at")
-        if pid is None or started is None:
-            return None
-        roots.append((pid, started))
+        roots[row["id"]] = (launch.get("pid"), launch.get("process_started_at"), row["launch_intent_at"])
     return roots
 
 
@@ -1320,6 +1317,27 @@ class CpuAttribution:
         self.previous = None
         self.sustained = {}
         self.limits = None
+        self.owned = {}
+
+    def classify(self, processes, roots):
+        managed = set()
+        unknown_since = []
+        owned = {}
+        for reservation, (pid, started, intent) in roots.items():
+            if pid is None or started is None:
+                unknown_since.append(math.floor(intent))
+                continue
+            prior_roots = self.owned.get(reservation, set())
+            tree = host.managed_processes(processes, prior_roots | {(pid, started)})
+            owned[reservation] = {(child, processes[child]["started"]) for child in tree}
+            managed.update(tree)
+        self.owned = owned
+        cutoff = min(unknown_since, default=math.inf)
+        return {
+            pid: "managed" if pid in managed else
+                 "unknown" if process["started"] >= cutoff else "unmanaged"
+            for pid, process in processes.items()
+        }, len(unknown_since)
 
     def observe(self, db, processes, roots, at, monotonic, threshold, duration):
         previous = self.previous
@@ -1336,29 +1354,27 @@ class CpuAttribution:
                               (f"{UNMANAGED_CPU_PREFIX}%",)).fetchall():
             if row["condition_key"] not in present:
                 resolve_incident(db, row["condition_key"], "process identity exited")
-        if roots is None:
-            self.sustained = {}
-            set_setting(db, "cpu_attribution", {"at": at, "state": "launch_identity_unavailable"})
-            return
-        managed = host.managed_processes(processes, roots)
-        self.previous = monotonic, processes, managed
+        classes, unknown_launches = self.classify(processes, roots)
+        self.previous = monotonic, processes, classes
         elapsed = monotonic - previous[0] if previous else 0
         if not 0 < elapsed <= 2 * ATTRIBUTION_INTERVAL_SECONDS:
             self.sustained = {}
             set_setting(db, "cpu_attribution", {"at": at, "state": "warming_up"})
             return
-        _, prior, prior_managed = previous
+        _, prior, prior_classes = previous
         sustained = {}
-        managed_cores = unmanaged_cores = 0.0
+        managed_cores = unmanaged_cores = unknown_cores = 0.0
         unmanaged = []
         for pid, process in processes.items():
             before = prior.get(pid)
             if not before or process["started"] != before["started"]:
                 continue
-            if (pid in managed) != (pid in prior_managed):
-                continue
             cores = max(0.0, process["cpu_seconds"] - before["cpu_seconds"]) / elapsed
-            if pid in managed:
+            classification = classes[pid]
+            if classification != prior_classes[pid] or classification == "unknown":
+                unknown_cores += cores
+                continue
+            if classification == "managed":
                 managed_cores += cores
                 continue
             unmanaged_cores += cores
@@ -1379,6 +1395,7 @@ class CpuAttribution:
         set_setting(db, "cpu_attribution", {
             "at": at, "state": "measured", "window_seconds": round(elapsed, 2),
             "managed_cores": round(managed_cores, 2), "unmanaged_cores": round(unmanaged_cores, 2),
+            "unclassified_cores": round(unknown_cores, 2), "unknown_launches": unknown_launches,
             "top_unmanaged": unmanaged[:10],
         })
 
@@ -1411,7 +1428,7 @@ def scheduler(state_dir, once=False, send=False):
                     with immediate_transaction(db):
                         roots = active_launch_roots(db)
                         attribution.observe(
-                            db, processes, roots if roots == prior_roots else None,
+                            db, processes, prior_roots | roots,
                             now(), measured_at,
                             get_setting(db, "unmanaged_cpu_cores") or UNMANAGED_CPU_CORES,
                             get_setting(db, "unmanaged_cpu_seconds") or UNMANAGED_CPU_SECONDS,

@@ -236,7 +236,9 @@ The scheduler samples process CPU counters about every 30 seconds and publishes 
 It groups CPU time by whether a process belongs to a recorded reservation's command tree, and lists up to ten unmanaged processes by sustained load and recent CPU use.
 Each process must be observed with the same identity and classification at both ends of the interval.
 The totals can omit short-lived processes, kernel activity, and processes the operating system does not expose.
-During an upgrade, running commands started by older helpers can leave the split temporarily unavailable until they finish.
+A managed process that has already been observed stays attached to its active reservation if the operating system reparents it.
+Status reports unknown launches and unclassified CPU when ownership is ambiguous.
+A command started by an older helper can make attribution partial for processes born since that command's launch.
 Admission continues to use aggregate host CPU.
 
 An unmanaged process averaging more than one core for five minutes opens an incident through the existing engineer notification route when sends are enabled.

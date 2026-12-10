@@ -4434,7 +4434,9 @@ def test_cpu_attribution(temp):
 
     observer = warp_drive.CpuAttribution()
     with contextlib.closing(warp_drive.connect(state)) as db:
-        def observe(clock, processes, roots=((10, started),)):
+        def observe(clock, processes, roots=None):
+            if roots is None:
+                roots = {"known": (10, started, started)}
             with warp_drive.immediate_transaction(db):
                 observer.observe(db, processes, roots, at + clock, clock, 1, 60)
 
@@ -4450,18 +4452,29 @@ def test_cpu_attribution(temp):
               "status did not separate the descendant and unrelated process")
         check(status["top_unmanaged"][0]["pid"] == 20, "status lost the sustained process")
         check(not db.execute("SELECT id FROM incidents").fetchone(), "incident opened too early")
-        observe(60, scan(30, 120))
-        observe(90, scan(45, 180))
+        reparented = scan(75, 120)
+        reparented[11]["parent"] = 1
+        reparented[30] = process(1, 80, "ambiguous", started + 50)
+        roots = {"known": (10, started, started), "legacy": (None, None, started + 49.5)}
+        observe(60, reparented, roots)
+        observe(90, {**reparented, 11: process(1, 135, "child"),
+                     20: process(1, 180, "independent"),
+                     30: process(1, 140, "ambiguous", started + 50)}, roots)
+        split = warp_drive.attribution_status(db, at + 90)
+        check(split["managed_cores"] == 2 and split["unclassified_cores"] == 2 and split["unknown_launches"] == 1,
+              "reparented worker or potentially managed legacy process was misclassified")
         incident = db.execute("SELECT id,status FROM incidents").fetchall()
-        check(len(incident) == 1 and incident[0]["status"] == "open", "incident did not open once")
+        check(len(incident) == 1 and incident[0]["status"] == "open" and
+              db.execute("SELECT condition_key FROM incidents").fetchone()[0].startswith("unmanaged-cpu:20:"),
+              "unrelated CPU streak was lost or managed or ambiguous work opened an incident")
         observe(120, None)
         check(db.execute("SELECT status FROM incidents").fetchone()[0] == "open",
               "scan failure incorrectly resolved the incident")
-        observe(150, {20: process(1, 4, "reused", started + 120)}, roots=None)
+        observe(150, {20: process(1, 4, "reused", started + 120)}, roots={})
         check(db.execute("SELECT status FROM incidents").fetchone()[0] == "resolved",
               "PID reuse did not resolve the departed process's incident")
-        check(warp_drive.attribution_status(db, at + 150)["state"] == "launch_identity_unavailable",
-              "missing old launch identity must not misclassify existing work")
+        check(warp_drive.attribution_status(db, at + 150)["state"] == "warming_up",
+              "observation after an unavailable scan needs a fresh baseline")
         check(warp_drive.attribution_status(db, at + 211)["state"] == "stale", "old split was not expired")
 
 
