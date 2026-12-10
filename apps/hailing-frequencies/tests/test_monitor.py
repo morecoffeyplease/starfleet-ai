@@ -66,6 +66,7 @@ class Host:
         self.hold = None
         self.failure = None
         self.idle = False
+        self.active_turn = None
 
     def messages(self, target):
         surface = target["surface"]
@@ -78,6 +79,9 @@ class Host:
 
     def idle_attention_ready(self, target):
         return self.idle
+
+    def active_codex_turn(self, target):
+        return self.active_turn
 
     def binding(self, target, *, readiness_policy=None):
         self.bindings.append(target)
@@ -106,6 +110,57 @@ class MonitorTests(unittest.TestCase):
 
     def save(self):
         hf.atomic_json(self.directory / "config.json", self.config)
+
+    def test_busy_codex_turn_defers_escalation_until_ceiling_or_turn_end(self):
+        self.lane.update(harness="codex", delivery_transport="codex_queue")
+        coord = target("coordinator")
+        self.config.update(targets=[self.lane, coord], coordinator=coord["session"],
+                           escalate_after=300, busy_escalation_after=30)
+        self.save()
+        self.host.rows_by_surface[self.lane["surface"]] = [message(self.lane)]
+        self.host.active_turn = "first turn"
+
+        report = self.app.scan(send=True)["targets"][0]
+        self.assertEqual(report["escalation_hold"], "busy_codex_turn")
+        self.assertEqual([a["kind"] for a in report["attempts"]], ["reminder"])
+        self.app = hf.Monitor(self.directory, self.host, clock=lambda: self.now)
+        self.now += 29
+        self.assertEqual(self.app.scan(send=True)["targets"][0]["busy_turn"]["seconds"], 29)
+        self.now += 1
+        report = self.app.scan(send=True)["targets"][0]
+        self.assertEqual([a["kind"] for a in report["attempts"]], ["escalation"])
+        self.assertEqual(self.host.sent[-1][0], coord)
+
+        self.host.rows_by_surface[self.lane["surface"]] = [message(self.lane)]
+        self.now += self.config["cooldown"]
+        self.host.active_turn = "second turn"
+        self.assertEqual(self.app.scan(send=True)["targets"][0]["busy_turn"]["seconds"], 0)
+        self.host.active_turn = None
+        report = self.app.scan(send=True)["targets"][0]
+        self.assertEqual([a["kind"] for a in report["attempts"]], ["escalation"])
+
+    def test_missing_pane_doctor_requires_complete_uuid_inventory(self):
+        live = target("live")
+        gone = target("gone")
+        self.config["targets"] = [live, gone]
+        self.save()
+        cmux = hf.Cmux(hook_directory=self.directory)
+        self.app.cmux = cmux
+        snapshot = {"windows": [{"workspace_count": 1, "workspaces": [{"panes": [
+            {"surface_count": 1, "surfaces": [{"id": live["surface"], "ref": "surface:1"}]}
+        ]}]}]}
+        record = {gone["session"].lower(): {
+            "surfaceId": gone["surface"], "workspaceId": gone["workspace"],
+            "startedAt": gone["started_at"], "updatedAt": 50,
+        }}
+        hf.atomic_json(self.directory / "claude-hook-sessions.json", {"sessions": record})
+        with patch.object(cmux, "command", return_value=snapshot) as inventory:
+            self.assertEqual(hf.missing_target_panes(self.app), {"state": "checked", "targets": [{
+                "label": "gone", "session": gone["session"], "surface": gone["surface"], "last_activity_at": 50,
+            }]})
+            inventory.assert_called_once_with("--id-format", "both", "tree", "--all")
+            snapshot["windows"][0]["workspace_count"] = 2
+            self.assertEqual(hf.missing_target_panes(self.app), {"state": "unavailable", "targets": []})
 
     def test_observe_does_not_submit_or_consume_intent(self):
         self.host.rows = [message(self.lane)]

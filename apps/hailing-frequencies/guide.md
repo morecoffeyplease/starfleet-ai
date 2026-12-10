@@ -6,6 +6,9 @@ Do not create a second state directory or start a duplicate `supervise` worker.
 Use `hailing-frequencies status` to inspect saved enrollment and `hailing-frequencies health` for recent scans with complete target coverage.
 If health reports incomplete coverage, inspect `status` for targets whose inboxes could not be read.
 Run `starfleet doctor --json` from your exact session to check whether a fresh worker scan covers your own route.
+Run `hailing-frequencies doctor` to list registrations whose panes are absent from CMUX and retain their records for owner review.
+An opted-in Codex native queue can report `busy_codex_turn` while coordinator escalation waits for the turn to end or reach the configured ceiling.
+Use `hailing-frequencies escalation-policy` to check the ceiling in seconds.
 An unrelated missing target can leave the fleet warning in place while your session has intended delivery.
 If your intended delivery is blocked, check your exact target row and send scope in `status`.
 A fresh scan is required after upgrading the worker.
