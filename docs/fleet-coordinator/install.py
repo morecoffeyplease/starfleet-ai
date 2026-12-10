@@ -9,7 +9,13 @@ import subprocess
 import tempfile
 
 
-SKILL_NAMES = ("fleet-handoff", "fleet-roadmap", "fleet-status")
+SKILL_NAMES = (
+    "fleet-handoff",
+    "fleet-roadmap",
+    "fleet-status",
+    "fleet-load-snapshot",
+    "fleet-memory-index",
+)
 OWNER_MARKER = "  starfleet-owner: fleet-coordinator"
 
 
