@@ -58,9 +58,12 @@ python3 docs/fleet-coordinator/install.py --skills-dir "$HOME/.claude/skills"
 In a shared directory the skills can be visible to other sessions, so each checks the coordinator mandate before acting.
 The installer copies the maintained [Fleet handoff](skills/fleet-handoff/SKILL.md), [Fleet roadmap](skills/fleet-roadmap/SKILL.md), and [Fleet status](skills/fleet-status/SKILL.md) skills and prints their installed paths.
 Pass `--coordinator-worktree` and `--backlog-config` when those instance values are known.
-The installer prints a runnable Backlog command from the maintained checkout, so a PATH launcher is optional.
+The installer uses the main Git worktree for the printed Backlog command when it contains Backlog.
+Pass `--source-checkout` to select a different maintained checkout, such as a persistent checkout when running from an unpacked archive.
+A PATH launcher is optional.
 Use Node.js 22 or later and the operator's approved [Backlog configuration](backlog-setup.md).
-Copy the printed slot block into the approved Fleet Coordinator standing context and fill the remaining values with the operator's approved references.
+Copy the printed slots into the approved standing context and fill the remaining values with the operator's approved references.
+Keep longer tool-owner and standing-grant records in approved private files and link them from the slots.
 At startup and after a move, confirm all three skills appear in the harness skill list.
 Run the printed Backlog readiness command and confirm that `checkpoint-status` shows a current coordinator checkpoint.
 A file on disk shows installation, while the harness list shows discovery.

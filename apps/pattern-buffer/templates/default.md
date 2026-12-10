@@ -111,15 +111,14 @@ Use the supported commands for tool-managed state.
 Lane owners own delivery and verification.
 - Read the [Fleet Coordinator guide](https://github.com/morecoffeyplease/starfleet-ai/blob/main/docs/fleet-coordinator/README.md) for setup and the checkpoint template.
 
-Fill these instance values in the approved standing context.
+Fill the approved instance slots. Link longer owner and grant records.
 - Starfleet source checkout: <approved source checkout>
 - Coordinator worktree: <approved coordinator worktree>
-- Backlog command: <installer-printed command>
-- Backlog config: <approved configuration file>
+- Backlog command and config: <installer output>
 - Roadmap: <approved tracker or project view>
 - Fleet Discord channel: <approved channel link>
-- Tool-owner map: <maintained owner map>
-- Operator approval route and standing grants: <approved route and grants>
+- Tool owners: <approved map link>
+- Operator approval: <approved route and grants link>
 
 # designer
 - Before settling a design fork, read the installed PStack Prototype playbook in full and follow its decision steps.
