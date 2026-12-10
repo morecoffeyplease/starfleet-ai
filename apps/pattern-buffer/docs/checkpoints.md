@@ -253,12 +253,37 @@ The note grants no mission, standing-policy, merge, deployment or job-control au
 
 ## Reminder limits and experiments
 
-The reminder threshold is the configured auto-compaction percentage minus `lead-points`, which defaults to 5.
-With the operator fallback at 60%, Claude warns at 55%; changing the active Claude override to 65% moves the reminder to 60%.
-These are reminder-configuration percentages, not a guarantee of the exact native automatic-compaction trigger or available writing margin.
-The configured token window can differ from actual boundary usage; idle, manual or early compaction can occur before a percentage reminder.
-Runtime Claude environment/telemetry takes precedence over enrollment fallback, and status identifies its source.
-A status-line display by itself does not prompt the model; an eligible conversational hook delivers the reminder.
+Pattern Buffer calculates `reminder_threshold` by subtracting `lead-points` from the effective `compact-at` value.
+The default lead is 5 percentage points.
+With a fallback of 60%, the threshold is 55%.
+An active Claude runtime override of 65% moves that threshold to 60%.
+
+### Claude warning scale and per-session configuration
+
+Starting with Claude Code 2.1.336, the status line measures `context_window.used_percentage` against the effective auto-compaction window when auto-compaction is enabled.
+That window can be smaller than the model context window.
+Older Claude Code versions used the full model window for this percentage.
+Check the version and active window before translating a percentage into a token estimate.
+See the [Claude Code 2.1.336 release notes](https://github.com/anthropics/claude-code/releases/tag/v2.1.336) and the [status-line field reference](https://code.claude.com/docs/en/statusline#context-window-fields).
+
+Pattern Buffer compares Claude's reported percentage to `reminder_threshold` on an eligible hook when the session's sample is fresh.
+For example, a desired warning at 90% of a 600,000-token reported window corresponds to roughly 540,000 tokens.
+Use `91` and a one-point lead to represent an effective 90% warning because the current CLI requires a positive lead.
+
+```sh
+pattern-buffer --cwd /absolute/worktree checkpoint-config --harness claude --session SESSION_ID --compact-at 91 --lead-points 1
+pattern-buffer --cwd /absolute/worktree checkpoint-status --harness claude --session SESSION_ID
+```
+
+`checkpoint-config` applies to that exact session's checkpoint and leaves Claude's native compaction settings and context window unchanged.
+In `checkpoint-status`, confirm `reminder_threshold` is `90` and `effective_threshold_source` is `operator configuration`.
+An active runtime override can replace the configured `compact-at` value, including when the effective override comes from a fresh status-line sample.
+If the readback shows an override or an unexpected threshold, check that exact session's effective configuration before relying on the example.
+
+The threshold describes when an eligible hook can warn.
+Status-line updates, large turns and earlier compaction can affect when the model receives the warning.
+A replay can verify the configured boundary, repeat suppression and checkpoint recovery on supplied events.
+Observe a warning and recovery in normal native use to establish live delivery and timing for that session.
 Pressure and idle reminders ask: "Refresh this as a current snapshot. Replace outdated state rather than append. Remove completed work, superseded decisions and obsolete commands. Keep the next action and active work, current decisions and relevant rejected approaches, exact commands still needed for the next action or recovery, active job IDs, evidence pointers, uncertainties and human holds. Link useful history instead of repeating it."
 Only an eligible verified pressure warning begins with "Take action immediately, compaction imminent." Enrollment, recovery, publication and ordinary checkpoint maintenance output stay neutral.
 The urgency line signals configured context pressure, not proof of exact native compaction timing or coverage of idle compaction.
@@ -267,7 +292,7 @@ The attention attempt has a three-second timeout and never replaces the hook's u
 Checkpoint status shows the latest event key, outcome, attempted flag and bounded detail; "submitted" means a guarded submit was attempted, not that the recipient received, read or acted on the message.
 There is no timer or automatic retry, and attention delivery does not cover idle compaction when no eligible conversational hook runs.
 
-Save a new Claude auto-compaction setting through one command:
+To change Claude's native auto-compaction setting itself, use this separate command:
 
 ```sh
 python3 apps/pattern-buffer/pattern_buffer.py compaction-settings --compact-at 60
