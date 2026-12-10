@@ -124,6 +124,34 @@ class TemporalBeaconTests(unittest.TestCase):
         self.beacon.tick()
         self.assertEqual(len(self.host.sent), 1)
 
+    def test_doctor_distinguishes_active_holds_from_preserved_history(self):
+        active = self.set_timer(after="10s")["timer"]["id"]
+        held_history = self.set_timer(after="20s")["timer"]["id"]
+        uncertain_history = self.set_timer(after="30s")["timer"]["id"]
+        hf.atomic_json(self.root / "last-scan.json", {"mode": "send"})
+        with contextlib.closing(self.beacon.database()) as db, db:
+            db.executemany("UPDATE timers SET status='canceled' WHERE id=?",
+                           [(held_history,), (uncertain_history,)])
+            db.executemany(
+                "INSERT INTO timer_occurrences(id,timer_id,sequence,due_at,status,continuation) "
+                "VALUES(?,?,1,?,?,?)",
+                [(uid(), timer_id, self.clock.value, state, "Private pilot continuation")
+                 for timer_id, state in (
+                     (active, "held"), (held_history, "held"), (uncertain_history, "uncertain"))])
+
+        with patch.dict(os.environ, self.env), patch("service.health", return_value={"healthy": True}):
+            report = self.beacon.doctor()
+            self.assertFalse(report["healthy"])
+            self.assertEqual(report["active_occurrences"], {"held": 1})
+            self.assertEqual(report["occurrences"], {"held": 2, "uncertain": 1})
+            self.assertEqual(len(report["issues"]), 1)
+            self.beacon.cancel(self.beacon.owner()[1], active)
+            report = self.beacon.doctor()
+            self.assertTrue(report["healthy"])
+            self.assertEqual(report["active_occurrences"], {})
+            self.assertEqual(report["occurrences"], {"canceled": 1, "held": 1, "uncertain": 1})
+            self.assertEqual(self.status(uncertain_history), ("canceled", ["uncertain"]))
+
     def test_timer_creation_holds_if_enrollment_changes_before_lock(self):
         lock = self.beacon.locked
 
