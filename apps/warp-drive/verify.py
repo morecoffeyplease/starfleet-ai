@@ -4424,6 +4424,47 @@ with open(os.environ['WARP_DRIVE_ROUTE_LOG'], 'a') as stream:
     finally:
         warp_drive.hailing_state_dir = original_hailing_state
 
+def test_cpu_attribution(temp):
+    state = temp / "cpu-attribution"
+    at = time.time()
+    started = int(at) - 60
+
+    def process(parent, cpu, command, identity=started):
+        return {"parent": parent, "started": identity, "cpu_seconds": cpu, "command": command}
+
+    observer = warp_drive.CpuAttribution()
+    with contextlib.closing(warp_drive.connect(state)) as db:
+        def observe(clock, processes, roots=((10, started),)):
+            with warp_drive.immediate_transaction(db):
+                observer.observe(db, processes, roots, at + clock, clock, 1, 60)
+
+        def scan(managed_cpu, unmanaged_cpu):
+            return {10: process(1, 0, "root"), 11: process(10, managed_cpu, "child"),
+                    20: process(1, unmanaged_cpu, "independent")}
+
+        observe(0, scan(0, 0))
+        check(warp_drive.attribution_status(db, at)["state"] == "warming_up", "missing first sample state")
+        observe(30, scan(15, 60))
+        status = parse_json(run_cli(state, "status"))["cpu_attribution"]
+        check(status["managed_cores"] == 0.5 and status["unmanaged_cores"] == 2,
+              "status did not separate the descendant and unrelated process")
+        check(status["top_unmanaged"][0]["pid"] == 20, "status lost the sustained process")
+        check(not db.execute("SELECT id FROM incidents").fetchone(), "incident opened too early")
+        observe(60, scan(30, 120))
+        observe(90, scan(45, 180))
+        incident = db.execute("SELECT id,status FROM incidents").fetchall()
+        check(len(incident) == 1 and incident[0]["status"] == "open", "incident did not open once")
+        observe(120, None)
+        check(db.execute("SELECT status FROM incidents").fetchone()[0] == "open",
+              "scan failure incorrectly resolved the incident")
+        observe(150, {20: process(1, 4, "reused", started + 120)}, roots=None)
+        check(db.execute("SELECT status FROM incidents").fetchone()[0] == "resolved",
+              "PID reuse did not resolve the departed process's incident")
+        check(warp_drive.attribution_status(db, at + 150)["state"] == "launch_identity_unavailable",
+              "missing old launch identity must not misclassify existing work")
+        check(warp_drive.attribution_status(db, at + 211)["state"] == "stale", "old split was not expired")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="warp-drive-verify-") as directory:
         temp = Path(directory)
@@ -4435,6 +4476,7 @@ def main():
             test_product_command_inherits_caller_umask(temp)
             test_policy_fixtures()
             test_macos_memory_severity()
+            test_cpu_attribution(temp)
             test_memory_policy_fixtures()
             test_warning_memory_scheduler_and_diagnostics(temp)
             test_warning_heavy_limit_configuration(temp)

@@ -32,6 +32,10 @@ HELPER_HEARTBEAT_SECONDS = 10
 HELPER_STALE_SECONDS = 30
 STARFLEET_DIAGNOSTIC_LIMIT = 256 * 1024
 SCHEDULER_INTERVAL_SECONDS = 2
+ATTRIBUTION_INTERVAL_SECONDS = 30
+UNMANAGED_CPU_CORES = 1.0
+UNMANAGED_CPU_SECONDS = 300
+UNMANAGED_CPU_PREFIX = "unmanaged-cpu:"
 WORKTREE_IDENTITY_VERSION = 1
 NOT_PROVIDED = object()
 ATTACH_RECOVERY_HELP = (
@@ -1296,6 +1300,89 @@ def monitor_reservations(db):
                 "last_heartbeat_at": row["heartbeat_at"], "outcome": row["outcome"] or "unknown"})
 
 
+def active_launch_roots(db):
+    rows = db.execute("""SELECT e.data_json FROM reservations r
+        LEFT JOIN events e ON e.id=(SELECT id FROM events
+            WHERE reservation_id=r.id AND kind='command_started' ORDER BY id DESC LIMIT 1)
+        WHERE r.state='reserved' AND r.launch_intent_at IS NOT NULL""")
+    roots = []
+    for row in rows:
+        launch = json.loads(row["data_json"]) if row["data_json"] else {}
+        pid, started = launch.get("pid"), launch.get("process_started_at")
+        if pid is None or started is None:
+            return None
+        roots.append((pid, started))
+    return roots
+
+
+class CpuAttribution:
+    def __init__(self):
+        self.previous = None
+        self.sustained = {}
+        self.limits = None
+
+    def observe(self, db, processes, roots, at, monotonic, threshold, duration):
+        previous = self.previous
+        self.previous = None
+        if self.limits != (threshold, duration):
+            self.sustained = {}
+            self.limits = threshold, duration
+        if processes is None:
+            self.sustained = {}
+            set_setting(db, "cpu_attribution", {"at": at, "state": "unavailable"})
+            return
+        present = {f"{UNMANAGED_CPU_PREFIX}{pid}:{process['started']:.0f}" for pid, process in processes.items()}
+        for row in db.execute("SELECT condition_key FROM incidents WHERE status='open' AND condition_key LIKE ?",
+                              (f"{UNMANAGED_CPU_PREFIX}%",)).fetchall():
+            if row["condition_key"] not in present:
+                resolve_incident(db, row["condition_key"], "process identity exited")
+        if roots is None:
+            self.sustained = {}
+            set_setting(db, "cpu_attribution", {"at": at, "state": "launch_identity_unavailable"})
+            return
+        managed = host.managed_processes(processes, roots)
+        self.previous = monotonic, processes, managed
+        elapsed = monotonic - previous[0] if previous else 0
+        if not 0 < elapsed <= 2 * ATTRIBUTION_INTERVAL_SECONDS:
+            self.sustained = {}
+            set_setting(db, "cpu_attribution", {"at": at, "state": "warming_up"})
+            return
+        _, prior, prior_managed = previous
+        sustained = {}
+        managed_cores = unmanaged_cores = 0.0
+        unmanaged = []
+        for pid, process in processes.items():
+            before = prior.get(pid)
+            if not before or process["started"] != before["started"]:
+                continue
+            if (pid in managed) != (pid in prior_managed):
+                continue
+            cores = max(0.0, process["cpu_seconds"] - before["cpu_seconds"]) / elapsed
+            if pid in managed:
+                managed_cores += cores
+                continue
+            unmanaged_cores += cores
+            identity = f"{UNMANAGED_CPU_PREFIX}{pid}:{process['started']:.0f}"
+            span = 0.0
+            if cores > threshold:
+                span = self.sustained.get(identity, 0.0) + elapsed
+                sustained[identity] = span
+            item = {"pid": pid, "started_at": process["started"], "command": process["command"],
+                    "age_seconds": round(max(0.0, at - process["started"])),
+                    "cpu_cores": round(cores, 2), "above_threshold_seconds": round(span)}
+            if span >= duration:
+                record_incident(db, identity, item)
+            if cores > 0:
+                unmanaged.append(item)
+        self.sustained = sustained
+        unmanaged.sort(key=lambda item: (-item["above_threshold_seconds"], -item["cpu_cores"], item["pid"]))
+        set_setting(db, "cpu_attribution", {
+            "at": at, "state": "measured", "window_seconds": round(elapsed, 2),
+            "managed_cores": round(managed_cores, 2), "unmanaged_cores": round(unmanaged_cores, 2),
+            "top_unmanaged": unmanaged[:10],
+        })
+
+
 def scheduler(state_dir, once=False, send=False):
     lock = singleton_lock(state_dir)
     stopped = threading.Event()
@@ -1305,6 +1392,8 @@ def scheduler(state_dir, once=False, send=False):
     if not once:
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             old_handlers[sig] = signal.signal(sig, stop)
+    attribution = CpuAttribution()
+    next_attribution = 0.0
     try:
         while not stopped.is_set():
             sample = host.snapshot()
@@ -1314,6 +1403,19 @@ def scheduler(state_dir, once=False, send=False):
                     monitor_reservations(db)
                     result = scheduler_pass(db, sample=sample)
                     notifications_enabled = bool(get_setting(db, "notifications_enabled"))
+                if not once and time.monotonic() >= next_attribution:
+                    prior_roots = active_launch_roots(db)
+                    processes = host.process_snapshot()
+                    measured_at = time.monotonic()
+                    next_attribution = measured_at + ATTRIBUTION_INTERVAL_SECONDS
+                    with immediate_transaction(db):
+                        roots = active_launch_roots(db)
+                        attribution.observe(
+                            db, processes, roots if roots == prior_roots else None,
+                            now(), measured_at,
+                            get_setting(db, "unmanaged_cpu_cores") or UNMANAGED_CPU_CORES,
+                            get_setting(db, "unmanaged_cpu_seconds") or UNMANAGED_CPU_SECONDS,
+                        )
             if send and notifications_enabled:
                 try:
                     targets = read_hailing_targets()
@@ -1364,7 +1466,7 @@ def claim_launch(db, request_id, helper_id, generation):
     return token, json.loads(row["command_json"]), row["worktree_path"]
 
 
-def mark_started(db, request_id, claim):
+def mark_started(db, request_id, claim, pid=None, process_started_at=None):
     at = now()
     with immediate_transaction(db):
         row = current_request(db, request_id)
@@ -1374,7 +1476,8 @@ def mark_started(db, request_id, claim):
                          (at, row["id"], claim))
         if cur.rowcount != 1:
             return False
-        event(db, "command_started", request_id, claim=claim)
+        event(db, "command_started", request_id, claim=claim,
+              pid=pid, process_started_at=process_started_at)
     return True
 
 
@@ -1976,7 +2079,10 @@ def run_helper(state_dir, request_id, owner, timeout=None, product_umask=0o077):
                             retry_sqlite_busy(lambda: record_completion(db, request_id, claim, 127,
                                                                          missing_accounting))
                             continue
-                        retry_sqlite_busy(lambda: mark_started(db, request_id, claim))
+                        process = (host.process_snapshot(child.pid) or {}).get(child.pid, {})
+                        retry_sqlite_busy(lambda: mark_started(
+                            db, request_id, claim, child.pid, process.get("started"),
+                        ))
                 if at - last_heartbeat >= HELPER_HEARTBEAT_SECONDS and not monitor_only:
                     if helper_heartbeat(db, request_id, helper_id, generation):
                         last_heartbeat = at
@@ -2380,6 +2486,15 @@ def helper_diagnostic(row, attachment_evidence, state_dir, hailing_snapshot, at=
             "next_action": next_action, "recovery_command": recovery_command}
 
 
+def attribution_status(db, at):
+    observation = get_setting(db, "cpu_attribution")
+    if not observation:
+        return {"state": "unavailable"}
+    if at - observation["at"] > 2 * ATTRIBUTION_INTERVAL_SECONDS:
+        return {"at": observation["at"], "state": "stale"}
+    return observation
+
+
 def status_data(db, state_dir=DEFAULT_STATE):
     at = now()
     latest, mean, fresh = fresh_host_window(db, at)
@@ -2410,6 +2525,7 @@ def status_data(db, state_dir=DEFAULT_STATE):
             "worktrees": [dict(item) for item in db.execute("SELECT id,path,order_position,served_round FROM worktrees ORDER BY order_position")],
             "reservations": rows,
             "admission": admission_diagnostics(db, at),
+            "cpu_attribution": attribution_status(db, at),
             "completion_route_gaps": completion_route_gaps(db, targets),
             "open_incidents": [dict(item) for item in db.execute("SELECT id,condition_key,opened_at,updated_at,notification_status FROM incidents WHERE status='open' ORDER BY opened_at")],
             "notifications_enabled": get_setting(db, "notifications_enabled"),
@@ -2467,6 +2583,7 @@ def doctor_data(db):
             "stale_helpers": stale, "hailing_launcher": hailing,
             "hailing_engineer_enrolled": hailing_engineer_target(targets) is not None,
             "admission": admission_diagnostics(db, at),
+            "cpu_attribution": attribution_status(db, at),
             "completion_route_gaps": completion_route_gaps(db, targets),
             "open_incidents": db.execute("SELECT count(*) FROM incidents WHERE status='open'").fetchone()[0],
             "pending_completion_wakes": db.execute("SELECT count(*) FROM reservations WHERE state='finished' AND wake_status IN ('pending','unavailable')").fetchone()[0],
@@ -2674,6 +2791,10 @@ def build_parser():
         help="set the maximum reserved heavy claims allowed during warning pressure")
     warning_heavy_limit.add_argument("limit", type=int)
     warning_heavy_limit.add_argument("--actor", required=True)
+    unmanaged_cpu = config_sub.add_parser("unmanaged-cpu", help="set sustained unmanaged CPU notification thresholds")
+    unmanaged_cpu.add_argument("--cores", type=float, required=True)
+    unmanaged_cpu.add_argument("--seconds", type=int, required=True)
+    unmanaged_cpu.add_argument("--actor", required=True)
     operator = config_sub.add_parser("operator")
     operator.add_argument("identity")
     operator.add_argument("--actor", required=True)
@@ -2985,6 +3106,13 @@ def _main(argv, product_umask):
                     set_setting(db, "warning_heavy_limit", args.limit)
                     event(db, "warning_heavy_limit_changed", None,
                           limit=args.limit, actor=args.actor)
+                elif action == "unmanaged-cpu":
+                    resolve_actor(db, args.actor)
+                    require(math.isfinite(args.cores) and args.cores > 0 and args.seconds >= ATTRIBUTION_INTERVAL_SECONDS,
+                            "Use positive finite cores and a duration of at least 30 seconds")
+                    set_setting(db, "unmanaged_cpu_cores", args.cores)
+                    set_setting(db, "unmanaged_cpu_seconds", args.seconds)
+                    event(db, "unmanaged_cpu_threshold_changed", cores=args.cores, seconds=args.seconds, actor=args.actor)
                 elif action == "operator":
                     resolve_actor(db, args.actor)
                     set_setting(db, "operator", args.identity)
@@ -3031,7 +3159,11 @@ def _main(argv, product_umask):
                     print(json.dumps({key: get_setting(db, key) for key in
                                       ("target_cpu_fraction", "operator", "delegates", "notifications_enabled",
                                        "warning_heavy_limit", "policy_version", "current_round",
-                                       "order_revision")} | {"cpu_profiles": get_setting(db, "cpu_profiles") or {}}, indent=2))
+                                       "order_revision")} | {
+                                      "cpu_profiles": get_setting(db, "cpu_profiles") or {},
+                                      "unmanaged_cpu_cores": get_setting(db, "unmanaged_cpu_cores") or UNMANAGED_CPU_CORES,
+                                      "unmanaged_cpu_seconds": get_setting(db, "unmanaged_cpu_seconds") or UNMANAGED_CPU_SECONDS,
+                                      }, indent=2))
                     return 0
             if args.config_action != "show":
                 print(json.dumps({"action": args.config_action, "updated": True}, indent=2))
