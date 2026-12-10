@@ -778,6 +778,37 @@ Cleanup is bounded and opportunistic during installation and explicit maintenanc
 It prunes only known terminal local history past retention and unreferenced runtime versions.
 It never removes active, uncertain, pinned, recovery-journaled or referenced records, or external packets, audits and manual counts.
 
+## Reuse local verification after a rebase
+
+A successful local verification record can reuse its evidence on a clean candidate with an identical Git tree.
+For a different tree after a rebase, retain the original verification revision, command, result and external inputs in `local-verification`.
+An instance can add a `reuse` object after its own comparison tool records which verification dependencies it checked.
+
+```json
+{
+  "candidate_revision": "<full current candidate commit SHA>",
+  "evidence_revision": "<full original verification commit SHA>",
+  "comparison": {
+    "path": "verification-comparison.json",
+    "sha256": "<SHA-256 of the comparison file>"
+  },
+  "dependency_scope": "<verification dependency scope checked by the instance>"
+}
+```
+
+Put this object under `local-verification.reuse` in the evidence packet.
+The report checks both exact revisions, verifies the artifact hash, and derives both candidate series from their Git merge bases with the report's target.
+Each series must be linear and nonempty, the target base must advance, and each commit must make the same changes to paths, file modes and blob or submodule IDs in the same order.
+A rebase that changes a file's preimage or postimage within a candidate commit needs fresh verification, including a conflict resolution that changes the candidate.
+The report continues to check the canonical command, success result and declared external verification inputs.
+It reports `verification_comparison.mode` as `identical-tree` or `reviewed-scope` with both revisions.
+For `reviewed-scope`, it also reports the stated scope and the limitation that the instance is responsible for verification dependency coverage.
+Policy Guard reads the comparison artifact and checks its hash.
+The instance owns the comparison command, the dependency mapping and the decision to permit scoped reuse.
+If a different tree has no reuse record or the comparison cannot be verified, rerun canonical verification on the current candidate.
+This option applies only to `local-verification`.
+Use the ordinary current-candidate delivery report to record the result before a covered action.
+
 ## Scope and authority
 
 `record` requires the report execution but permits documented checklist gaps.

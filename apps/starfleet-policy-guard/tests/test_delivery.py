@@ -505,6 +505,75 @@ class DeliveryTest(unittest.TestCase):
         self.git('commit', '--allow-empty', '-m', 'metadata only')
         self.assertEqual(self.report()['missing'], 0)
 
+    def prepare_verification_rebase(self):
+        self.git('switch', 'main')
+        (self.repo / 'upstream.txt').write_text('unrelated target change\n')
+        self.git('add', 'upstream.txt')
+        self.git('commit', '-m', 'advance target')
+        self.git('switch', 'feature')
+        self.git('rebase', 'main')
+        return {
+            'candidate_revision': self.git('rev-parse', 'HEAD'),
+            'evidence_revision': self.current['head'],
+            'comparison': self.artifact('verification-comparison.txt', 'Canonical inputs stayed the same'),
+            'dependency_scope': 'feature.txt and verification command inputs',
+        }
+
+    def test_local_verification_reuse_requires_explicit_scoped_comparison(self):
+        before = self.item('local-verification')
+        self.assertEqual(before['verification_comparison']['mode'], 'identical-tree')
+        reuse = self.prepare_verification_rebase()
+        refused = self.item('local-verification')
+        self.assertEqual(refused['status'], 'missing')
+        self.assertIn('scoped reuse comparison', refused['detail'])
+        self.data['local-verification']['reuse'] = reuse
+        item = self.item('local-verification')
+        self.assertEqual(item['status'], 'satisfied', item['detail'])
+        result = item['verification_comparison']
+        self.assertEqual(result['mode'], 'reviewed-scope')
+        self.assertEqual(result['evidence_revision'], self.current['head'])
+        self.assertEqual(result['candidate_revision'], reuse['candidate_revision'])
+        self.assertEqual(result['dependency_scope'], reuse['dependency_scope'])
+        self.assertIn('instance records verification dependency coverage', result['limitation'])
+        self.assertEqual(self.item('design-fidelity')['status'], 'missing')
+
+    def test_local_verification_reuse_refuses_invalid_record_and_dirty_tree(self):
+        reuse = self.prepare_verification_rebase()
+        for changes, message in (
+            ({'candidate_revision': self.current['head']}, 'exact current candidate SHA'),
+            ({'evidence_revision': reuse['candidate_revision']}, 'original evidence revision'),
+            ({'comparison': {**reuse['comparison'], 'path': 'missing-comparison'}}, 'Evidence file missing'),
+            ({'comparison': {**reuse['comparison'], 'sha256': '0' * 64}}, 'Evidence hash changed'),
+            ({'dependency_scope': ''}, 'Missing nonempty dependency_scope'),
+        ):
+            with self.subTest(message=message):
+                self.data['local-verification']['reuse'] = {**reuse, **changes}
+                item = self.item('local-verification')
+                self.assertEqual(item['status'], 'missing')
+                self.assertIn(message, item['detail'])
+        self.data['local-verification']['reuse'] = reuse
+        (self.repo / 'untracked.py').write_text('dirty input')
+        item = self.item('local-verification')
+        self.assertEqual(item['status'], 'missing')
+        self.assertIn('Working tree has changes', item['detail'])
+
+    def test_local_verification_reuse_refuses_changed_commit_series(self):
+        reuse = self.prepare_verification_rebase()
+        self.data['local-verification']['reuse'] = reuse
+        feature = self.repo / 'feature.txt'
+        original = feature.read_text()
+        feature.write_text('modified during rebase\n')
+        self.git('commit', '-am', 'changed candidate')
+        for phase in ('changed net diff', 'restored net diff with extra commits'):
+            with self.subTest(phase=phase):
+                reuse['candidate_revision'] = self.git('rev-parse', 'HEAD')
+                item = self.item('local-verification')
+                self.assertEqual(item['status'], 'missing')
+                self.assertIn('unchanged candidate commit series', item['detail'])
+            if phase == 'changed net diff':
+                feature.write_text(original)
+                self.git('commit', '-am', 'restore final file')
+
     def test_dirty_untracked_candidate_is_unproven(self):
         (self.repo / 'untracked.py').write_text('new input')
         self.assertEqual(self.report()['missing'], 4)
