@@ -848,10 +848,14 @@ class TemporalBeacon:
         health = service.health(self.directory)
         with self.locked(), contextlib.closing(self.database()) as db:
             counts = dict(db.execute("SELECT status,COUNT(*) FROM timers GROUP BY status").fetchall())
-            occurrence_counts = dict(db.execute("SELECT status,COUNT(*) FROM timer_occurrences GROUP BY status").fetchall())
+            occurrence_counts = dict(db.execute("SELECT status,COUNT(*) FROM timer_occurrences GROUP BY status"))
+            active_occurrence_counts = dict(db.execute(
+                "SELECT o.status, COUNT(*) FROM timer_occurrences o "
+                "JOIN timers t ON t.id=o.timer_id WHERE t.status='active' GROUP BY o.status"))
         issues = []
         if not health.get("healthy"):
-            issues.append("Hailing Frequencies worker health is not current; start or inspect `hailing-frequencies supervise --send` in a CMUX terminal.")
+            issues.append("Hailing Frequencies health check failed: "
+                          + health.get("reason", "worker health is unavailable"))
         try:
             scan = json.loads((self.directory / "last-scan.json").read_text())
         except (OSError, ValueError, TypeError):
@@ -887,11 +891,11 @@ class TemporalBeacon:
         except (ValueError, OSError, KeyError, TypeError) as exc:
             owner_key = None
             issues.append("Exact caller identity is unavailable: " + str(exc))
-        if occurrence_counts.get("held"):
-            issues.append("Held occurrences need an exact idle session with an empty composer; inspect timer IDs with `temporal-beacon list`.")
-        if occurrence_counts.get("uncertain"):
-            issues.append("Uncertain submissions are never replayed; inspect the exact session composer and timer with `temporal-beacon inspect ID`.")
+        if active_occurrence_counts.get("held"):
+            issues.append("Active timers have held occurrences. Inspect the owner binding and timer before intervening.")
+        if active_occurrence_counts.get("uncertain"):
+            issues.append("Active timers have uncertain submissions. Preserve the occurrences and inspect the exact timer before any recovery.")
         return {"healthy": not issues, "worker_health": health, "service": service_state,
                 "exact_owner_verified": owner_key is not None, "timers": counts,
-                "occurrences": occurrence_counts, "issues": issues,
+                "occurrences": occurrence_counts, "active_occurrences": active_occurrence_counts, "issues": issues,
                 "coverage": "Only while the existing Hailing Frequencies supervisor remains in its CMUX terminal."}
