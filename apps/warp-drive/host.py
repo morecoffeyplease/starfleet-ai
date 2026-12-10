@@ -1,9 +1,11 @@
 """Small read-only host signals for warp-drive admission."""
 
 import ctypes
+from datetime import datetime, timezone
 import os
 import pathlib
 import re
+import subprocess
 import sys
 import time
 
@@ -107,3 +109,62 @@ def snapshot():
             "thermal": False,
         },
     }
+
+
+def process_cpu_seconds(value):
+    days, separator, clock = value.partition("-")
+    if not separator:
+        days, clock = "0", days
+    seconds = 0.0
+    for field in clock.split(":"):
+        seconds = seconds * 60 + float(field)
+    return int(days) * 86400 + seconds
+
+
+def process_snapshot(pid=None):
+    """Read process identity and cumulative CPU without collecting arguments."""
+    selection = ["-p", str(pid)] if pid is not None else ["-ax"]
+    try:
+        scan = subprocess.run(
+            ["ps", *selection, "-ww", "-o", "pid=,ppid=,lstart=,time=,ucomm="],
+            env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
+            capture_output=True, text=True, timeout=1,
+        )
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return None
+    if scan.returncode:
+        return None
+    processes = {}
+    for line in scan.stdout.splitlines():
+        try:
+            process_id, parent, day, month, date, clock, year, cpu, command = line.split(maxsplit=8)
+            started = datetime.strptime(
+                f"{day} {month} {date} {clock} {year}", "%a %b %d %H:%M:%S %Y",
+            ).replace(tzinfo=timezone.utc).timestamp()
+            processes[int(process_id)] = {
+                "parent": int(parent), "started": started,
+                "cpu_seconds": process_cpu_seconds(cpu),
+                "command": os.path.basename(command.strip()),
+            }
+        except ValueError:
+            # An incomplete scan cannot establish that a process exited.
+            return None
+    return processes or None
+
+
+def managed_processes(processes, roots):
+    """Resolve each process tree against root identities from successful launches."""
+    descendants = {}
+    for pid, process in processes.items():
+        descendants.setdefault(process["parent"], []).append(pid)
+    pending = [
+        pid for pid, started in roots
+        if pid in processes and processes[pid]["started"] == started
+    ]
+    managed = set()
+    while pending:
+        pid = pending.pop()
+        if pid not in managed:
+            managed.add(pid)
+            pending.extend(descendants.get(pid, []))
+    return managed
