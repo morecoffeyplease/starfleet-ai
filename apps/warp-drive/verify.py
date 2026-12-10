@@ -4424,6 +4424,69 @@ with open(os.environ['WARP_DRIVE_ROUTE_LOG'], 'a') as stream:
     finally:
         warp_drive.hailing_state_dir = original_hailing_state
 
+def test_cpu_attribution(temp):
+    state = temp / "cpu-attribution"
+    at = time.time()
+    started = int(at) - 60
+
+    def process(parent, cpu, command, identity=started):
+        return {"parent": parent, "started": identity, "cpu_seconds": cpu, "command": command}
+
+    observer = warp_drive.CpuAttribution()
+    with contextlib.closing(warp_drive.connect(state)) as db:
+        def observe(clock, processes, roots=None):
+            if roots is None:
+                roots = {"known": (10, started, started)}
+            with warp_drive.immediate_transaction(db):
+                observer.observe(db, processes, roots, at + clock, clock, 1, 60)
+
+        def scan(managed_cpu, unmanaged_cpu):
+            return {10: process(1, 0, "root"), 11: process(10, managed_cpu, "child"),
+                    20: process(1, unmanaged_cpu, "independent")}
+
+        observe(0, scan(0, 0))
+        check(warp_drive.attribution_status(db, at)["state"] == "warming_up", "missing first sample state")
+        observe(30, scan(15, 60))
+        status = parse_json(run_cli(state, "status"))["cpu_attribution"]
+        check(status["managed_cores"] == 0.5 and status["unmanaged_cores"] == 2,
+              "status did not separate the descendant and unrelated process")
+        check(status["top_unmanaged"][0]["pid"] == 20, "status lost the sustained process")
+        check(not db.execute("SELECT id FROM incidents").fetchone(), "incident opened too early")
+        reparented = scan(75, 120)
+        reparented[11]["parent"] = 1
+        reparented[30] = process(1, 80, "ambiguous", started + 50)
+        roots = {"known": (10, started, started), "legacy": (None, None, started + 49.5)}
+        observe(60, reparented, roots)
+        observe(90, {**reparented, 11: process(1, 135, "child"),
+                     20: process(1, 180, "independent"),
+                     30: process(1, 140, "ambiguous", started + 50)}, roots)
+        split = warp_drive.attribution_status(db, at + 90)
+        check(split["managed_cores"] == 2 and split["unclassified_cores"] == 2 and split["unknown_launches"] == 1,
+              "reparented worker or potentially managed legacy process was misclassified")
+        incident = db.execute("SELECT id,status FROM incidents").fetchall()
+        check(len(incident) == 1 and incident[0]["status"] == "open" and
+              db.execute("SELECT condition_key FROM incidents").fetchone()[0].startswith("unmanaged-cpu:20:"),
+              "unrelated CPU streak was lost or managed or ambiguous work opened an incident")
+        observer = warp_drive.CpuAttribution()
+        restarted = {**reparented, 11: process(1, 195, "child"), 20: process(1, 240, "independent")}
+        observe(120, restarted, roots)
+        observe(150, {**restarted, 11: process(1, 255, "child"), 20: process(1, 300, "independent")}, roots)
+        split = warp_drive.attribution_status(db, at + 150)
+        check(split["managed_cores"] == 2 and split["unmanaged_cores"] == 2,
+              "scheduler restart lost the observed identity of the reparented worker")
+        observe(180, None)
+        check(db.execute("SELECT status FROM incidents").fetchone()[0] == "open",
+              "scan failure incorrectly resolved the incident")
+        observe(210, {20: process(1, 4, "reused", started + 120)}, roots={})
+        check(warp_drive.get_setting(db, "cpu_attribution_ownership") == {},
+              "ownership for completed reservations was retained")
+        check(db.execute("SELECT status FROM incidents").fetchone()[0] == "resolved",
+              "PID reuse did not resolve the departed process's incident")
+        check(warp_drive.attribution_status(db, at + 210)["state"] == "warming_up",
+              "observation after an unavailable scan needs a fresh baseline")
+        check(warp_drive.attribution_status(db, at + 271)["state"] == "stale", "old split was not expired")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="warp-drive-verify-") as directory:
         temp = Path(directory)
@@ -4435,6 +4498,7 @@ def main():
             test_product_command_inherits_caller_umask(temp)
             test_policy_fixtures()
             test_macos_memory_severity()
+            test_cpu_attribution(temp)
             test_memory_policy_fixtures()
             test_warning_memory_scheduler_and_diagnostics(temp)
             test_warning_heavy_limit_configuration(temp)
