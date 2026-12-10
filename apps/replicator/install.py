@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the local Replicator guide launcher from this source checkout."""
+"""Install the local Replicator launcher from this source checkout."""
 
 import argparse
 import hashlib
@@ -10,7 +10,7 @@ import shlex
 import sys
 
 MARKER = "# starfleet-replicator:v1"
-SOURCE_NAMES = ("replicator.py", "guide.md", "README.md")
+SOURCE_NAMES = ("replicator.py", "restart.py", "guide.md", "README.md")
 
 
 def require(condition, message):

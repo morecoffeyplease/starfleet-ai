@@ -14,7 +14,7 @@ The repository does not promise publication to npm, PyPI, Homebrew, or another p
 | [Starfleet Doctor](apps/starfleet/README.md) | Checks the maintained tool inventory without changing configuration, ownership, or worker state. |
 | [Hailing Frequencies](apps/hailing-frequencies/README.md) | Watches explicitly enrolled CMUX sessions and submits guarded attention prompts, with an optional finite native wake route for one enrolled Claude inbox. |
 | [Agent Notify](apps/hailing-frequencies/agent-notify-guide.md) | Opens one Discord forum post per conversation and can register the thread for its exact enrolled owner. |
-| [Replicator](apps/replicator/README.md) | Prints the maintained guide for an explicitly requested orchestrator handoff. |
+| [Replicator](apps/replicator/README.md) | Guides orchestrator handoffs and restarts an authorized existing Claude or Codex session in its CMUX workspace. |
 | [Discord Watch](apps/discord-watch/README.md) | Uses one reply worker to queue responses from registered Discord threads for their exact enrolled owners. |
 | [Away Mode](apps/away-mode/README.md) | Records explicit availability and routes human contact through the configured Discord workflow. |
 | [Pattern Buffer](apps/pattern-buffer/README.md) | Restores worktree context for Claude Code and Codex sessions, with opt-in OpenCode context, checkpoint support and lower-anchor pressure reminders. |
