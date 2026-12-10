@@ -1304,6 +1304,80 @@ class BindingTests(unittest.TestCase):
     def save(self):
         Path(self.temp.name, self.t["harness"] + "-hook-sessions.json").write_text(json.dumps(self.store))
 
+    def test_generation_report_uses_enrollment_process_without_changing_state(self):
+        record = self.store["sessions"][self.t["session"]]
+        pin = {"pid": 23, "pidStartSeconds": 5, "pidStartMicroseconds": 6}
+        record.update(pin)
+        self.save()
+        app = hf.Monitor(self.temp.name, self.cmux)
+        config_path = app.directory / "config.json"
+        config = dict(version=1, targets=[self.t], coordinator=None, remind_after=5,
+                      escalate_after=10, cooldown=5, interval=5)
+        env = {"CMUX_AGENT_LAUNCH_KIND": "claude", "CLAUDE_CODE_SESSION_ID": self.t["session"],
+               "CMUX_WORKSPACE_ID": self.t["workspace"], "CMUX_SURFACE_ID": self.t["surface"]}
+
+        def live_process(pid):
+            if pid == record["pid"]:
+                return 1, b"claude", record["pidStartSeconds"], record["pidStartMicroseconds"]
+            return None
+
+        argv = ["--state-dir", self.temp.name, "generation-check", "--session", self.t["session"]]
+        with (patch.dict("os.environ", env), patch.object(hf, "Cmux", return_value=self.cmux),
+              patch("claude_inbox_wake._process_reader", return_value=live_process),
+              patch("claude_inbox_wake.os.getppid", return_value=23)):
+            hf.atomic_json(config_path, config)
+            self.assertEqual(hf.main(argv)["result"], "missing_enrollment_process")
+            self.assertNotIn("enrollment_process", app.config()["targets"][0])
+            app.pin_enrollment_process(self.t)
+            self.assertEqual(self.t["enrollment_process"], pin)
+            hf.atomic_json(config_path, config)
+            before = config_path.read_bytes()
+            self.assertEqual(hf.main(argv)["result"], "same_process")
+
+            record["startedAt"] = 2
+            self.save()
+            result = hf.main(argv)
+            self.assertEqual(result["result"], "same_process_changed_generation")
+            self.assertFalse(result["changed"])
+            self.assertTrue(result["report_only"])
+            with self.assertRaisesRegex(ValueError, "Session generation changed"):
+                self.cmux.binding(self.t)
+
+            self.guard["waiting_on_human"] = True
+            self.assertEqual(hf.main(argv)["result"], "held")
+            self.guard["waiting_on_human"] = False
+            record["pidStartMicroseconds"] += 1
+            self.save()
+            self.assertEqual(hf.main(argv)["result"], "different_process")
+
+            with patch.dict("os.environ", {"CLAUDE_CODE_SESSION_ID": uid()}):
+                with self.assertRaisesRegex(ValueError, "exact enrolled session"):
+                    hf.main(argv)
+            self.assertEqual(config_path.read_bytes(), before)
+            self.assertFalse((app.directory / "receipts.sqlite3").exists())
+
+    def test_native_enrollment_pins_new_rows_without_backfilling_legacy_rows(self):
+        app = hf.Monitor(self.temp.name, self.cmux)
+        path = app.directory / "config.json"
+        config = dict(version=1, targets=[], coordinator=None, remind_after=5,
+                      escalate_after=10, cooldown=5, interval=5)
+        hf.atomic_json(path, config)
+        record = self.store["sessions"][self.t["session"]]
+        pin = {"pid": 23, "pidStartSeconds": 5, "pidStartMicroseconds": 6}
+        record.update(pin)
+        self.save()
+        argv = ["--state-dir", self.temp.name, "enroll", "--harness", "claude",
+                "--surface", self.t["surface"], "--session", self.t["session"], "--label", self.t["label"]]
+        with (patch.object(hf, "Cmux", return_value=self.cmux),
+              patch("claude_inbox_wake._process_reader", return_value=lambda pid: (1, b"claude", 5, 6))):
+            enrolled = hf.main(argv)["enrolled"]
+            self.assertEqual(enrolled["enrollment_process"], pin)
+            self.assertEqual(hf.main(argv)["enrolled"], enrolled)
+            legacy = app.config()
+            legacy["targets"][0].pop("enrollment_process")
+            hf.atomic_json(path, legacy)
+            self.assertNotIn("enrollment_process", hf.main(argv)["enrolled"])
+
     def prepare_replacement(self, harness="claude"):
         self.t["harness"] = harness
         successor = {**self.t, "session": uid(), "started_at": 10}
