@@ -412,6 +412,32 @@ class Cmux:
                 "Inbox scan saturated; no nudges sent. Reconcile native inboxes first.")
         return rows
 
+    def native_process_snapshot(self, target):
+        """Read the exact hook record and independently verify its live process."""
+        from claude_inbox_wake import _require_live_hook_process
+
+        harness = target["harness"]
+        path = self.hook_directory / f"{harness}-hook-sessions.json"
+        store = json.loads(_read_private_file(str(path.absolute()), "native hook store", 2 * 1024 * 1024))
+        sessions = store.get("sessions") if isinstance(store, dict) else None
+        require(isinstance(sessions, dict), "Native hook sessions are unavailable")
+        matches = [record for key, record in sessions.items() if key.upper() == target["session"]]
+        require(len(matches) == 1 and isinstance(matches[0], dict), "Exact native hook record is unavailable")
+        record = matches[0]
+        require(str(record.get("surfaceId", "")).upper() == target["surface"] and
+                str(record.get("workspaceId", "")).upper() == target["workspace"], "Native hook binding changed")
+        started = record.get("startedAt")
+        require(type(started) in (int, float) and math.isfinite(started) and started >= 0,
+                "Native hook generation is unavailable")
+        if harness == "claude":
+            active_owners = store.get("activeSessionsBySurface")
+            require(isinstance(active_owners, dict), "Native active-session binding is unavailable")
+            active = active_owners.get(target["surface"])
+            require(isinstance(active, dict) and str(active.get("sessionId", "")).upper() == target["session"],
+                    "Claude session is no longer the active owner of its native surface")
+        _require_live_hook_process({"harness": harness}, record, sessions)
+        return record, sessions
+
     def activity(self, target):
         """Read activity for one exact native session without changing its helper."""
         current = self.command("current", "--limit", "200")
@@ -852,6 +878,13 @@ class Monitor:
                     "Codex native queue transport requires a Codex target")
             require(transport != CLAUDE_QUEUE_TRANSPORT or harness == "claude",
                     "Claude native queue transport requires a Claude target")
+            if "enrollment_process" in target:
+                from claude_inbox_wake import RECORD_PROCESS_FIELDS, _record_process_tuple
+
+                pin = target["enrollment_process"]
+                require(harness in ("claude", "codex") and isinstance(pin, dict) and
+                        set(pin) == set(RECORD_PROCESS_FIELDS), "Enrollment process pin is malformed")
+                _record_process_tuple(pin)
             claude_wake = target.get("claude_inbox_wake")
             claude_wake_project = target.get("claude_inbox_wake_project")
             if claude_wake_project is not None:
@@ -972,6 +1005,57 @@ class Monitor:
                 "harness": args.harness, "label": args.label, "started_at": record["startedAt"],
                 "cutoff": record["startedAt"] if getattr(args, "include_existing", False) else self.clock()}
 
+    def pin_enrollment_process(self, target):
+        """Capture process identity only when creating a verified native enrollment."""
+        from claude_inbox_wake import RECORD_PROCESS_FIELDS
+
+        try:
+            record, _ = self.cmux.native_process_snapshot(target)
+        except (OSError, ValueError):
+            # Native enrollment remains available when process evidence is missing.
+            return
+        if record["startedAt"] == target["started_at"]:
+            target["enrollment_process"] = {key: record[key] for key in RECORD_PROCESS_FIELDS}
+
+    def generation_check(self, session, surface):
+        from claude_inbox_wake import _record_process_tuple, _require_native_caller
+
+        target = self.enrolled_target(session, surface)
+        harness = target["harness"]
+        require(harness in ("claude", "codex"), "Generation checks require an enrolled Claude or Codex owner")
+        launch_kind = os.environ.get("CMUX_AGENT_LAUNCH_KIND", "").lower()
+        require(launch_kind == harness or (harness == "claude" and launch_kind == "claudeteams"),
+                "Run the generation check from the exact native harness")
+        session_env = "CLAUDE_CODE_SESSION_ID" if harness == "claude" else "CODEX_THREAD_ID"
+        require(os.environ.get(session_env, "").upper() == target["session"] and
+                os.environ.get("CMUX_WORKSPACE_ID", "").upper() == target["workspace"],
+                "Run the generation check from the exact enrolled session and workspace")
+        report = {"session": target["session"], "report_only": True, "changed": False,
+                  "enrolled_started_at": target["started_at"]}
+        try:
+            record, sessions = self.cmux.native_process_snapshot(target)
+            if harness == "claude":
+                _require_native_caller(record, sessions)
+            else:
+                _require_native_codex_caller(record, sessions)
+            report["current_started_at"] = record["startedAt"]
+            pin = target.get("enrollment_process")
+            if pin is None:
+                return {**report, "result": "missing_enrollment_process"}
+            expected_process = _record_process_tuple(pin)
+            if expected_process != _record_process_tuple(record):
+                return {**report, "result": "different_process"}
+            self.cmux.binding({**target, "started_at": record["startedAt"]})
+            confirmed, _ = self.cmux.native_process_snapshot(target)
+            require(confirmed["startedAt"] == record["startedAt"] and
+                    _record_process_tuple(confirmed) == expected_process,
+                    "Native process or hook generation changed during inspection")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return {**report, "result": "held", "detail": str(exc)[:500]}
+        result = ("same_process" if record["startedAt"] == target["started_at"]
+                  else "same_process_changed_generation")
+        return {**report, "result": result}
+
     def replace_enrollment(self, config, args):
         from replacement_custody import clear_predecessor
 
@@ -997,6 +1081,8 @@ class Monitor:
         receipt = {"replaced": predecessor_id, "enrolled": target, "receipts_preserved": True}
         current = next((item for item in config["targets"] if item["surface"] == target["surface"]), None)
         if current and current["session"] == target["session"]:
+            if "enrollment_process" in current:
+                target["enrollment_process"] = current["enrollment_process"]
             require(current == {**target, "cutoff": current["cutoff"]},
                     "Successor enrollment does not match this replacement request")
             return {**receipt, "enrolled": current}
@@ -1022,6 +1108,7 @@ class Monitor:
                         "Predecessor has unread native CMUX messages; reconcile the inbox before replacing")
         self.cmux.binding(target)
         with clear_predecessor(self, current):
+            self.pin_enrollment_process(target)
             target["cutoff"] = self.clock()
             config["targets"][config["targets"].index(current)] = target
             atomic_json(self.directory / "config.json", self.config(config))
@@ -2279,6 +2366,8 @@ def parser():
     init.add_argument("--interval", type=float, default=30)
     policy = sub.add_parser("escalation-policy", help="Read or set the busy Codex escalation ceiling")
     policy.add_argument("--busy-after", type=float, metavar="SECONDS")
+    generation = sub.add_parser("generation-check", help="Report exact native generation continuity without changes")
+    generation.add_argument("--session", required=True)
     enroll = sub.add_parser("enroll", help="Explicitly enroll one exact currently bound session")
     enroll.add_argument("--surface", required=True)
     enroll.add_argument("--session", required=True)
@@ -2416,6 +2505,8 @@ def main(argv=None):
         sys.stdout.write(Path(__file__).with_name("fleet-operations.md").read_text(encoding="utf-8"))
         return None
     app = Monitor(args.state_dir, Cmux(args.cmux))
+    if args.command == "generation-check":
+        return app.generation_check(args.session, os.environ.get("CMUX_SURFACE_ID"))
     if args.command == "fleet-operations":
         import fleet_operations
         if args.fleet_action == "doctor":
@@ -2583,13 +2674,16 @@ def main(argv=None):
                     "Session is held by an explicit custody adoption")
             app.cmux.binding(target)
             existing = next((t for t in config["targets"] if t["session"] == session), None)
-            if existing and "replaced_session" in existing:
-                target["replaced_session"] = existing["replaced_session"]
+            if existing:
+                for key in ("replaced_session", "enrollment_process"):
+                    if key in existing:
+                        target[key] = existing[key]
             require(existing is None or existing == {**target, "cutoff": existing["cutoff"]},
                     "Session enrollment differs; unenroll explicitly before changing it")
             require(not any(t["surface"] == surface and t["session"] != session for t in config["targets"]),
                     "Surface has another enrolled session; reconcile ownership first")
             if existing is None:
+                app.pin_enrollment_process(target)
                 config["targets"].append(target)
             if args.coordinator:
                 config["coordinator"] = session

@@ -113,6 +113,20 @@ If the session is already enrolled unchanged, keep its existing cutoff and recei
 After enrollment, run `hailing-frequencies status` to confirm that the exact session is listed.
 Enrollment confirms saved configuration only; it does not prove a reminder reached or was read by the agent.
 
+### Check process continuity after a hook generation change
+
+New verified Claude and Codex enrollments save the native process ID and kernel birth time when CMUX and the operating system agree.
+Existing enrollments without a saved process identity remain ineligible for continuity proof.
+From the exact enrolled owner, run:
+
+```sh
+hailing-frequencies generation-check --session YOUR_SESSION_UUID
+```
+
+The report distinguishes the same process, a changed hook generation with the same process, a different process, missing enrollment evidence, and held checks.
+It reports evidence only and does not change the enrollment, timers, Discord ownership, or delivery.
+Use the existing approved custody workflow when recovery is required.
+
 ## Opt one Codex session into native queued attention
 
 The default delivery path remains CMUX paste.
