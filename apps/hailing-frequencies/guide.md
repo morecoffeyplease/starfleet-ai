@@ -127,6 +127,16 @@ The report distinguishes the same process, a changed hook generation with the sa
 It reports evidence only and does not change the enrollment, timers, Discord ownership, or delivery.
 Use the existing approved custody workflow when recovery is required.
 
+Add `--consumer-report` to inspect Hailing, Temporal Beacon, Discord Watch, and Claude inbox-wake eligibility after a proven same-process generation change.
+The command reports `eligible`, `held`, or `not_applicable` with a reason for each consumer.
+Hailing reports when preserving the original cutoff also requires retaining previously eligible source messages.
+The preview requires exact retained timer evidence for the original canonical worktree and holds on a worktree change or missing worktree proof.
+It checks active Discord threads against their exact stored owner and holds transferred ownership histories and unresolved delivery.
+It checks the existing Claude Stop lease and holds on ambiguous or unresolved wake evidence.
+The default Discord Watch state is the `discord-watch` directory beside Hailing's state directory.
+Use `--discord-state-dir PATH` with `--consumer-report` when inspecting a different configured Discord Watch state directory.
+Eligibility describes the captured state and requires no writes, sends, or consent changes.
+
 ## Opt one Codex session into native queued attention
 
 The default delivery path remains CMUX paste.
