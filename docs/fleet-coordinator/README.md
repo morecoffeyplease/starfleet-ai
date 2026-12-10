@@ -107,6 +107,8 @@ The [disk monitoring guide](../../apps/hailing-frequencies/fleet-operations.md) 
 An orchestrator assigning a task to its own implementer uses its normal task dispatch workflow.
 Fleet coordination applies when the session has been given responsibility for work across lanes.
 
+For a checkout move that preserves the native session ID, use the [session relocation checklist](../../apps/replicator/relocate-session.md) and verify the resumed owner before retiring the old checkout.
+
 ## Roadmap authority and holds
 
 Fleet manages roadmap planning, approval placement, milestone order, priority, dependencies, status, communication, and lane assignment on behalf of the operator.

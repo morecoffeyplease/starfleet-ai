@@ -252,6 +252,9 @@ An operator-approved adoption can assign an enumerated existing timer to the ver
 The operation is implemented by `discord-watch custody-adoption` and is documented in the [Discord Watch guide](../discord-watch/guide.md#explicit-current-generation-custody-adoption).
 If the exact Claude or Codex session resumed on a new pane in the same workspace, the explicit retired-pane mode retains selected timer IDs and still requires the original canonical worktree.
 It records distinct old and current identities and never claims historical process continuity.
+The timer owner includes its canonical Git worktree.
+A move to a different worktree cannot adopt that timer through generation custody.
+Before moving, settle outstanding timers through the [session relocation checklist](../replicator/relocate-session.md) and retain uncertain occurrences without replay.
 The current exact owner must independently accept the immutable plan through the existing native binding guard.
 An active partial adoption holds only its selected timers, including timers that become due while held.
 Timer IDs, request IDs, cadence, continuation, next due time, deadline, status, and occurrence history remain unchanged by the owner mapping.
