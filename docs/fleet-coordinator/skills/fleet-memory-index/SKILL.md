@@ -18,10 +18,11 @@ The `Starfleet source checkout` slot printed by the Fleet installer identifies t
 If the index path, format, or limits are unclear, confirm them before planning changes.
 
 The checker accepts one UTF-8 Markdown file, with or without a UTF-8 byte-order mark.
-By default, each entry is a top-level Markdown link bullet such as `- [Session ownership](session.md) - Owner matching.`.
+By default, each entry is an unindented Markdown link bullet such as `- [Session ownership](session.md) - Owner matching.`.
 The link text is the title, and text after the link can describe the entry.
+The checker ignores indented link bullets, including nested reference bullets.
 For an index organized by level-two headings such as `## Session ownership`, pass `--entry-format headings`.
-The entry count uses only the selected format and skips fenced code blocks.
+The checker skips fenced code blocks in either format.
 Use plain text for entry titles and confirm that the count matches the index before relying on the report.
 
 The checker reports raw file bytes, including any byte-order mark, and physical lines.

@@ -81,8 +81,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--skills-dir", type=Path, required=True,
                         help="skill directory discovered by the coordinator's harness")
-    parser.add_argument("--source-checkout", type=Path,
-                        help="maintained Starfleet checkout for the printed Backlog command")
+    parser.add_argument(
+        "--source-checkout",
+        type=Path,
+        help=("maintained Starfleet checkout for the printed Backlog command "
+              "and memory checker"),
+    )
     parser.add_argument("--coordinator-worktree", type=Path,
                         help="approved worktree for the coordinator session")
     parser.add_argument("--backlog-config", type=Path,
@@ -95,8 +99,16 @@ def main():
         source = (arguments.source_checkout.expanduser().resolve() if arguments.source_checkout
                   else maintained_source(installer_source))
         entrypoint = source / "apps/backlog/bin/backlog.mjs"
-        if not entrypoint.is_file():
-            raise ValueError(f"Backlog entry point missing from the source checkout: {entrypoint}")
+        checker = source / "docs/fleet-coordinator/check_memory_index.py"
+        missing = [path for path in (entrypoint, checker) if not path.is_file()]
+        if missing:
+            missing_paths = ", ".join(str(path) for path in missing)
+            raise ValueError(
+                f"Selected Starfleet source checkout is incompatible: {source}. "
+                f"Missing required files: {missing_paths}. "
+                "Update the selected maintained checkout or pass --source-checkout "
+                "with a compatible maintained checkout."
+            )
         for path in install(arguments.skills_dir):
             print(path.absolute())
         backlog = ["node", str(entrypoint)]

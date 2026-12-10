@@ -21,25 +21,33 @@ class FleetMemoryIndexTests(unittest.TestCase):
             self.assertEqual(index.read_bytes(), raw)
             return result
 
+    def test_link_entries_ignore_nested_reference_bullets(self):
+        raw = b"- [A](a.md)\n- [B](b.md)\n  - [Reference](ref.md)\n"
+        result = self.check_index(raw, "--max-bytes", "48", "--max-lines", "3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("File bytes: 48\nFile lines: 3\nEntry count: 2\n", result.stdout)
+
     def test_link_index_reports_duplicate_titles_and_separate_size_limits(self):
         raw = (
             "# Shared index\n"
             "- [Session ownership](owner.md)\n"
+            "  - [Session ownership](nested.md)\n"
             "- [SESSION OWNERSHIP](duplicate.md)\n"
             "- [Session ownershxp](similar.md) - Café\n"
             "```markdown\n"
             "- [Example only](ignored.md)\n"
             "```\n"
         ).encode()
-        result = self.check_index(raw, "--max-bytes", str(len(raw)), "--max-lines", "7")
+        result = self.check_index(raw, "--max-bytes", "205", "--max-lines", "8")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"File bytes: {len(raw)}\n", result.stdout)
-        self.assertIn("File lines: 7\nEntry count: 3\n", result.stdout)
-        self.assertIn('lines 2, 3: "Session ownership" / "SESSION OWNERSHIP"', result.stdout)
-        self.assertIn('lines 2 and 4: "Session ownership" / "Session ownershxp"', result.stdout)
+        self.assertIn("File bytes: 205\n", result.stdout)
+        self.assertIn("File lines: 8\nEntry count: 3\n", result.stdout)
+        self.assertIn('lines 2, 4: "Session ownership" / "SESSION OWNERSHIP"', result.stdout)
+        self.assertIn('lines 2 and 5: "Session ownership" / "Session ownershxp"', result.stdout)
+        self.assertNotIn('line 3: "Session ownership"', result.stdout)
         for limits in (
-            ("--max-bytes", str(len(raw) - 1), "--max-lines", "7"),
-            ("--max-bytes", str(len(raw)), "--max-lines", "6"),
+            ("--max-bytes", "204", "--max-lines", "8"),
+            ("--max-bytes", "205", "--max-lines", "7"),
         ):
             with self.subTest(limits=limits):
                 result = self.check_index(raw, *limits)

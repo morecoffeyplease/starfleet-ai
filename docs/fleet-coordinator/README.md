@@ -59,6 +59,8 @@ In a shared directory the skills can be visible to other sessions, so each check
 The installer copies the maintained [Fleet handoff](skills/fleet-handoff/SKILL.md), [Fleet roadmap](skills/fleet-roadmap/SKILL.md), [Fleet status](skills/fleet-status/SKILL.md), [Fleet load snapshot](skills/fleet-load-snapshot/SKILL.md), and [Fleet memory index](skills/fleet-memory-index/SKILL.md) skills and prints their installed paths.
 Pass `--coordinator-worktree` and `--backlog-config` when those instance values are known.
 The installer uses the main Git worktree for the printed Backlog command when it contains Backlog.
+Before writing skills, the installer verifies that the selected checkout contains both `apps/backlog/bin/backlog.mjs` and `docs/fleet-coordinator/check_memory_index.py`.
+If either file is missing, update the selected maintained checkout or pass `--source-checkout` with a compatible maintained checkout.
 Pass `--source-checkout` to select a different maintained checkout, such as a persistent checkout when running from an unpacked archive.
 A PATH launcher is optional.
 Use Node.js 22 or later and the operator's approved [Backlog configuration](backlog-setup.md).

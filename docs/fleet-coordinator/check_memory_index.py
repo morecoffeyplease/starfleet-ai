@@ -95,7 +95,7 @@ def heading_title(line: str) -> str | None:
 
 
 def link_title(line: str) -> str | None:
-    match = re.match(r"^ {0,3}[-+*][ \t]+\[([^\[\]]*)\]\([^)]*\)", line)
+    match = re.match(r"^[-+*][ \t]+\[([^\[\]]*)\]\([^)]*\)", line)
     if match is None:
         return None
     return match.group(1).strip()
