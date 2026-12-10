@@ -42,6 +42,8 @@ OPENCODE_PRESSURE_REASONS = {
     "assistant_missing", "usage_invalid", "usage_stale", "identity_mismatch",
     "auto_compaction_disabled", "new_generation", "checkpoint_disabled",
 }
+CLAUDE_FULL_WINDOW_PERCENTAGE_VERSION = (2, 1, 336)
+CLAUDE_USAGE_SCHEMA = 2
 SNAPSHOT_PRUNING = (
     "Refresh this as a current snapshot. "
     "Preserve the specific facts needed to continue correctly without relying on the automatic summary, and record each fact once. "
@@ -1343,12 +1345,17 @@ def _load_state(ci, root, gitdir, harness, session):
                 any(isinstance(transcript[key], bool) or not isinstance(transcript[key], int)
                     for key in ("dev", "ino", "offset"))):
             raise ValueError("checkpoint transcript metadata is invalid")
-    if state["usage"] is not None and (
-            not isinstance(state["usage"], dict) or
-            not isinstance(state["usage"].get("timestamp"), (int, float)) or
-            isinstance(state["usage"].get("used_percentage"), bool) or
-            not isinstance(state["usage"].get("used_percentage"), (int, float))):
-        raise ValueError("checkpoint usage metadata is invalid")
+    if state["usage"] is not None:
+        usage = state["usage"]
+        if (not isinstance(usage, dict) or
+                isinstance(usage.get("timestamp"), bool) or
+                not isinstance(usage.get("timestamp"), (int, float)) or
+                not math.isfinite(usage["timestamp"])):
+            raise ValueError("checkpoint usage metadata is invalid")
+        percentage = usage.get("used_percentage")
+        if (isinstance(percentage, bool) or not isinstance(percentage, (int, float))
+                or not math.isfinite(percentage)):
+            raise ValueError("checkpoint usage metadata is invalid")
     idle_minutes = state.get("idle_warning_minutes", 0)
     if type(idle_minutes) not in (int, float) or not 0 <= idle_minutes <= 1440:
         raise ValueError("checkpoint idle warning duration is invalid")
@@ -1476,6 +1483,65 @@ def _effective_threshold(state, harness):
     return compact, compact - state["lead_points"], source
 
 
+def _claude_pressure_report(state, reminder_threshold):
+    usage = state.get("usage")
+    now = time.time()
+    if not isinstance(usage, dict):
+        return {"sample_state": "unavailable", "pressure_basis": None,
+                "reason": "no Claude statusline sample has been captured"}
+    age = now - usage.get("timestamp", 0)
+    age_fresh = 0 <= age <= 300
+    disabled_flag_current = (usage.get("basis") != "full_window_percentage_auto_compact_disabled"
+                             or os.environ.get("DISABLE_AUTO_COMPACT") == "1")
+    fresh = age_fresh and disabled_flag_current
+    if usage.get("sample_schema") != CLAUDE_USAGE_SCHEMA:
+        sample_state = "legacy_unversioned" if fresh else "legacy_unversioned_stale"
+        reason = "cached sample predates scale-aware telemetry; waiting for a fresh statusline sample"
+        basis = None
+    elif not age_fresh:
+        sample_state = "stale"
+        reason = "statusline sample is older than 300 seconds"
+        basis = None
+    elif not disabled_flag_current:
+        sample_state = "unavailable"
+        reason = "DISABLE_AUTO_COMPACT is no longer set for the cached raw-percentage sample"
+        basis = None
+    else:
+        sample_state = usage.get("sample_state", "unavailable")
+        reason = usage.get("reason")
+        basis = usage.get("basis") if fresh and sample_state == "available" else None
+
+    total = usage.get("total_input_tokens") if fresh else None
+    size = usage.get("context_window_size") if fresh else None
+    estimated = usage.get("estimated_reported_window_tokens") if fresh else None
+    normalized = (usage.get("used_percentage")
+                  if fresh and usage.get("sample_schema") == CLAUDE_USAGE_SCHEMA
+                  and usage.get("sample_state") == "available" else None)
+    saved_threshold = (state.get("compact_at") - state.get("lead_points")
+                       if state.get("compact_at") is not None and state.get("lead_points") is not None else None)
+    saved_boundary = (size * saved_threshold / 100.0
+                      if isinstance(size, int) and saved_threshold is not None else None)
+    effective_boundary = (size * reminder_threshold / 100.0
+                          if isinstance(size, int) and reminder_threshold is not None else None)
+    below_saved = (estimated < saved_boundary
+                   if isinstance(estimated, (int, float)) and saved_boundary is not None else None)
+    below_effective = (estimated < effective_boundary
+                       if isinstance(estimated, (int, float)) and effective_boundary is not None else None)
+    return {"sample_state": sample_state, "sample_age_seconds": max(0, int(age)) if fresh else None,
+            "pressure_basis": basis,
+            "normalized_used_percentage": normalized,
+            "reported_used_percentage": usage.get("reported_used_percentage") if fresh else None,
+            "reported_percentage_basis": usage.get("reported_percentage_basis") if fresh else "unknown",
+            "total_input_tokens": total, "context_window_size": size,
+            "estimated_reported_window_tokens": estimated,
+            "saved_warning_boundary_tokens": round(saved_boundary) if saved_boundary is not None else None,
+            "effective_warning_boundary_tokens": round(effective_boundary) if effective_boundary is not None else None,
+            "estimated_window_below_saved_warning_boundary": below_saved,
+            "estimated_window_below_effective_warning_boundary": below_effective,
+            "version": usage.get("version") if fresh else None,
+            "reason": reason}
+
+
 def _report(ci, root, gitdir, harness, session, state, include_note=False):
     note, warning = _read_note(state, ci)
     revision = ci.git(root, "rev-parse", "HEAD")
@@ -1524,6 +1590,8 @@ def _report(ci, root, gitdir, harness, session, state, include_note=False):
               "pending_compact_boundary": bool(state.get("pending_compact_boundary")),
               "uncertainty": state.get("uncertainty") or ("compaction boundary not yet persisted or duplicate recovery hook" if state.get("pending_compact_boundary") else None),
               "warnings": [warning] if warning else [], "delivery_state": "not_tracked"}
+    if harness == "claude":
+        result["claude_pressure"] = _claude_pressure_report(state, reminder_threshold)
     recovery = _validate_recovery_state(state)
     received = recovery.get("received")
     receipt = recovery.get("receipt")
@@ -1933,13 +2001,143 @@ def _transcript_identity(ci, root, harness, session, payload):
     return path, {"path": str(path.resolve()), "dev": stat.st_dev, "ino": stat.st_ino}
 
 
+def _claude_version(payload):
+    value = payload.get("version")
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch(r"\s*(\d{1,6})\.(\d{1,6})\.(\d{1,6})\s*", value)
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def _claude_number(value, *, integer=False, positive=False):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        if not math.isfinite(value):
+            return None
+    except OverflowError:
+        return None
+    if integer and int(value) != value:
+        return None
+    if value < 0 or positive and value <= 0:
+        return None
+    return int(value) if integer else float(value)
+
+
+def _empty_claude_usage(reason, compact_at=None):
+    # Older runtimes require a numeric percentage when usage metadata is present.
+    return {"sample_schema": CLAUDE_USAGE_SCHEMA, "sample_state": "unavailable",
+            "timestamp": time.time(), "used_percentage": 0, "basis": None,
+            "reported_used_percentage": None, "reported_percentage_basis": "unknown",
+            "total_input_tokens": None, "context_window_size": None,
+            "estimated_reported_window_tokens": None, "version": None,
+            "model": None, "compact_at": compact_at, "reason": reason}
+
+
+def _claude_usage_sample(payload, compact_at):
+    window = payload.get("context_window")
+    window = window if isinstance(window, dict) else {}
+    sample = _empty_claude_usage("context-window telemetry is unavailable", compact_at)
+    version = _claude_version(payload)
+    sample["version"] = payload.get("version") if isinstance(payload.get("version"), str) else None
+    model = payload.get("model")
+    sample["model"] = model.get("id") if isinstance(model, dict) else model
+
+    raw_value = (window.get("used_percentage") if isinstance(payload.get("context_window"), dict)
+                 else payload.get("used_percentage"))
+    raw = _claude_number(raw_value, positive=False)
+    if raw is not None and raw <= 100:
+        sample["reported_used_percentage"] = raw
+
+    if "current_usage" in window:
+        current = window.get("current_usage")
+        if current is None:
+            sample["reason"] = "current_usage is empty before the first response or after compaction"
+            return sample
+        if isinstance(current, dict):
+            components = ("input_tokens", "output_tokens", "cache_creation_input_tokens",
+                          "cache_read_input_tokens")
+            if all(key in current and _claude_number(current.get(key), integer=True) == 0
+                   for key in components):
+                sample["reason"] = "current_usage is all zero after startup or compaction"
+                return sample
+
+    total = _claude_number(window.get("total_input_tokens"), integer=True)
+    size = _claude_number(window.get("context_window_size"), integer=True, positive=True)
+    if total == 0:
+        sample["reason"] = "full-window input tokens are zero after startup or compaction"
+        return sample
+    if total is not None and size is not None:
+        try:
+            full_percentage = total / size * 100.0
+        except OverflowError:
+            sample["reason"] = "full-window token counts exceed the supported numeric range"
+            return sample
+        if not math.isfinite(full_percentage):
+            sample["reason"] = "full-window token counts exceed the supported numeric range"
+            return sample
+        sample.update({"sample_state": "available", "basis": "full_window_tokens",
+                       "used_percentage": full_percentage, "total_input_tokens": total,
+                       "context_window_size": size, "reason": None})
+        reported = sample["reported_used_percentage"]
+        if reported is not None:
+            difference = abs(reported - full_percentage)
+            if difference <= 1.0:
+                sample["reported_percentage_basis"] = "consistent_with_full_window"
+            else:
+                sample["reported_percentage_basis"] = "differs_from_full_window"
+                if version is not None and version >= CLAUDE_FULL_WINDOW_PERCENTAGE_VERSION:
+                    if reported > 0:
+                        try:
+                            estimated = total / reported * 100.0
+                        except OverflowError:
+                            estimated = None
+                        if estimated is not None and math.isfinite(estimated):
+                            sample["estimated_reported_window_tokens"] = estimated
+                elif version is not None:
+                    sample["reported_percentage_basis"] = "conflicts_with_full_window_tokens"
+                else:
+                    sample["reported_percentage_basis"] = "unknown_or_mixed"
+        return sample
+
+    if size is None:
+        sample["reason"] = "full-window token counts are empty or unavailable"
+    elif total is None:
+        sample["reason"] = "total_input_tokens is malformed or unavailable"
+
+    reported = sample["reported_used_percentage"]
+    if reported is None:
+        return sample
+    if version is not None and version < CLAUDE_FULL_WINDOW_PERCENTAGE_VERSION:
+        sample.update({"sample_state": "available", "basis": "legacy_full_window_percentage",
+                       "used_percentage": reported, "reported_percentage_basis": "legacy_full_window",
+                       "reason": None})
+    elif os.environ.get("DISABLE_AUTO_COMPACT") == "1":
+        sample.update({"sample_state": "available",
+                       "basis": "full_window_percentage_auto_compact_disabled",
+                       "used_percentage": reported,
+                       "reported_percentage_basis": "full_window_auto_compact_disabled",
+                       "reason": None})
+    elif version is not None:
+        sample["reason"] = "full-window token counts are required for this Claude version"
+    else:
+        sample["reason"] = "unversioned percentage basis cannot be established without full-window token counts"
+    return sample
+
+
 def _usage(state, harness, payload, transcript, identity):
     now = time.time()
     if harness == "claude":
         cached = state.get("usage")
         if isinstance(cached, dict):
             age = now - cached.get("timestamp", 0)
-            if 0 <= age <= 300:
+            if (cached.get("sample_schema") == CLAUDE_USAGE_SCHEMA
+                    and cached.get("sample_state") == "available"
+                    and cached.get("basis") in ("full_window_tokens", "legacy_full_window_percentage",
+                                                  "full_window_percentage_auto_compact_disabled")
+                    and (cached.get("basis") != "full_window_percentage_auto_compact_disabled"
+                         or os.environ.get("DISABLE_AUTO_COMPACT") == "1")
+                    and 0 <= age <= 300):
                 return cached.get("used_percentage")
         return None
     if transcript is None or identity is None:
@@ -2065,6 +2263,12 @@ def event(ci, root, gitdir, harness, payload):
             _, state = _load_state(ci, root, gitdir, harness, session)
             if not state.get("enabled"):
                 return ""
+            if name == "SessionStart" and payload.get("source") == "compact" and harness == "claude":
+                cached = state.get("usage")
+                cached_compact = cached.get("compact_at") if isinstance(cached, dict) else None
+                state["usage"] = _empty_claude_usage(
+                    "compaction boundary observed; waiting for a fresh statusline sample", cached_compact)
+                _write_json(state_path, state, ci)
             prompt = payload.get("prompt")
             if (name == "UserPromptSubmit" and isinstance(prompt, str) and prompt.strip()
                     and not _is_timer_wake(prompt)):
@@ -2649,12 +2853,7 @@ def statusline(ci, harness, payload):
     cwd = payload.get("cwd") or payload.get("current_dir")
     if not cwd and isinstance(workspace, dict):
         cwd = workspace.get("project_dir") or workspace.get("current_dir")
-    window_info = payload.get("context_window")
-    percentage = (window_info.get("used_percentage") if isinstance(window_info, dict)
-                  else payload.get("used_percentage"))
     if not isinstance(session, str) or not session or not isinstance(cwd, str):
-        return None
-    if isinstance(percentage, bool) or not isinstance(percentage, (int, float)):
         return None
     try:
         root, gitdir = ci.checkout(cwd)
@@ -2676,15 +2875,7 @@ def statusline(ci, harness, payload):
                         _validate_settings(compact_at, state["lead_points"])
                     except (ValueError, TypeError):
                         compact_at = None
-                model = payload.get("model")
-                if isinstance(model, dict):
-                    model = model.get("id")
-                window_size = (window_info.get("context_window_size") if isinstance(window_info, dict)
-                               else payload.get("context_window"))
-                state["usage"] = {"used_percentage": float(percentage), "timestamp": time.time(),
-                                  "model": model,
-                                  "context_window": window_size,
-                                  "compact_at": compact_at}
+                state["usage"] = _claude_usage_sample(payload, compact_at)
                 _write_json(path, state, ci)
     except (OSError, ValueError, TypeError, KeyError):
         return None

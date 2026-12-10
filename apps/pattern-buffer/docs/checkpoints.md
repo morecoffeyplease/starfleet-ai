@@ -255,6 +255,17 @@ The note grants no mission, standing-policy, merge, deployment or job-control au
 
 The reminder threshold is the configured auto-compaction percentage minus `lead-points`, which defaults to 5.
 With the operator fallback at 60%, Claude warns at 55%; changing the active Claude override to 65% moves the reminder to 60%.
+For Claude Code before 2.1.336, `used_percentage` is measured against the full context window, so Pattern Buffer accepts a versioned raw percentage when token counts are absent.
+From Claude Code 2.1.336 onward, pressure warnings use `100 * total_input_tokens / context_window_size`; the native `used_percentage` remains available to the delegated status line.
+When newer token counts are unavailable, Pattern Buffer accepts the raw percentage only if the status-line process receives the documented `DISABLE_AUTO_COMPACT=1` setting.
+The full-window token calculation works whether Claude reports a full-window percentage or an auto-compact-window percentage, and it preserves the configured warning boundary.
+Unversioned payloads need valid full-window token counts; an unversioned percentage alone and a cached sample from before the scale-aware format remain unknown until a fresh status-line sample arrives.
+Missing, malformed, null or all-zero current usage replaces the cached pressure sample with an unavailable result, and a Claude compaction event invalidates the pre-compaction sample.
+`checkpoint-status` reports the Claude sample basis and, when a versioned newer payload's raw percentage differs from the full-window calculation, an explicitly estimated reported window and whether that estimate falls below the saved warning boundary.
+The reported-window estimate is not an exact native auto-compact cap, and it does not change `compact_at` or `lead-points`.
+Claude's documented status-line payload does not expose a separate auto-compaction-enabled field; Pattern Buffer uses `DISABLE_AUTO_COMPACT=1` only when that documented process setting is present, and otherwise leaves raw percentage basis unknown.
+See the [Claude Code context-window fields](https://code.claude.com/docs/en/statusline#context-window-fields) for the versioned percentage semantics and token fields.
+See the [Claude Code environment variables](https://code.claude.com/docs/en/env-vars#variables) for the automatic-compaction disable setting.
 These are reminder-configuration percentages, not a guarantee of the exact native automatic-compaction trigger or available writing margin.
 The configured token window can differ from actual boundary usage; idle, manual or early compaction can occur before a percentage reminder.
 Runtime Claude environment/telemetry takes precedence over enrollment fallback, and status identifies its source.
