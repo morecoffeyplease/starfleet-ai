@@ -236,7 +236,8 @@ The scheduler samples process CPU counters about every 30 seconds and publishes 
 It groups CPU time by whether a process belongs to a recorded reservation's command tree, and lists up to ten unmanaged processes by sustained load and recent CPU use.
 Each process must be observed with the same identity and classification at both ends of the interval.
 The totals can omit short-lived processes, kernel activity, and processes the operating system does not expose.
-A managed process that has already been observed stays attached to its active reservation if the operating system reparents it.
+A managed process that has already been observed stays attributed to its active reservation across reparenting and scheduler restarts.
+After restart, the scheduler checks the saved identities against the process scan and starts a fresh CPU measurement window.
 Status reports unknown launches and unclassified CPU when ownership is ambiguous.
 A command started by an older helper can make attribution partial for processes born since that command's launch.
 Admission continues to use aggregate host CPU.

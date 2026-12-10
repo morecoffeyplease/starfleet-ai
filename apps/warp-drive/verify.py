@@ -4467,15 +4467,24 @@ def test_cpu_attribution(temp):
         check(len(incident) == 1 and incident[0]["status"] == "open" and
               db.execute("SELECT condition_key FROM incidents").fetchone()[0].startswith("unmanaged-cpu:20:"),
               "unrelated CPU streak was lost or managed or ambiguous work opened an incident")
-        observe(120, None)
+        observer = warp_drive.CpuAttribution()
+        restarted = {**reparented, 11: process(1, 195, "child"), 20: process(1, 240, "independent")}
+        observe(120, restarted, roots)
+        observe(150, {**restarted, 11: process(1, 255, "child"), 20: process(1, 300, "independent")}, roots)
+        split = warp_drive.attribution_status(db, at + 150)
+        check(split["managed_cores"] == 2 and split["unmanaged_cores"] == 2,
+              "scheduler restart lost the observed identity of the reparented worker")
+        observe(180, None)
         check(db.execute("SELECT status FROM incidents").fetchone()[0] == "open",
               "scan failure incorrectly resolved the incident")
-        observe(150, {20: process(1, 4, "reused", started + 120)}, roots={})
+        observe(210, {20: process(1, 4, "reused", started + 120)}, roots={})
+        check(warp_drive.get_setting(db, "cpu_attribution_ownership") == {},
+              "ownership for completed reservations was retained")
         check(db.execute("SELECT status FROM incidents").fetchone()[0] == "resolved",
               "PID reuse did not resolve the departed process's incident")
-        check(warp_drive.attribution_status(db, at + 150)["state"] == "warming_up",
+        check(warp_drive.attribution_status(db, at + 210)["state"] == "warming_up",
               "observation after an unavailable scan needs a fresh baseline")
-        check(warp_drive.attribution_status(db, at + 211)["state"] == "stale", "old split was not expired")
+        check(warp_drive.attribution_status(db, at + 271)["state"] == "stale", "old split was not expired")
 
 
 def main():

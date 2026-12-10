@@ -1317,7 +1317,7 @@ class CpuAttribution:
         self.previous = None
         self.sustained = {}
         self.limits = None
-        self.owned = {}
+        self.owned = None
 
     def classify(self, processes, roots):
         managed = set()
@@ -1354,7 +1354,15 @@ class CpuAttribution:
                               (f"{UNMANAGED_CPU_PREFIX}%",)).fetchall():
             if row["condition_key"] not in present:
                 resolve_incident(db, row["condition_key"], "process identity exited")
+        if self.owned is None:
+            saved = get_setting(db, "cpu_attribution_ownership") or {}
+            self.owned = {reservation: {tuple(identity) for identity in identities}
+                          for reservation, identities in saved.items()}
+        prior_owned = self.owned
         classes, unknown_launches = self.classify(processes, roots)
+        if self.owned != prior_owned:
+            set_setting(db, "cpu_attribution_ownership",
+                        {reservation: sorted(identities) for reservation, identities in self.owned.items()})
         self.previous = monotonic, processes, classes
         elapsed = monotonic - previous[0] if previous else 0
         if not 0 < elapsed <= 2 * ATTRIBUTION_INTERVAL_SECONDS:
