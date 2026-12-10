@@ -2956,6 +2956,52 @@ def hook_runtime_report(harness, explicit_settings=None, arguments=None):
     return _safe_report("hook_runtime", read)
 
 
+FLEET_SKILLS = ("fleet-handoff", "fleet-roadmap", "fleet-status")
+
+
+def reviewed_update_hint(root, binding):
+    command = shlex.join([
+        "pattern-buffer", "--cwd", str(root), "session-enroll",
+        "--harness", binding.harness, "--session", binding.session_id, "--role", binding.role,
+        "--context-file", binding.source_file, "--reviewed-update",
+        "--evidence", "<approved evidence reference>",
+    ])
+    return (f"The enrolled session copy changed outside reviewed publication. "
+            f"Approved standing source: {binding.source_file}. "
+            f"Once the source and evidence are approved, run: {command}")
+
+
+def fleet_skill_locations(root, harness):
+    home = Path.home()
+    if harness == "claude":
+        directories = (root / ".claude/skills", home / ".claude/skills")
+    else:
+        codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser()
+        directories = (root / ".agents/skills", home / ".agents/skills", codex_home / "skills")
+    locations = {}
+    for name in FLEET_SKILLS:
+        locations[name] = None
+        for directory in directories:
+            candidate = directory / name / "SKILL.md"
+            try:
+                content = bounded(candidate.resolve(), FILE_LIMIT)
+                header, marker, _ = content[4:].partition("\n---\n")
+            except (OSError, ValueError, UnicodeError):
+                continue
+            if content.startswith("---\n") and marker and f"name: {name}" in header.splitlines():
+                locations[name] = str(candidate)
+                break
+    return locations
+
+
+def print_fleet_skills(root, binding):
+    if binding is None or binding.state != "active" or binding.role != "fleet-coordinator":
+        return
+    for name, path in fleet_skill_locations(root, binding.harness).items():
+        print(f"Fleet skill {name}: {path or 'missing in checked skill directories'}")
+    print("Confirm actual discovery in the native harness skill list.")
+
+
 def enrollment_check(root, gitdir, args):
     """Read-only diagnosis. Every input is reported on its own, and an invalid input never hides the rest."""
     store = auxiliary("sessions")
@@ -3056,6 +3102,9 @@ def enrollment_check(root, gitdir, args):
                                     "(read-only) and ask the owner to inspect the enrollment registry.")
     elif binding.get("status") == "pending":
         next_actions.append("Run enrollment-adopt from this exact session with the pending enrollment ID and release evidence.")
+    elif (binding_object is not None and binding_object.state == "active"
+          and binding_object.file_status == "changed"):
+        next_actions.append(reviewed_update_hint(root, binding_object))
     if config_report.get("status") == "error" and binding.get("status") != "none":
         next_actions.append(f"The worktree configuration could not be read ({config_report['error']}); the owner must "
                             "repair it.")
@@ -3223,7 +3272,7 @@ def session_command(root, gitdir, args):
     return report
 
 
-def required_context_alarm(root, gitdir, harness, session, error):
+def required_context_alarm(root, gitdir, harness, session, error, guidance=None):
     message = ("STOP: This exact session has no active, valid standing-context binding. "
                "Pause product work and all other substantive work. Preserve running jobs, human holds, and evidence. "
                "Do not use memory, another session's file, the worktree default, or inferred authority.\n"
@@ -3238,6 +3287,8 @@ def required_context_alarm(root, gitdir, harness, session, error):
                "For any unexpected missing or invalid state, missing approval or reviewed input, or failed recovery, "
                "notify the context owner through the configured contact workflow.\n"
                f"Session: {harness}/{session}\nExpected file: {error.path}\nFailure: {str(error)[:512]}")
+    if guidance:
+        message += "\n" + guidance
     key = hashlib.sha256(json.dumps([harness, session]).encode()).hexdigest()
     path = gitdir / "context-injector" / "context-alarms" / (key + ".json")
     event_key = None
@@ -3270,6 +3321,7 @@ def required_context_alarm(root, gitdir, harness, session, error):
 def check_required_context(root, gitdir, harness, session, agent=""):
     if agent or not session:
         return None
+    binding = None
     try:
         binding = session_binding(root, gitdir, harness, session)
         if binding is None:
@@ -3278,7 +3330,10 @@ def check_required_context(root, gitdir, harness, session, agent=""):
     except (OSError, ValueError, UnicodeError) as error:
         if not isinstance(error, RequiredContextFailure):
             error = RequiredContextFailure(str(error), root / ".context-injector" / "sessions")
-        return required_context_alarm(root, gitdir, harness, session, error)
+        guidance = (reviewed_update_hint(root, binding)
+                    if binding is not None and binding.state == "active" and binding.file_status == "changed"
+                    else None)
+        return required_context_alarm(root, gitdir, harness, session, error, guidance)
     key = hashlib.sha256(json.dumps([harness, session]).encode()).hexdigest()
     path = gitdir / "context-injector" / "context-alarms" / (key + ".json")
     if path.exists():
@@ -4269,6 +4324,9 @@ def main():
             print(finalize_rendered_context(rendered).text)
         else:
             config, _source = load(root, gitdir)
+            if args.command == "doctor":
+                print_fleet_skills(root, session_binding_readonly(
+                    root, gitdir, args.harness, args.session, args.agent))
             report = current_context_budgets(root, gitdir, args.harness, args.session, args.agent)
             reference_report = reference_check(bounded(Path(report["source"]), FILE_LIMIT),
                                                report["source"], root)

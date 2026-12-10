@@ -77,6 +77,10 @@ Use `enrollment-status` for the exact harness and session to diagnose the bindin
 An exact session reported as the named pending successor of an approved release is in the expected handoff state.
 The successor may complete only the already-authorized recovery: adopt the existing enrollment with its ID, reviewed successor context and release evidence, then follow any required fresh checkpoint setup command and validate the binding.
 For an active binding with a changed or invalid file, use `session-enroll --reviewed-update` only with an already user-approved source and evidence.
+When the current session's generated file has changed, the hook notice and exact-session `doctor` report name the approved standing source and print the reviewed-update command.
+Replace the evidence placeholder with the approved reference.
+For an active Fleet Coordinator, `doctor` also checks the conventional harness skill directories for the three Fleet skills.
+Confirm model-visible discovery in the native harness skill list.
 These steps restore the binding only, and product work stays paused until validation succeeds.
 For any unexpected missing or invalid state, missing approval or reviewed input, or failed recovery, notify the context owner through the configured contact workflow.
 Do not kill jobs, borrow another mission, create new authority or bypass native input guards.
