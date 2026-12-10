@@ -20,7 +20,8 @@ Context Injector compatibility is part of Pattern Buffer and does not require an
 Temporal Beacon uses Hailing Frequencies state and its shared worker rather than a second daemon.
 Warp-drive uses its shared scheduler and Hailing configuration rather than per-session enrollment.
 Starfleet Markup review ownership applies only when a real review exists.
-Replicator prints a requested handoff guide and does not start a handoff during setup.
+Replicator prints the handoff and restart guide.
+Restart is a separate explicit command and setup leaves live sessions alone.
 
 Use `starfleet doctor` for a read-only inventory report.
 Use `starfleet doctor --json` for a structured report.

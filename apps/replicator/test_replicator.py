@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parent
-SOURCE_NAMES = ("replicator.py", "install.py", "guide.md", "README.md")
+SOURCE_NAMES = ("replicator.py", "restart.py", "install.py", "guide.md", "README.md")
 sys.path.insert(0, str(ROOT))
 sys.dont_write_bytecode = True
 import replicator

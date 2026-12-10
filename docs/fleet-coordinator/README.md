@@ -91,6 +91,9 @@ The [disk monitoring guide](../../apps/hailing-frequencies/fleet-operations.md) 
 - **Dispatch.** Use [Fleet handoff](skills/fleet-handoff/SKILL.md) to move approved work between lanes or assign the next item to an available lane.
   The checklist starts with owner cleanup and ends with verified recovery, an explicit GO, and owner acceptance.
   For an orchestrator replacement or custody transfer, follow the authorized [Replicator handoff guide](../../apps/replicator/guide.md).
+- **Harness restart.** Use [Replicator restart](../../apps/replicator/README.md#restart-a-running-session) for an authorized existing Claude Code or Codex session after a harness update.
+  Run `replicator restart --session SESSION_ID` from a terminal.
+  Check the printed result and have the resumed owner report enrollment readbacks or any remaining hold.
 - **Context.** Verify the published checkpoint, recover it in the receiving session, and keep the assignment pointer current.
   Use the [Pattern Buffer checkpoint guide](../../apps/pattern-buffer/docs/checkpoints.md) for exact commands and evidence.
 - **Reporting.** Use [Fleet status](skills/fleet-status/SKILL.md) for top-of-hour daytime reports and a lane-by-lane overnight recap.

@@ -1,11 +1,12 @@
 # Replicator
 
-Replicator packages a maintained guide and read-only preflight for an explicitly requested manual handoff between orchestrator sessions.
+Replicator provides a maintained guide and read-only preflight for orchestrator handoffs, plus an explicitly requested same-session restart.
 The [handoff guide](guide.md) has a copyable start-handoff alert, one checkpoint template, and a short checklist for each owner.
 Use its [Policy Guard seat handoff steps](guide.md#policy-guard-seat-handoff) to discover the current recorded runtime and exact rebind command.
 The person or agent initiating the authorized handoff sends the alert to the exact outgoing owner through native CMUX agent messaging.
 Both owners can use `starfleet doctor --json` for the aggregate inventory and the guide's component references for exact owner checks.
-Replicator does not send alerts, start agents or workers, schedule timers, or trigger handoffs.
+Handoff guides and preflights are read-only.
+The separate restart command acts on the exact session you request.
 
 ## Print the guide
 
@@ -76,6 +77,35 @@ The preview reads only the supplied files, works outside a checkout, and leaves 
 It lists bindings missing from a fresh Hailing scan and distinguishes a live session to recover, an unresolved record to hold, and a record ready for retirement review.
 Open Discord posts with no pending replies do not hold the review.
 The preview cannot verify a process exit, establish the absence of another owner's timer, or remove an enrollment.
+
+## Restart a running session
+
+After a harness update, run the following from a regular terminal on the Mac running CMUX:
+
+```sh
+replicator restart --help
+replicator restart --session 00000000-0000-4000-8000-000000000000
+```
+
+Replace the example UUID with the exact Claude Code or Codex session ID.
+The target can use its normal launcher.
+It needs a local CMUX terminal with a native recorded resume command for the same session and worktree.
+The script uses the CMUX CLI internally, so the operator does not need to drive the terminal UI.
+The source checkout equivalent is `python3 apps/replicator/replicator.py restart --session SESSION_ID`.
+
+The command starts a detached restart worker and prints the path of its private JSON record.
+The worker waits for an idle session and empty composer, then records native subagent IDs and observed models separately from OS child processes.
+Child records may include completed work and do not establish a PID for each logical subagent.
+For Claude, the worker requests cancellation through the native task panel before cleaning up remaining owned child processes.
+It exits the old harness, then opens the recorded resume command in a new tab in the same workspace and verifies the new owner before submitting the restart prompt.
+The old tab remains available for inspection.
+
+Open the reported JSON record to see the outcome.
+`prompt_submitted` means CMUX accepted the prompt; a reply from the resumed agent establishes receipt.
+`held` identifies the reason and preserves any evidence already captured.
+If the old harness has exited, inspect the recorded workspace and any new tab before taking recovery action.
+The command uses guarded input and preserves human holds, existing enrollment records, shared services, and remote work.
+See [restart details in the guide](guide.md#restart-after-a-harness-update).
 
 ## Install the local launcher
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print the Replicator handoff guide or a read-only readiness report."""
+"""Inspect a handoff or restart a supervised harness session."""
 
 import argparse
 from dataclasses import dataclass
@@ -653,6 +653,9 @@ def build_parser():
     retirement.add_argument("--snapshot-dir", type=Path, required=True)
     retirement.add_argument("--retirement-evidence", type=Path, help="optional exact exit and obligation evidence")
     retirement.add_argument("--json", action="store_true", help="print exact bindings and evidence as JSON")
+    restart = commands.add_parser("restart", help="restart an existing local Claude or Codex session in a new CMUX tab")
+    restart.add_argument("--session", required=True, metavar="UUID")
+    restart.add_argument("--state-dir", type=Path, metavar="PATH")
     return parser
 
 
@@ -697,6 +700,15 @@ def main(argv=None):
     if args.command == "guide" and args.print_guide:
         sys.stdout.buffer.write(Path(__file__).with_name("guide.md").read_bytes())
         return 0
+    if args.command == "restart":
+        import restart
+
+        try:
+            session = restart.session_uuid(args.session)
+            state_dir = args.state_dir or restart.DEFAULT_STATE
+            return restart.request_restart(session, state_dir)
+        except (ValueError, OSError, RuntimeError) as exc:
+            parser.exit(1, f"Replicator: {exc}\n")
     if args.command == "retirement-preview":
         try:
             report = retirement_preview(args.snapshot_dir, args.retirement_evidence)
