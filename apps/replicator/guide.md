@@ -1,4 +1,27 @@
-# Hand off an orchestrator session
+# Replicator
+
+## Restart after a harness update
+
+Run `replicator restart --session SESSION_ID` from a regular terminal for an authorized local Claude Code or Codex session already running in CMUX.
+Use `replicator restart --help` for the command and `--state-dir PATH` to select a private record directory.
+The session keeps its existing launcher, worktree, and native session ID.
+
+1. Replicator verifies the exact native owner and recorded resume binding.
+   It waits for an idle turn and empty composer.
+2. It records child agent metadata separately from OS tool processes.
+   The Claude adapter stops observed logical subagents through the native task panel.
+3. It waits for graceful exit and cleans up any residual process that still matches the captured identity.
+   It resumes the same ID in a new tab in the original workspace and verifies the resumed native binding.
+4. It submits a prompt containing the captured child metadata and asks the resumed owner to check existing Starfleet enrollments and continue supported work.
+
+The printed private result path tracks progress after the command returns.
+A hold or refusal stops the sequence without forcing input or retrying.
+Inspect the recorded phase and new tab, if one exists, before trying again.
+Same-ID resume can change a native generation or surface.
+Use the [relocation checklist](relocate-session.md) for exact-owner enrollment recovery.
+Replicator does not apply custody transfers, recreate timers, or replay interrupted jobs.
+
+## Hand off an orchestrator session
 
 Use this checklist for an authorized handoff.
 Keep the handoff in the existing private checkpoint or packet.
