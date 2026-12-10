@@ -653,6 +653,50 @@ else:
         self.assertIn('55.0%', self.event(name='PostToolUse', harness='claude', env={
             'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE': ''}).stdout)
 
+    def test_claude_pre_2_1_132_prefers_raw_full_window_percentage_to_cumulative_totals(self):
+        session = 'cumulative-legacy'
+        self.enroll('claude', session)
+        self.save('claude', session)
+        self.event(source='startup', harness='claude', session=session)
+        self.claude_statusline(session, version='2.1.131', context_window={
+            'used_percentage': 20, 'total_input_tokens': 120000,
+            'context_window_size': 200000,
+            'current_usage': {'input_tokens': 40000, 'output_tokens': 500,
+                              'cache_creation_input_tokens': 0,
+                              'cache_read_input_tokens': 0}})
+        low = json.loads(self.command('checkpoint-status', 'claude', session).stdout)['claude_pressure']
+        self.assertEqual(low['pressure_basis'], 'legacy_full_window_percentage')
+        self.assertEqual(low['normalized_used_percentage'], 20)
+        self.assertIsNone(low['total_input_tokens'])
+        self.assertEqual(self.event(name='PostToolUse', harness='claude', session=session, env={
+            'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE': ''}).stdout, '')
+
+        self.claude_statusline(session, version='2.1.131', context_window={
+            'used_percentage': 55, 'total_input_tokens': 185000,
+            'context_window_size': 200000,
+            'current_usage': {'input_tokens': 110000, 'output_tokens': 500,
+                              'cache_creation_input_tokens': 0,
+                              'cache_read_input_tokens': 0}})
+        high = json.loads(self.command('checkpoint-status', 'claude', session).stdout)['claude_pressure']
+        self.assertEqual(high['normalized_used_percentage'], 55)
+        self.assertIn('55.0%', self.event(name='PostToolUse', harness='claude', session=session, env={
+            'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE': ''}).stdout)
+
+        self.claude_statusline(session, version='2.1.131', context_window={
+            'total_input_tokens': 185000, 'context_window_size': 200000})
+        missing = json.loads(self.command('checkpoint-status', 'claude', session).stdout)['claude_pressure']
+        self.assertEqual(missing['sample_state'], 'unavailable')
+        self.assertEqual(self.event(name='PostToolUse', harness='claude', session=session, env={
+            'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE': ''}).stdout, '')
+
+        self.claude_statusline(session, version='2.1.131', context_window={
+            'used_percentage': 99, 'total_input_tokens': 0,
+            'context_window_size': 200000})
+        reset = json.loads(self.command('checkpoint-status', 'claude', session).stdout)['claude_pressure']
+        self.assertEqual(reset['sample_state'], 'unavailable')
+        self.assertEqual(self.event(name='PostToolUse', harness='claude', session=session, env={
+            'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE': ''}).stdout, '')
+
     def test_claude_lower_cap_estimate_is_visible_without_moving_warning_policy(self):
         session = 'lower-cap'
         self.enroll('claude', session)
@@ -792,6 +836,91 @@ else:
         self.assertIn('compaction boundary', status['claude_pressure']['reason'])
         self.assertEqual(self.event(name='PostToolUse', harness='claude', env={
             'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE': ''}).stdout, '')
+
+    def test_claude_transcript_only_boundary_invalidates_pressure_before_warning(self):
+        self.enroll('claude')
+        self.save('claude')
+        self.event(source='startup', harness='claude')
+        self.claude_statusline(context_window={'used_percentage': 92,
+                                               'total_input_tokens': 550000,
+                                               'context_window_size': 1000000})
+        before = json.loads(self.command('checkpoint-status', 'claude').stdout)
+        before_usage = json.loads((Path(before['checkpoint_path']).parent / 'state.json').read_text())['usage']
+        self.append({'type': 'system', 'subtype': 'compact_boundary'})
+        warning = self.event(name='PostToolUse', harness='claude', env={
+            'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE': ''}).stdout
+        after = json.loads(self.command('checkpoint-status', 'claude').stdout)
+        after_usage = json.loads((Path(after['checkpoint_path']).parent / 'state.json').read_text())['usage']
+        self.assertEqual(after['observed_generation'], 1)
+        self.assertEqual(after['claude_pressure']['sample_state'], 'unavailable')
+        self.assertIn('compaction boundary', after['claude_pressure']['reason'])
+        self.assertEqual(after_usage['observed_generation'], 1)
+        self.assertNotEqual(after_usage['timestamp'], before_usage['timestamp'])
+        self.assertNotIn('compaction imminent', warning)
+
+        self.claude_statusline(context_window={'used_percentage': 92,
+                                               'total_input_tokens': 550000,
+                                               'context_window_size': 1000000})
+        fresh = self.event(name='PostToolUse', harness='claude', env={
+            'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE': ''}).stdout
+        self.assertIn('compaction imminent', fresh)
+
+    def test_claude_pending_boundary_preserves_fresh_sample_without_duplicate_warning(self):
+        self.enroll('claude')
+        self.save('claude')
+        self.event(source='startup', harness='claude')
+        self.claude_statusline(context_window={'used_percentage': 92,
+                                               'total_input_tokens': 550000,
+                                               'context_window_size': 1000000})
+        self.event(name='SessionStart', harness='claude', source='compact')
+        after_compact = json.loads(self.command('checkpoint-status', 'claude').stdout)
+        self.assertEqual(after_compact['claude_pressure']['sample_state'], 'unavailable')
+
+        self.claude_statusline(context_window={'used_percentage': 92,
+                                               'total_input_tokens': 550000,
+                                               'context_window_size': 1000000})
+        before_boundary = self.event(name='PostToolUse', harness='claude', env={
+            'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE': ''}).stdout
+        self.assertIn('compaction imminent', before_boundary)
+        pending = json.loads(self.command('checkpoint-status', 'claude').stdout)
+        pending_usage = json.loads((Path(pending['checkpoint_path']).parent / 'state.json').read_text())['usage']
+        self.assertEqual(pending['observed_generation'], 0)
+        self.assertTrue(pending['pending_compact_boundary'])
+        self.assertEqual(pending_usage['observed_generation'], 1)
+
+        self.append({'type': 'system', 'subtype': 'compact_boundary'})
+        after_boundary = self.event(name='PostToolUse', harness='claude', env={
+            'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE': ''}).stdout
+        confirmed = json.loads(self.command('checkpoint-status', 'claude').stdout)
+        confirmed_usage = json.loads((Path(confirmed['checkpoint_path']).parent / 'state.json').read_text())['usage']
+        self.assertEqual(confirmed['observed_generation'], 1)
+        self.assertEqual(confirmed['claude_pressure']['sample_state'], 'available')
+        self.assertEqual(confirmed_usage['observed_generation'], 1)
+        self.assertNotIn('compaction imminent', after_boundary)
+
+    def test_claude_expired_cached_override_is_not_renewed_by_unavailable_sample(self):
+        self.enroll('claude')
+        self.save('claude')
+        self.event(source='startup', harness='claude')
+        self.claude_statusline(context_window={'used_percentage': 33,
+                                               'total_input_tokens': 200000,
+                                               'context_window_size': 1000000},
+                               env={'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE': '70'})
+        status = json.loads(self.command('checkpoint-status', 'claude').stdout)
+        state_path = Path(status['checkpoint_path']).parent / 'state.json'
+        state = json.loads(state_path.read_text())
+        old_timestamp = state['usage']['timestamp'] - 301
+        state['usage']['timestamp'] = old_timestamp
+        state['usage']['compact_at_timestamp'] = old_timestamp
+        state_path.write_text(json.dumps(state))
+
+        start = self.event(name='SessionStart', harness='claude', source='compact').stdout
+        after = json.loads(state_path.read_text())['usage']
+        context = json.loads(start)['hookSpecificOutput']['additionalContext']
+        self.assertEqual(after['sample_state'], 'unavailable')
+        self.assertEqual(after['compact_at'], 70)
+        self.assertEqual(after['compact_at_timestamp'], old_timestamp)
+        self.assertNotIn('runtime threshold is 70.0%', context)
 
     def test_claude_legacy_cached_percentage_is_unknown_until_refreshed(self):
         self.enroll('claude')

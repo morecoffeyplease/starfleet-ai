@@ -43,6 +43,7 @@ OPENCODE_PRESSURE_REASONS = {
     "auto_compaction_disabled", "new_generation", "checkpoint_disabled",
 }
 CLAUDE_FULL_WINDOW_PERCENTAGE_VERSION = (2, 1, 336)
+CLAUDE_CUMULATIVE_TOTALS_VERSION = (2, 1, 132)
 CLAUDE_USAGE_SCHEMA = 2
 SNAPSHOT_PRUNING = (
     "Refresh this as a current snapshot. "
@@ -1356,6 +1357,17 @@ def _load_state(ci, root, gitdir, harness, session):
         if (isinstance(percentage, bool) or not isinstance(percentage, (int, float))
                 or not math.isfinite(percentage)):
             raise ValueError("checkpoint usage metadata is invalid")
+        sample_generation = usage.get("observed_generation")
+        if (sample_generation is not None and
+                (isinstance(sample_generation, bool) or not isinstance(sample_generation, int)
+                 or sample_generation < 0)):
+            raise ValueError("checkpoint usage generation is invalid")
+        compact_at_timestamp = usage.get("compact_at_timestamp")
+        if (compact_at_timestamp is not None and
+                (isinstance(compact_at_timestamp, bool)
+                 or not isinstance(compact_at_timestamp, (int, float))
+                 or not math.isfinite(compact_at_timestamp))):
+            raise ValueError("checkpoint runtime threshold timestamp is invalid")
     idle_minutes = state.get("idle_warning_minutes", 0)
     if type(idle_minutes) not in (int, float) or not 0 <= idle_minutes <= 1440:
         raise ValueError("checkpoint idle warning duration is invalid")
@@ -2024,20 +2036,36 @@ def _claude_number(value, *, integer=False, positive=False):
     return int(value) if integer else float(value)
 
 
-def _empty_claude_usage(reason, compact_at=None):
+def _claude_cached_compact_at(usage):
+    if not isinstance(usage, dict):
+        return None, None
+    compact_at = usage.get("compact_at")
+    timestamp = usage.get("compact_at_timestamp")
+    if timestamp is None and usage.get("sample_state") != "unavailable":
+        timestamp = usage.get("timestamp")
+    return compact_at, timestamp
+
+
+def _empty_claude_usage(reason, compact_at=None, *, compact_at_timestamp=None,
+                        observed_generation=None):
     # Older runtimes require a numeric percentage when usage metadata is present.
     return {"sample_schema": CLAUDE_USAGE_SCHEMA, "sample_state": "unavailable",
             "timestamp": time.time(), "used_percentage": 0, "basis": None,
             "reported_used_percentage": None, "reported_percentage_basis": "unknown",
             "total_input_tokens": None, "context_window_size": None,
             "estimated_reported_window_tokens": None, "version": None,
-            "model": None, "compact_at": compact_at, "reason": reason}
+            "model": None, "compact_at": compact_at,
+            "compact_at_timestamp": compact_at_timestamp if compact_at is not None else None,
+            "observed_generation": observed_generation, "reason": reason}
 
 
-def _claude_usage_sample(payload, compact_at):
+def _claude_usage_sample(payload, compact_at, observed_generation):
     window = payload.get("context_window")
     window = window if isinstance(window, dict) else {}
-    sample = _empty_claude_usage("context-window telemetry is unavailable", compact_at)
+    compact_at_timestamp = time.time() if compact_at is not None else None
+    sample = _empty_claude_usage("context-window telemetry is unavailable", compact_at,
+                                 compact_at_timestamp=compact_at_timestamp,
+                                 observed_generation=observed_generation)
     version = _claude_version(payload)
     sample["version"] = payload.get("version") if isinstance(payload.get("version"), str) else None
     model = payload.get("model")
@@ -2048,6 +2076,7 @@ def _claude_usage_sample(payload, compact_at):
     raw = _claude_number(raw_value, positive=False)
     if raw is not None and raw <= 100:
         sample["reported_used_percentage"] = raw
+    reported = sample["reported_used_percentage"]
 
     if "current_usage" in window:
         current = window.get("current_usage")
@@ -2066,6 +2095,14 @@ def _claude_usage_sample(payload, compact_at):
     size = _claude_number(window.get("context_window_size"), integer=True, positive=True)
     if total == 0:
         sample["reason"] = "full-window input tokens are zero after startup or compaction"
+        return sample
+    if version is not None and version < CLAUDE_CUMULATIVE_TOTALS_VERSION:
+        if reported is None:
+            sample["reason"] = "a valid full-window percentage is required because token totals are cumulative"
+            return sample
+        sample.update({"sample_state": "available", "basis": "legacy_full_window_percentage",
+                       "used_percentage": reported, "reported_percentage_basis": "legacy_full_window",
+                       "reason": None})
         return sample
     if total is not None and size is not None:
         try:
@@ -2105,7 +2142,6 @@ def _claude_usage_sample(payload, compact_at):
     elif total is None:
         sample["reason"] = "total_input_tokens is malformed or unavailable"
 
-    reported = sample["reported_used_percentage"]
     if reported is None:
         return sample
     if version is not None and version < CLAUDE_FULL_WINDOW_PERCENTAGE_VERSION:
@@ -2131,6 +2167,12 @@ def _usage(state, harness, payload, transcript, identity):
         cached = state.get("usage")
         if isinstance(cached, dict):
             age = now - cached.get("timestamp", 0)
+            sample_generation = cached.get("observed_generation")
+            expected_generation = state.get("observed_generation", 0) + (
+                1 if state.get("pending_compact_boundary") else 0)
+            if ((sample_generation is not None and sample_generation != expected_generation)
+                    or state.get("pending_compact_boundary") and sample_generation is None):
+                return None
             if (cached.get("sample_schema") == CLAUDE_USAGE_SCHEMA
                     and cached.get("sample_state") == "available"
                     and cached.get("basis") in ("full_window_tokens", "legacy_full_window_percentage",
@@ -2263,12 +2305,6 @@ def event(ci, root, gitdir, harness, payload):
             _, state = _load_state(ci, root, gitdir, harness, session)
             if not state.get("enabled"):
                 return ""
-            if name == "SessionStart" and payload.get("source") == "compact" and harness == "claude":
-                cached = state.get("usage")
-                cached_compact = cached.get("compact_at") if isinstance(cached, dict) else None
-                state["usage"] = _empty_claude_usage(
-                    "compaction boundary observed; waiting for a fresh statusline sample", cached_compact)
-                _write_json(state_path, state, ci)
             prompt = payload.get("prompt")
             if (name == "UserPromptSubmit" and isinstance(prompt, str) and prompt.strip()
                     and not _is_timer_wake(prompt)):
@@ -2351,6 +2387,36 @@ def event(ci, root, gitdir, harness, payload):
                 # A duplicate hook is indistinguishable without new provenance.
                 state["pending_compact_boundary"] = True
             _write_json(state_path, state, ci)
+            pending_boundary_confirmed = False
+            if pending_boundary_before and generation_delta == 1 and not state.get("generation_uncertain"):
+                recovery_before = _validate_recovery_state(state)
+                precompact_identity = _precompact_capture_identity(state)
+                new_precompact_capture = (precompact_identity is not None
+                                          and precompact_identity != state.get("recovery_precompact_identity"))
+                pending_boundary_confirmed = (
+                    not new_precompact_capture and
+                    recovery_before.get("freshness_reason") ==
+                    "the latest compaction boundary is pending or may be a duplicate recovery event")
+            if harness == "claude":
+                cached = state.get("usage")
+                if name == "SessionStart" and payload.get("source") == "compact":
+                    cached_compact, cached_compact_timestamp = _claude_cached_compact_at(cached)
+                    sample_generation = state["observed_generation"] + (
+                        1 if state.get("pending_compact_boundary") else 0)
+                    state["usage"] = _empty_claude_usage(
+                        "compaction boundary observed; waiting for a fresh statusline sample",
+                        cached_compact, compact_at_timestamp=cached_compact_timestamp,
+                        observed_generation=sample_generation)
+                    _write_json(state_path, state, ci)
+                elif generation_changed:
+                    sample_generation = cached.get("observed_generation") if isinstance(cached, dict) else None
+                    if not pending_boundary_confirmed or sample_generation != state["observed_generation"]:
+                        cached_compact, cached_compact_timestamp = _claude_cached_compact_at(cached)
+                        state["usage"] = _empty_claude_usage(
+                            "compaction boundary observed; waiting for a fresh statusline sample",
+                            cached_compact, compact_at_timestamp=cached_compact_timestamp,
+                            observed_generation=state["observed_generation"])
+                        _write_json(state_path, state, ci)
             if name == "SessionStart" and payload.get("source") == "compact":
                 correlation = _digest(json.dumps([session, state.get("transcript"),
                                                  state.get("observed_generation")], sort_keys=True).encode())
@@ -2423,14 +2489,23 @@ def event(ci, root, gitdir, harness, payload):
                             _generation_text(state) + " " +
                             "This records the reviewed draft, not verification of its claims or new authority.")
             usage = _usage(state, harness, payload, transcript, identity)
+            pressure_generation = state.get("observed_generation", 0)
+            if harness == "claude" and usage is not None:
+                cached = state.get("usage")
+                sample_generation = cached.get("observed_generation") if isinstance(cached, dict) else None
+                if isinstance(sample_generation, int) and not isinstance(sample_generation, bool):
+                    pressure_generation = sample_generation
             compact = state["compact_at"]
             threshold_source = state.get("threshold_source", "operator configuration")
             if harness == "claude":
                 override = os.environ.get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE")
                 cached = state.get("usage")
-                if (not override and isinstance(cached, dict)
-                        and 0 <= time.time() - cached.get("timestamp", 0) <= 300):
-                    override = cached.get("compact_at")
+                cached_compact, cached_compact_timestamp = _claude_cached_compact_at(cached)
+                if (not override and cached_compact is not None
+                        and isinstance(cached_compact_timestamp, (int, float))
+                        and not isinstance(cached_compact_timestamp, bool)
+                        and 0 <= time.time() - cached_compact_timestamp <= 300):
+                    override = cached_compact
                 if override:
                     try:
                         compact = float(override)
@@ -2497,8 +2572,8 @@ def event(ci, root, gitdir, harness, payload):
                 _write_json(state_path, state, ci)
             if (name in ("PostToolUse", "UserPromptSubmit") and state.get("reminders")
                     and usage is not None and usage >= threshold
-                    and state.get("reminded_generation") != state.get("observed_generation")):
-                state["reminded_generation"] = state.get("observed_generation")
+                    and state.get("reminded_generation") != pressure_generation):
+                state["reminded_generation"] = pressure_generation
                 event_key = str(uuid.uuid4())
                 state["pending_warning_correlation"] = event_key
                 _record(ci, root, state, "reminder.eligible", "eligible", event_key,
@@ -2875,7 +2950,9 @@ def statusline(ci, harness, payload):
                         _validate_settings(compact_at, state["lead_points"])
                     except (ValueError, TypeError):
                         compact_at = None
-                state["usage"] = _claude_usage_sample(payload, compact_at)
+                sample_generation = state.get("observed_generation", 0) + (
+                    1 if state.get("pending_compact_boundary") else 0)
+                state["usage"] = _claude_usage_sample(payload, compact_at, sample_generation)
                 _write_json(path, state, ci)
     except (OSError, ValueError, TypeError, KeyError):
         return None
