@@ -36,6 +36,7 @@ INBOX_RECEIPT_READINESS = "inbox_receipt"
 CMUX_READINESS_POLICIES = frozenset((NATIVE_PROMPT_READINESS, NATIVE_QUEUE_READINESS,
                                     DISCORD_REPLY_READINESS, INBOX_RECEIPT_READINESS))
 CODEX_QUEUE_TRANSPORT = "codex_queue"
+DEFAULT_BUSY_ESCALATION_AFTER = 3 * 60 * 60
 CLAUDE_QUEUE_TRANSPORT = "claude_cmux_queue"
 CLAUDE_QUEUE_SENDER = "hailing-frequencies"
 SUPPORTED_DELIVERY_TRANSPORTS = frozenset(("cmux", CODEX_QUEUE_TRANSPORT, CLAUDE_QUEUE_TRANSPORT))
@@ -429,6 +430,43 @@ class Cmux:
         require(len(matches) == 1, "Exact session activity is unavailable or ambiguous")
         return {"state": matches[0].get("state"), "last_activity_at": matches[0].get("last_activity_at")}
 
+    def active_codex_turn(self, target):
+        if self.activity(target)["state"] != "working":
+            return None
+        record = self.hook_record(target)
+        if (record.get("startedAt") != target["started_at"]
+                or record.get("turnSettled") is not False):
+            return None
+        turn = record.get("activePromptTurnId")
+        return turn if isinstance(turn, str) and 0 < len(turn) <= 128 else None
+
+    def hook_record(self, target, records=None):
+        if records is None:
+            path = self.hook_directory / (target["harness"] + "-hook-sessions.json")
+            records = json.loads(_read_private_file(str(path), "native hook store", 2 * 1024 * 1024))["sessions"]
+        record = next((value for session, value in records.items()
+                       if session.upper() == target["session"]), {})
+        if (str(record.get("surfaceId", "")).upper() == target["surface"]
+                and str(record.get("workspaceId", "")).upper() == target["workspace"]):
+            return record
+        return {}
+
+    def terminal_inventory(self):
+        snapshot = self.command("--id-format", "both", "tree", "--all")
+        windows = snapshot["windows"]
+        require(isinstance(windows, list) and bool(windows), "CMUX terminal inventory is unavailable")
+        surfaces = set()
+        for window in windows:
+            workspaces = window["workspaces"]
+            require(len(workspaces) == window["workspace_count"], "CMUX workspace inventory is incomplete")
+            for workspace in workspaces:
+                for pane in workspace["panes"]:
+                    panels = pane["surfaces"]
+                    require(len(panels) == pane["surface_count"], "CMUX surface inventory is incomplete")
+                    surfaces.update(identity(panel["id"]) for panel in panels)
+        require(bool(surfaces), "CMUX terminal inventory is empty")
+        return surfaces
+
     def idle_attention_ready(self, target):
         if self.activity(target)["state"] != "idle":
             return False
@@ -794,6 +832,9 @@ class Monitor:
             require(type(value.get(key)) in (int, float) and math.isfinite(value[key]) and value[key] > 0,
                     f"Invalid {key}")
         require(value["escalate_after"] >= value["remind_after"], "Escalation precedes reminder")
+        ceiling = value.get("busy_escalation_after", DEFAULT_BUSY_ESCALATION_AFTER)
+        require(type(ceiling) in (int, float) and math.isfinite(ceiling) and ceiling > 0,
+                "Invalid busy_escalation_after")
         require(value["interval"] >= 5, "Interval must be at least 5 seconds")
         require(isinstance(value.get("targets"), list), "Targets must be an array")
         surfaces, sessions = set(), set()
@@ -866,6 +907,9 @@ class Monitor:
         db.execute("PRAGMA synchronous=FULL")
         db.execute("CREATE TABLE IF NOT EXISTS attempts (session TEXT, message TEXT, kind TEXT, at REAL, outcome TEXT, PRIMARY KEY(session,message,kind))")
         db.execute("CREATE TABLE IF NOT EXISTS batches (token TEXT PRIMARY KEY, session TEXT, at REAL, outcome TEXT, detail TEXT)")
+        db.execute("""CREATE TABLE IF NOT EXISTS codex_busy_turns (
+            session TEXT PRIMARY KEY, surface TEXT NOT NULL, workspace TEXT NOT NULL,
+            started_at REAL NOT NULL, turn TEXT NOT NULL, first_seen REAL NOT NULL)""")
         db.execute("CREATE TABLE IF NOT EXISTS acknowledgements (session TEXT, message TEXT, at REAL, evidence TEXT, PRIMARY KEY(session,message))")
         db.execute("CREATE TABLE IF NOT EXISTS attention_intents (session TEXT, started_at REAL, event_key TEXT, body_sha256 TEXT, outcome TEXT, attempted INTEGER, at REAL, detail TEXT, PRIMARY KEY(session,started_at,event_key))")
         db.execute("CREATE TABLE IF NOT EXISTS custody_adoption_operations (operation_id TEXT PRIMARY KEY, plan_json TEXT NOT NULL, plan_digest TEXT NOT NULL, approval_reference TEXT NOT NULL, state TEXT NOT NULL, accepted_owner_json TEXT, accepted_at REAL, apply_started_at REAL, last_error TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL)")
@@ -1711,6 +1755,30 @@ class Monitor:
         return {"token": token, "kind": kind, "outcome": outcome, "detail": detail,
                 "ids": ids, "_snapshot": snapshot}
 
+    def busy_escalation(self, db, target, now, ceiling):
+        if target.get("delivery_transport") != CODEX_QUEUE_TRANSPORT:
+            return None
+        try:
+            turn = self.cmux.active_codex_turn(target)
+        except (ValueError, OSError, TypeError, KeyError, subprocess.SubprocessError):
+            return None
+        if turn is None:
+            return None
+        owner = (target["session"], target["surface"], target["workspace"], target["started_at"], turn)
+        with db:
+            db.execute("""INSERT INTO codex_busy_turns VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session) DO UPDATE SET surface=excluded.surface, workspace=excluded.workspace,
+                started_at=excluded.started_at, turn=excluded.turn, first_seen=excluded.first_seen
+                WHERE (surface, workspace, started_at, turn) !=
+                      (excluded.surface, excluded.workspace, excluded.started_at, excluded.turn)""",
+                       (*owner, now))
+            first_seen = db.execute("SELECT first_seen FROM codex_busy_turns WHERE session=?",
+                                    (target["session"],)).fetchone()[0]
+        age = now - first_seen
+        if not 0 <= age < ceiling:
+            return None
+        return {"since": first_seen, "seconds": int(age), "ceiling_seconds": ceiling}
+
     def scan(self, send=False, only_sessions=None):
         now = self.clock()
         config = self.config()
@@ -1800,6 +1868,13 @@ class Monitor:
                         (target["session"], m["id"], kind)).fetchone()]
                     if not eligible:
                         continue
+                    if kind == "escalation":
+                        busy = self.busy_escalation(db, target, now, config.get(
+                            "busy_escalation_after", DEFAULT_BUSY_ESCALATION_AFTER))
+                        if busy is not None:
+                            result["escalation_hold"] = "busy_codex_turn"
+                            result["busy_turn"] = busy
+                            continue
                     last = db.execute("SELECT MAX(at) FROM attempts WHERE session=? AND kind=?",
                                       (target["session"], kind)).fetchone()[0]
                     if last is not None and now - last < config["cooldown"]:
@@ -2002,6 +2077,38 @@ def hailing_diagnostic_report(app, caller):
     return _common_diagnostic_report("ready", registration, worker, delivery)
 
 
+def missing_target_panes(app):
+    try:
+        if app.directory.is_symlink():
+            return {"state": "unavailable", "targets": []}
+        raw_config = _read_diagnostic_json(app.directory / "config.json")
+        if raw_config is None:
+            return {"state": "unavailable", "targets": []}
+        config = app.config(raw_config)
+        surfaces = app.cmux.terminal_inventory()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        return {"state": "unavailable", "targets": []}
+    by_harness = {}
+    missing = []
+    for target in config["targets"]:
+        if target["surface"] in surfaces:
+            continue
+        harness = target["harness"]
+        if harness in ("claude", "codex") and harness not in by_harness:
+            try:
+                path = app.cmux.hook_directory / (harness + "-hook-sessions.json")
+                by_harness[harness] = json.loads(_read_private_file(
+                    str(path), "native hook store", 2 * 1024 * 1024))["sessions"]
+            except (OSError, ValueError, KeyError, TypeError):
+                by_harness[harness] = {}
+        record = app.cmux.hook_record(target, by_harness.get(harness, {}))
+        last = record.get("updatedAt") if record.get("startedAt") == target["started_at"] else None
+        missing.append({"label": target["label"], "session": target["session"],
+                        "surface": target["surface"],
+                        "last_activity_at": (last if type(last) in (int, float) and math.isfinite(last) else None)})
+    return {"state": "checked", "targets": missing}
+
+
 def temporal_diagnostic_report(app, caller):
     report = hailing_diagnostic_report(app, caller)
     checks = report["checks"]
@@ -2166,8 +2273,12 @@ def parser():
     init = sub.add_parser("init", help="Create private observe-only configuration")
     init.add_argument("--remind-after", type=float, default=300, help="Seconds (default 300)")
     init.add_argument("--escalate-after", type=float, default=900)
+    init.add_argument("--busy-escalation-after", type=float, default=DEFAULT_BUSY_ESCALATION_AFTER,
+                      help="Maximum seconds to defer escalation for a continuously observed Codex turn")
     init.add_argument("--cooldown", type=float, default=600)
     init.add_argument("--interval", type=float, default=30)
+    policy = sub.add_parser("escalation-policy", help="Read or set the busy Codex escalation ceiling")
+    policy.add_argument("--busy-after", type=float, metavar="SECONDS")
     enroll = sub.add_parser("enroll", help="Explicitly enroll one exact currently bound session")
     enroll.add_argument("--surface", required=True)
     enroll.add_argument("--session", required=True)
@@ -2335,7 +2446,10 @@ def main(argv=None):
     if args.command == "doctor":
         caller = (read_starfleet_caller(getattr(sys.stdin, "buffer", sys.stdin))
                   if args.starfleet_json and not sys.stdin.isatty() else None)
-        return hailing_diagnostic_report(app, caller)
+        report = hailing_diagnostic_report(app, caller)
+        if not args.starfleet_json:
+            report["missing_target_panes"] = missing_target_panes(app)
+        return report
     if args.command == "attention-once":
         stream = getattr(sys.stdin, "buffer", sys.stdin)
         try:
@@ -2361,13 +2475,21 @@ def main(argv=None):
                                           os.environ.get("CMUX_SURFACE_ID"))
         except LockBusyError:
             return app.attention_result("held", False, "Hailing Frequencies state is busy", args.event_key)
+    if args.command == "escalation-policy":
+        with app.locked():
+            config = app.config()
+            if args.busy_after is not None:
+                config["busy_escalation_after"] = args.busy_after
+                atomic_json(app.directory / "config.json", app.config(config))
+            return {"busy_escalation_after": config.get(
+                "busy_escalation_after", DEFAULT_BUSY_ESCALATION_AFTER)}
     if args.command == "init":
         require(not app.directory.is_symlink(), "Refusing symlink state directory")
         app.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         with app.locked():
             require(not (app.directory / "config.json").exists(), "Configuration already exists")
             config = {"version": 1, "targets": [], "coordinator": None,
-                      **{k: getattr(args, k) for k in ("remind_after", "escalate_after", "cooldown", "interval")}}
+                      **{k: getattr(args, k) for k in ("remind_after", "escalate_after", "busy_escalation_after", "cooldown", "interval")}}
             # Validate without leaving an invalid initialized configuration.
             atomic_json(app.directory / "config.json", config)
             try:

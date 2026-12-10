@@ -236,6 +236,17 @@ To receive escalation prompts, designate one exact enrolled coordinator using `e
 Only one coordinator is selected in a state directory.
 With no coordinator, overdue escalation remains visible in local scan output and `status`.
 The coordinator gets the overdue source IDs and recipient identity; escalation itself grants no authority to act for that recipient.
+An opted-in `codex_queue` session with a verified active turn reports `busy_codex_turn` while coordinator escalation is deferred.
+The worker keeps queue reminders eligible and resumes normal escalation when Codex leaves that turn, when the turn evidence is unavailable, or after the ceiling.
+The ceiling defaults to 10,800 seconds from the first observation of that eligible turn.
+Use `hailing-frequencies escalation-policy` to read it or `hailing-frequencies escalation-policy --busy-after SECONDS` to change it with operator approval.
+The worker remembers the same turn across restarts, and a new turn starts a new allowance.
+
+Run plain `hailing-frequencies doctor` for the read-only `missing_target_panes` finding.
+It compares enrolled pane IDs with the current CMUX inventory and reports label, session, surface and last recorded hook activity when the exact generation supplies it.
+An unavailable or incomplete inventory leaves the finding unavailable.
+The finding identifies cleanup candidates and leaves existing enrollments and pending work intact.
+
 
 ## Observe, then send
 
