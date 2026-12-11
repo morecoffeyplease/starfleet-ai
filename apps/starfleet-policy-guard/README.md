@@ -39,6 +39,10 @@ Publishing version 2 marks only that PR and does not change the other PRs or the
 The exact current seat owner can separately run `adopt-scope-decisions-v2` from the immutable runtime recorded for that seat; adoption snapshots existing PR URLs as compatible and requires version 2 for PR URLs first bound later.
 PRs already recorded on that seat keep their current checks until each PR publishes its own version 2 attestation.
 The owner must publish an explicit no-deferral assessment or resolve each declared deferral or split with an exact current Discord reply and matching issue record.
+The existing per-PR publication retains its exact version 2 scope assessment, and packet handoff rechecks inherited items that the successor omits.
+An accepted repair batch cannot publish a pending split or a split paired with Tyler's `keep here` choice.
+Roadmap choices require `BACKLOG_CONFIG` or `backlog.config.json` to select the exact GitHub Project V2 and prove linked issue membership through read-only `gh` access.
+Other decisions and clean no-deferral assessments do not need Backlog configuration.
 Before recommending or dispatching a repair, use the [triage guidance](guide.md#triage-findings) to decide which findings belong in the batch.
 New repair-batch publications require a structured assessment of the existing attempts, deciding evidence, dispositions, applicable rules and any required approval evidence.
 After a reviewed source upgrade, an existing repair publication remains usable only while its packet and rendered body still match the exact current publication reference.

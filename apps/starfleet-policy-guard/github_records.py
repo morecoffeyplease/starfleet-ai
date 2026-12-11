@@ -8,6 +8,7 @@ import json
 import re
 import shutil
 import subprocess
+import time
 from urllib.parse import quote, urlsplit
 
 START = "<!-- starfleet-policy-guard:assessment:start -->"
@@ -65,6 +66,81 @@ def request(ref, method="GET", payload=None, *, executable=None, timeout=30):
         raise RecordError("GitHub returned a different record identity")
     value["body"] = value.get("body") or ""
     return value
+
+
+def project_v2_contains_issue(issue_ref, owner, number, executable, *, timeout=5):
+    query = """query PolicyGuardRoadmapMembership($owner: String!, $number: Int!, $after: String) {
+      owner: repositoryOwner(login: $owner) {
+        __typename
+        login
+        ... on Organization { projectV2(number: $number) {
+          id number items(first: 100, after: $after) {
+            nodes { content { __typename ... on Issue { number repository { nameWithOwner } } } }
+            pageInfo { hasNextPage endCursor }
+          }
+        } }
+        ... on User { projectV2(number: $number) {
+          id number items(first: 100, after: $after) {
+            nodes { content { __typename ... on Issue { number repository { nameWithOwner } } } }
+            pageInfo { hasNextPage endCursor }
+          }
+        } }
+      }
+    }"""
+    deadline = time.monotonic() + timeout
+    after = None
+    seen_cursors = set()
+    project_id = None
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RecordError("Roadmap membership read timed out")
+        ref = {"host": issue_ref["host"], "endpoint": "graphql"}
+        try:
+            response = api(ref, method="POST", payload={
+                "query": query,
+                "variables": {"owner": owner, "number": number, "after": after},
+            }, executable=executable, timeout=min(remaining, 3))
+        except subprocess.TimeoutExpired:
+            raise RecordError("Roadmap membership read timed out") from None
+        if not isinstance(response, dict) or response.get("errors"):
+            raise RecordError("GitHub could not read the configured Project V2")
+        data = response.get("data")
+        owner_record = data.get("owner") if isinstance(data, dict) else None
+        if not isinstance(owner_record, dict):
+            raise RecordError("Configured project owner is unavailable to the authenticated GitHub session")
+        owner_type = owner_record.get("__typename")
+        if owner_type not in ("Organization", "User") or str(owner_record.get("login", "")).casefold() != owner.casefold():
+            raise RecordError("Configured project owner must resolve to the exact GitHub User or Organization")
+        project = owner_record.get("projectV2")
+        if (not isinstance(project, dict) or type(project.get("number")) is not int or
+                project["number"] != number or not isinstance(project.get("id"), str) or
+                not project["id"]):
+            raise RecordError("Configured owner and number did not resolve to the selected GitHub Project V2")
+        if project_id is not None and project["id"] != project_id:
+            raise RecordError("GitHub returned a different project while reading roadmap membership")
+        project_id = project["id"]
+        connection = project.get("items")
+        if not isinstance(connection, dict) or not isinstance(connection.get("nodes"), list):
+            raise RecordError("Configured GitHub Project V2 returned an incomplete membership page")
+        for item in connection["nodes"]:
+            content = item.get("content") if isinstance(item, dict) else None
+            repository = content.get("repository") if isinstance(content, dict) else None
+            if (isinstance(content, dict) and content.get("__typename") == "Issue" and
+                    type(content.get("number")) is int and content["number"] == issue_ref["number"] and
+                    isinstance(repository, dict) and
+                    str(repository.get("nameWithOwner", "")).casefold() == issue_ref["repo"].casefold()):
+                return True
+        page_info = connection.get("pageInfo")
+        if not isinstance(page_info, dict) or type(page_info.get("hasNextPage")) is not bool:
+            raise RecordError("Configured GitHub Project V2 returned incomplete pagination data")
+        if not page_info["hasNextPage"]:
+            return False
+        cursor = page_info.get("endCursor")
+        if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
+            raise RecordError("Configured GitHub Project V2 returned an invalid pagination cursor")
+        seen_cursors.add(cursor)
+        after = cursor
 
 
 def comment_reference(comment_url, pr_url):

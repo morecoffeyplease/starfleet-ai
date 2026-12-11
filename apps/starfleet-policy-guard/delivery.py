@@ -467,6 +467,11 @@ def validate_scope_assessment(assessment, issue_ref, pr_url, stage, repair_asses
         raise ValueError('scope_assessment must match every defer or split out in repair_assessment exactly')
     for finding in findings:
         related = repaired.get(finding['finding_ref'])
+        if (related is not None and related['disposition'] == 'split out' and
+                finding.get('decision') == 'keep here'):
+            raise ValueError(
+                'Tyler chose keep here for an item declared split out. Keep the work in this PR and remove the split '
+                'from the accepted repair batch before rendering or starting it')
         if related is not None and finding['engineering_evidence_ref'] != related['deciding_evidence_ref']:
             raise ValueError('scope_assessment engineering evidence must match its repair assessment finding')
     if repair_assessment is not None and approved and any(
@@ -706,6 +711,15 @@ def render_guidance_attestation(packet, directory, pr_url, stage, report=None, r
     scope_section = None
     scope_proposal = None
     if record['version'] == 2:
+        repair_assessment = record.get('repair_assessment')
+        if (stage == 'repair_batch' and repair_assessment is not None and
+                any(item['disposition'] == 'split out' for item in repair_assessment['findings'])):
+            scope_state = validate_scope_assessment(
+                scope, record['issue_ref'], pr_url, stage, repair_assessment)
+            if not scope_state['approved']:
+                raise ValueError(
+                    'A pending split cannot be rendered as an accepted repair batch. Publish the scope assessment, '
+                    'wait for Tyler to choose a matching disposition, update the linked issue, then render the batch')
         scope_proposal = scope_proposal_body(scope, record['issue_ref'], pr_url)
         digest = scope_proposal_digest(scope, record['issue_ref'], pr_url) if scope['findings'] else None
         scope_lines = ['## Product scope impact']

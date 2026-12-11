@@ -343,6 +343,13 @@ For `keep here` or `accept risk`, use the current PR issue.
 For `new PR` or `roadmap`, use the matching open issue and preserve its next action or acceptance criteria.
 For a roadmap choice, keep the decision and next action in the assigned work issue and use the existing roadmap process when placement is directed.
 Policy Guard reads the issue record but does not create an issue or change roadmap placement.
+For a roadmap choice, set `BACKLOG_CONFIG` to the instance's Backlog config or add `backlog.config.json` to the worktree.
+The config must select the exact GitHub Project V2 with `project.owner` and `project.number`.
+Policy Guard uses the captured `gh` client to confirm that the owner resolves to the selected GitHub User or Organization and that the linked issue appears in the project's paginated issue membership.
+The configured GitHub operator needs read access to the project and issue repository.
+If the config, project read, or membership proof is unavailable, ready and merge remain held with the next check.
+Ask the Fleet Coordinator to verify placement through Backlog because Policy Guard does not write roadmap fields.
+Non-roadmap choices and clean no-deferral assessments do not need Backlog configuration.
 For `accept risk`, record a plain-language `Risk accepted:` line.
 Each issue must contain this block for its matching item, where the digest is the proposal digest and the index is one-based.
 
@@ -359,6 +366,10 @@ For a mixed repair batch, `scope_assessment.findings` must match every `defer` a
 Keep `approval_required: false` and `approval_evidence_ref: null` for a pending split.
 The accepted repair-batch start check refuses a split while Tyler's exact decision is pending and reads the linked issue records before it records the accepted batch.
 After Tyler approves a split, set `approval_required: true` and make `approval_evidence_ref` the exact Discord decision message link.
+Keep a pending split discussion in the `scope_assessment` stage.
+Policy Guard refuses to render a repair batch as accepted until each declared split has a decision and matching issue record.
+A `keep here` decision conflicts with a `split out` repair instruction, so keep the work in this PR and remove the split from the batch before rendering it again.
+The renderer checks this choice match, and the start check verifies the exact current Discord reply and linked issue records.
 Do not put deferred-only work into a repair batch or dispatch it as a new repair.
 After the decision and issue updates are recorded, record the packet, render and publish a new exact PR attestation, then run `attestation-start-check` again.
 On every covered ready and merge action, Policy Guard re-reads the exact proposal and direct Tyler reply through `discord-watch scope-decision`, then reads each linked issue through the captured authenticated GitHub CLI.
@@ -366,6 +377,12 @@ It refuses missing, edited, substituted, stale, incorrectly authored or supersed
 The check ignores an unrelated later note, but a later direct reply from the configured operator to the same proposal supersedes the decision and requires a fresh attestation.
 If Tyler chooses `keep here`, ready and merge remain held until the item is finished, the current assessment and report are updated, and a new attestation is published.
 The check does not store or print Discord message bodies.
+The version 2 scope assessment is retained with its exact per-PR publication reference.
+On packet handoff, Policy Guard reads the exact inherited PR comment and rechecks any approved item that the successor omits against its current Discord reply and linked issue record.
+An omitted pending item or `keep here` item remains held until the successor carries it forward with current evidence or the approved work is complete.
+Older version 2 publications are recovered from an exact predecessor packet when available.
+If the exact assessment is unavailable, the successor must preserve the published proposal in its current packet and record a current decision before handoff acceptance can pass.
+Version 1 publications and version 2 no-deferral handoffs keep their existing path and do not require Discord or Backlog configuration.
 Version 2 requires a Discord Watch launcher that supports `scope-decision`; update Discord Watch through its supported installer before adopting version 2.
 An existing version 1 PR remains on its prior checks until its owner opts in for that PR through the existing publication check.
 

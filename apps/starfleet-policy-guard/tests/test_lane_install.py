@@ -66,9 +66,17 @@ class LaneInstallTest(unittest.TestCase):
         binary.write_text('#!' + sys.executable + '\nimport json,os,sys,time\nfrom pathlib import Path\nfrom urllib.parse import parse_qs,unquote,urlsplit\n'
                           'if sys.argv[1:2] == ["api"]:\n'
                           ' with open(os.environ["FAKE_LANE_API"],"a") as f:\n'
-                          '  f.write(json.dumps({"endpoint":sys.argv[-1]})+"\\n")\n'
+                          '  f.write(json.dumps({"endpoint":"graphql" if "graphql" in sys.argv else sys.argv[-1]})+"\\n")\n'
                           ' data=json.loads(Path(os.environ["FAKE_LANE_REMOTE"]).read_text())\n'
-                          ' if "/pulls?" in sys.argv[-1]:\n'
+                          ' if "graphql" in sys.argv:\n'
+                          '  request=json.loads(sys.stdin.read())\n'
+                          '  variables=request.get("variables", {})\n'
+                          '  if variables.get("owner") != data.get("graphql_owner") or variables.get("number") != data.get("graphql_number"): sys.exit(1)\n'
+                          '  cursor=variables.get("after")\n'
+                          '  pages=data.get("graphql_pages", [])\n'
+                          '  index=0 if cursor is None else int(cursor.rsplit("-",1)[-1])\n'
+                          '  print(json.dumps(pages[index]))\n'
+                          ' elif "/pulls?" in sys.argv[-1]:\n'
                           '  branch=parse_qs(urlsplit(sys.argv[-1]).query).get("head",[""])[0].split(":",1)[-1]\n'
                           '  rows=data["records"].values() if "records" in data else [data]\n'
                           '  print(json.dumps([row for row in rows if row.get("state")=="open" and row.get("head",{}).get("ref")==branch]))\n'
@@ -117,6 +125,89 @@ class LaneInstallTest(unittest.TestCase):
 
     def set_pattern_buffer_report(self, report):
         self.pattern_buffer_report_path.write_text(json.dumps(report) + '\n')
+
+    def scope_discord_env(self, owner_env):
+        folder = self.base / 'scope-discord-bin'
+        folder.mkdir(exist_ok=True)
+        watcher = folder / 'discord-watch'
+        watcher.write_text(
+            '#!' + sys.executable + '\n# starfleet-discord-watch:v1\n'
+            'import json,os,sys\n'
+            'with open(os.environ["FAKE_SCOPE_DISCORD_CALLS"],"a") as stream:\n'
+            ' stream.write(json.dumps(sys.argv[1:]) + "\\n")\n'
+            'args=sys.argv[2:]\n'
+            'values={args[index]:args[index+1] for index in range(0,len(args),2)}\n'
+            'status=os.environ.get("FAKE_SCOPE_DISCORD_STATUS","current")\n'
+            'print(json.dumps({"status":status,"thread":values["--thread"],'
+            '"proposal_message":values["--proposal"],"decision_message":values["--decision"],'
+            '"proposal_sha256":values["--proposal-sha256"],'
+            '"decision_sha256":values["--decision-sha256"]}))\n')
+        watcher.chmod(0o755)
+        calls = self.base / 'scope-discord-calls.jsonl'
+        return dict(owner_env, PATH=str(folder) + os.pathsep + owner_env['PATH'],
+                    FAKE_SCOPE_DISCORD_CALLS=str(calls))
+
+    def roadmap_config(self, owner='fixture-org', number=7):
+        config = json.loads((APP.parent / 'backlog' / 'config.example.json').read_text())
+        config['project'] = {'owner': owner, 'number': number}
+        path = self.base / 'backlog.config.json'
+        path.write_text(json.dumps(config))
+        return path
+
+    def set_project_pages(self, pages, *, owner='fixture-org', number=7):
+        self.remote['graphql_owner'] = owner
+        self.remote['graphql_number'] = number
+        self.remote['graphql_pages'] = pages
+        self.remote_path.write_text(json.dumps(self.remote))
+
+    def publish_scope_assessment(self, source, owner_env, scope, comment_id):
+        packet = json.loads(self.packet.read_text())
+        record = packet['guidance_attestation']
+        record.update(version=2, stage='scope_assessment', scope_assessment=scope)
+        for key in ('accepted_batch_ref', 'repair_history_ref', 'repair_assessment'):
+            record.pop(key, None)
+        self.packet.write_text(json.dumps(packet))
+        self.call_source(source, 'record', '--evidence', self.packet, env=owner_env)
+        rendered = json.loads(self.call_source(
+            source, 'attestation-render', '--evidence', self.packet,
+            '--stage', 'scope-assessment', '--format', 'json', env=owner_env).stdout)
+        comment_url = self.url + '#issuecomment-' + str(comment_id)
+        self.remote['comments'][str(comment_id)] = {
+            'id': comment_id, 'html_url': comment_url,
+            'issue_url': 'https://api.fixture.invalid/repos/starfleet/guard/issues/901',
+            'body': rendered['body'],
+        }
+        self.remote_path.write_text(json.dumps(self.remote))
+        started = self.call_source(
+            source, 'attestation-start-check', '--evidence', self.packet,
+            '--stage', 'scope-assessment', '--comment-url', comment_url, env=owner_env)
+        return packet, rendered, started
+
+    def publish_clean_v2_opening(self, source, owner_env, comment_id=2200):
+        packet = json.loads(self.packet.read_text())
+        record = packet['guidance_attestation']
+        record.update(version=2, stage='opening')
+        for key in ('accepted_batch_ref', 'repair_history_ref', 'repair_assessment'):
+            record.pop(key, None)
+        record['scope_assessment'] = {
+            'version': 1, 'proposal_message_ref': None, 'decision_message_ref': None, 'findings': [],
+        }
+        self.packet.write_text(json.dumps(packet))
+        self.call_source(source, 'record', '--evidence', self.packet, env=owner_env)
+        rendered = json.loads(self.call_source(
+            source, 'attestation-render', '--evidence', self.packet,
+            '--stage', 'opening', '--format', 'json', env=owner_env).stdout)
+        comment_url = self.url + '#issuecomment-' + str(comment_id)
+        self.remote['comments'][str(comment_id)] = {
+            'id': comment_id, 'html_url': comment_url,
+            'issue_url': 'https://api.fixture.invalid/repos/starfleet/guard/issues/901',
+            'body': rendered['body'],
+        }
+        self.remote_path.write_text(json.dumps(self.remote))
+        started = self.call_source(
+            source, 'attestation-start-check', '--evidence', self.packet,
+            '--stage', 'opening', '--comment-url', comment_url, env=owner_env)
+        return packet, started
 
     def required_reads_report(self, state='current', generation=3):
         entries = []
@@ -2002,6 +2093,146 @@ class LaneInstallTest(unittest.TestCase):
         self.assertIn('Required read changed', stale.stderr)
         self.assertFalse(self.forwarded.exists())
 
+    def test_pending_published_scope_cannot_be_omitted_from_packet_successor(self):
+        source, owner_a, _publication, _body = self.adopted_guidance_fixture('successor-pending-scope-omission')
+        issue_ref = 'https://fixture.invalid/starfleet/guard/issues/37'
+        finding = {
+            'finding_ref': issue_ref + '#finding-9',
+            'disposition': 'defer',
+            'unfinished': 'Offline export stays unfinished.',
+            'affected': 'People working without a network connection cannot export their results.',
+            'why_it_matters': 'They cannot complete the export task while disconnected.',
+            'severity': 3,
+            'severity_reason': 'It blocks one user group while the main online path still works.',
+            'engineering_evidence_ref': self.url + '#issuecomment-88',
+            'decision': None,
+            'record_ref': None,
+        }
+        scope = {'version': 1, 'proposal_message_ref': None, 'decision_message_ref': None,
+                 'findings': [finding]}
+        predecessor, _rendered, started = self.publish_scope_assessment(
+            source, owner_a, scope, 2101)
+        self.assertEqual(json.loads(started.stdout)['status'], 'published_attestation_current')
+        self.assertEqual(lane_runtime.read(self.repo)['guidance_attestation_ref']['scope_assessment'], {
+            'issue_ref': issue_ref, 'assessment': scope,
+        })
+
+        owner_b = dict(owner_a, CODEX_THREAD_ID='codex-pending-scope-successor')
+        self.call_source(source, 'rebind-owner', '--from-harness', 'codex',
+                         '--from-session', 'codex-fixture-thread', '--confirm-handoff', env=owner_b)
+        policy = json.loads((source / 'config/delivery-checklist.json').read_text())
+        policy['packet_successor_acceptance_repositories'] = ['fixture.invalid/starfleet/guard']
+        policy_path = self.base / 'pending-scope-policy.json'
+        policy_path.write_text(json.dumps(policy))
+        required = self.required_reads_report('current')
+        required['session_id'] = 'codex-pending-scope-successor'
+        self.set_pattern_buffer_report(required)
+
+        successor = copy.deepcopy(predecessor)
+        record = successor['guidance_attestation']
+        record.update(version=2, stage='opening')
+        for key in ('accepted_batch_ref', 'repair_history_ref', 'repair_assessment'):
+            record.pop(key, None)
+        record['scope_assessment'] = {
+            'version': 1, 'proposal_message_ref': None, 'decision_message_ref': None, 'findings': [],
+        }
+        successor['handoff_acceptance'] = {
+            'version': 1,
+            'owner': {'harness': 'codex', 'session_id': 'codex-pending-scope-successor'},
+            'from_owner': {'harness': 'codex', 'session_id': 'codex-fixture-thread'},
+            'candidate': self.head,
+            'summary': 'Accepted the current handoff.',
+            'repair_history_ref': 'Existing repair history.',
+            'scope_and_holds_ref': 'Existing scope and holds.',
+        }
+        self.packet.write_text(json.dumps(successor))
+        self.call_source(source, 'record', '--evidence', self.packet,
+                         '--policy', policy_path, env=owner_b)
+
+        for action in ('ready', 'merge'):
+            with self.subTest(action=action):
+                result = self.invoke_owner(owner_b, 'pr', action, self.url)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('A scope deferral is still waiting for Tyler', result.stderr)
+        self.assertFalse(self.forwarded.exists())
+
+    def test_omitted_approved_inherited_scope_is_rechecked_and_preserves_handoff(self):
+        source, owner_a, _publication, _body = self.adopted_guidance_fixture('successor-approved-scope-omission')
+        issue_ref = 'https://fixture.invalid/starfleet/guard/issues/37'
+        followup_ref = 'https://fixture.invalid/starfleet/guard/issues/42'
+        finding = {
+            'finding_ref': issue_ref + '#finding-10',
+            'disposition': 'defer',
+            'unfinished': 'Offline export stays unfinished.',
+            'affected': 'People working without a network connection cannot export their results.',
+            'why_it_matters': 'They cannot complete the export task while disconnected.',
+            'severity': 3,
+            'severity_reason': 'It blocks one user group while the main online path still works.',
+            'engineering_evidence_ref': self.url + '#issuecomment-89',
+            'decision': 'new PR',
+            'record_ref': followup_ref,
+        }
+        scope = {
+            'version': 1,
+            'proposal_message_ref': 'https://discord.com/channels/900/901/3101',
+            'decision_message_ref': 'https://discord.com/channels/900/901/3102',
+            'findings': [finding],
+        }
+        proposal_sha = delivery.scope_proposal_digest(scope, issue_ref, self.url)
+        self.remote['scope_issues'] = {'42': {
+            'html_url': followup_ref, 'state': 'open', 'body': '\n'.join((
+                'Existing follow-up issue body.',
+                delivery.scope_decision_record_marker(proposal_sha, 1),
+                'Finding: ' + finding['finding_ref'],
+                'Disposition: new PR',
+                'Known: The online export path works.',
+                'Unknown: Offline format requirements need confirmation.',
+                'Next action or acceptance criteria: Confirm the format and add an offline export path.',
+            )),
+        }}
+        self.remote_path.write_text(json.dumps(self.remote))
+        predecessor, _rendered, started = self.publish_scope_assessment(source, owner_a, scope, 2102)
+        self.assertEqual(json.loads(started.stdout)['status'], 'published_attestation_current')
+
+        owner_b = dict(owner_a, CODEX_THREAD_ID='codex-approved-scope-successor')
+        self.call_source(source, 'rebind-owner', '--from-harness', 'codex',
+                         '--from-session', 'codex-fixture-thread', '--confirm-handoff', env=owner_b)
+        policy = json.loads((source / 'config/delivery-checklist.json').read_text())
+        policy['packet_successor_acceptance_repositories'] = ['fixture.invalid/starfleet/guard']
+        policy_path = self.base / 'approved-scope-policy.json'
+        policy_path.write_text(json.dumps(policy))
+        required = self.required_reads_report('current')
+        required['session_id'] = 'codex-approved-scope-successor'
+        self.set_pattern_buffer_report(required)
+
+        successor = copy.deepcopy(predecessor)
+        record = successor['guidance_attestation']
+        record.update(version=2, stage='opening')
+        for key in ('accepted_batch_ref', 'repair_history_ref', 'repair_assessment'):
+            record.pop(key, None)
+        record['scope_assessment'] = {
+            'version': 1, 'proposal_message_ref': None, 'decision_message_ref': None, 'findings': [],
+        }
+        successor['handoff_acceptance'] = {
+            'version': 1,
+            'owner': {'harness': 'codex', 'session_id': 'codex-approved-scope-successor'},
+            'from_owner': {'harness': 'codex', 'session_id': 'codex-fixture-thread'},
+            'candidate': self.head,
+            'summary': 'Accepted the current handoff.',
+            'repair_history_ref': 'Existing repair history.',
+            'scope_and_holds_ref': 'Existing scope and holds.',
+        }
+        self.packet.write_text(json.dumps(successor))
+        self.call_source(source, 'record', '--evidence', self.packet,
+                         '--policy', policy_path, env=owner_b)
+        decision_owner = self.scope_discord_env(owner_b)
+
+        for action in ('ready', 'merge'):
+            with self.subTest(action=action):
+                result = self.invoke_owner(decision_owner, 'pr', action, self.url)
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.forwarded.read_text().splitlines()), 2)
+
     def test_successor_validation_reuses_exact_publications_across_two_handoffs(self):
         source, owner_a, first_publication, historical_body = self.adopted_guidance_fixture('successor-validation')
         seat_id = lane_runtime.read(self.repo)['seat_id']
@@ -2910,19 +3141,16 @@ class LaneInstallTest(unittest.TestCase):
         batch_record['repair_assessment'] = batch_assessment
         batch_path = self.base / 'pending-split-repair-batch.json'
         batch_path.write_text(json.dumps(batch_packet))
-        batch_render = self.call_source(
+        pending_batch_render = self.call_source(
             source, 'attestation-render', '--evidence', batch_path,
-            '--stage', 'repair-batch', '--format', 'json', env=owner_env)
-        batch_comment = self.url + '#issuecomment-1006'
-        self.remote['comments']['1006'] = {
-            'id': 1006, 'html_url': batch_comment,
-            'issue_url': 'https://api.fixture.invalid/repos/starfleet/guard/issues/901',
-            'body': json.loads(batch_render.stdout)['body'],
-        }
-        self.remote_path.write_text(json.dumps(self.remote))
+            '--stage', 'repair-batch', '--format', 'json', env=owner_env, ok=False)
+        self.assertEqual(pending_batch_render.returncode, 2)
+        self.assertIn('pending split cannot be rendered as an accepted repair batch',
+                      pending_batch_render.stderr)
         pending_split_start = self.call_source(
             source, 'attestation-start-check', '--evidence', batch_path,
-            '--stage', 'repair-batch', '--comment-url', batch_comment, env=owner_env, ok=False)
+            '--stage', 'repair-batch', '--comment-url', self.url + '#issuecomment-1006',
+            env=owner_env, ok=False)
         self.assertEqual(pending_split_start.returncode, 2)
         self.assertIn('split out item is still waiting for Tyler', pending_split_start.stderr)
 
@@ -3063,6 +3291,220 @@ class LaneInstallTest(unittest.TestCase):
         for action in ('ready', 'merge'):
             self.assertEqual(forwarded_after[-2:][('ready', 'merge').index(action)]['argv'],
                              ['pr', action, self.url])
+
+    def test_split_batch_refuses_keep_here_and_accepts_matching_choices(self):
+        source, owner, _publication, _body = self.adopted_guidance_fixture('split-choice-contract')
+        packet, _clean_start = self.publish_clean_v2_opening(source, owner)
+        decision_owner = self.scope_discord_env(owner)
+        issue_ref = 'https://fixture.invalid/starfleet/guard/issues/37'
+        finding_ref = issue_ref + '#finding-11'
+        fix_item = {
+            'finding_ref': issue_ref + '#fix-11',
+            'prior_attempts': [],
+            'premise': 'The accepted repair covers the current product path.',
+            'deciding_observation': 'The synthetic check reproduces the approved failure.',
+            'deciding_evidence_ref': self.url + '#issuecomment-88',
+            'disposition': 'fix here',
+            'applicable_rules': [{'reference': 'https://fixture.invalid/guide#triage-findings',
+                                  'why_applicable': 'The current product path is part of approved scope.'}],
+        }
+        choices = ('keep here', 'new PR', 'roadmap', 'accept risk')
+        for index, choice in enumerate(choices):
+            issue_number = '37' if choice in ('keep here', 'accept risk') else '43' if choice == 'roadmap' else '42'
+            record_ref = 'https://fixture.invalid/starfleet/guard/issues/' + issue_number
+            proposal_ref = 'https://discord.com/channels/900/901/' + str(3201 + index * 2)
+            decision_ref = 'https://discord.com/channels/900/901/' + str(3202 + index * 2)
+            finding = {
+                'finding_ref': finding_ref,
+                'disposition': 'split out',
+                'unfinished': 'Single sign-on setup stays outside this PR.',
+                'affected': 'Teams using a company identity provider cannot sign in with single sign-on.',
+                'why_it_matters': 'Those teams need a separate supported sign-in path before adopting the product.',
+                'severity': 2,
+                'severity_reason': 'It affects one customer group while password sign-in still works.',
+                'engineering_evidence_ref': self.url + '#issuecomment-89',
+                'decision': choice,
+                'record_ref': record_ref,
+            }
+            scope = {
+                'version': 1,
+                'proposal_message_ref': proposal_ref,
+                'decision_message_ref': decision_ref,
+                'findings': [finding],
+            }
+            split_item = {
+                'finding_ref': finding_ref,
+                'prior_attempts': [],
+                'premise': 'The declared split needs a separate delivery.',
+                'deciding_observation': 'The accepted batch names this item as split out.',
+                'deciding_evidence_ref': finding['engineering_evidence_ref'],
+                'disposition': 'split out',
+                'applicable_rules': [{'reference': 'https://fixture.invalid/guide#triage-findings',
+                                      'why_applicable': 'The batch must match Tyler\'s scope choice.'}],
+            }
+            repair = {
+                'findings': [fix_item, split_item],
+                'approval_required': True,
+                'approval_evidence_ref': decision_ref,
+            }
+            current = copy.deepcopy(packet)
+            record = current['guidance_attestation']
+            record.update(
+                stage='repair_batch',
+                accepted_batch_ref=self.url + '#accepted-batch-2',
+                repair_history_ref=self.url + '#issuecomment-90',
+                repair_assessment=repair,
+                scope_assessment=scope,
+            )
+            batch_path = self.base / ('split-choice-' + str(index) + '.json')
+            batch_path.write_text(json.dumps(current))
+            self.call_source(source, 'record', '--evidence', batch_path, env=owner)
+            rendered = self.call_source(
+                source, 'attestation-render', '--evidence', batch_path,
+                '--stage', 'repair-batch', '--format', 'json', env=owner, ok=False)
+            if choice == 'keep here':
+                self.assertEqual(rendered.returncode, 2)
+                self.assertIn('Tyler chose keep here for an item declared split out', rendered.stderr)
+                refused = self.call_source(
+                    source, 'attestation-start-check', '--evidence', batch_path,
+                    '--stage', 'repair-batch', '--comment-url', self.url + '#issuecomment-3210',
+                    env=owner, ok=False)
+                self.assertEqual(refused.returncode, 2)
+                self.assertIn('Tyler chose keep here for an item declared split out', refused.stderr)
+                continue
+
+            self.assertEqual(rendered.returncode, 0, rendered.stderr)
+            rendered_body = json.loads(rendered.stdout)['body']
+            comment_id = 3300 + index
+            comment_url = self.url + '#issuecomment-' + str(comment_id)
+            proposal_sha = delivery.scope_proposal_digest(scope, issue_ref, self.url)
+            issue_body = [
+                'Existing disposition issue body.',
+                delivery.scope_decision_record_marker(proposal_sha, 1),
+                'Finding: ' + finding_ref,
+                'Disposition: ' + choice,
+            ]
+            if choice in ('new PR', 'roadmap'):
+                issue_body.extend([
+                    'Known: Password sign-in works.',
+                    'Unknown: Identity-provider requirements need confirmation.',
+                    'Next action or acceptance criteria: Confirm provider requirements and add a supported sign-in path.',
+                ])
+            if choice == 'accept risk':
+                issue_body.append('Risk accepted: Single sign-on remains unavailable for now.')
+            self.remote['scope_issues'] = {issue_number: {
+                'html_url': record_ref, 'state': 'open', 'body': '\n'.join(issue_body),
+            }}
+            self.remote['comments'][str(comment_id)] = {
+                'id': comment_id, 'html_url': comment_url,
+                'issue_url': 'https://api.fixture.invalid/repos/starfleet/guard/issues/901',
+                'body': rendered_body,
+            }
+            action_env = dict(decision_owner)
+            if choice == 'roadmap':
+                config_path = self.roadmap_config()
+                action_env['BACKLOG_CONFIG'] = str(config_path)
+                self.set_project_pages([{
+                    'data': {'owner': {'__typename': 'Organization', 'login': 'fixture-org',
+                                       'projectV2': {'id': 'PVT_fixture', 'number': 7,
+                                                     'items': {'nodes': [{'content': {
+                                                         '__typename': 'Issue', 'number': 43,
+                                                         'repository': {'nameWithOwner': 'starfleet/guard'},
+                                                     }}], 'pageInfo': {'hasNextPage': False, 'endCursor': None}}}}}},
+                ])
+            else:
+                action_env.pop('BACKLOG_CONFIG', None)
+                self.remote.pop('graphql_pages', None)
+            self.remote_path.write_text(json.dumps(self.remote))
+            started = self.call_source(
+                source, 'attestation-start-check', '--evidence', batch_path,
+                '--stage', 'repair-batch', '--comment-url', comment_url,
+                env=action_env, ok=False)
+            self.assertEqual(started.returncode, 0, started.stderr)
+            self.assertEqual(json.loads(started.stdout)['status'], 'published_attestation_current')
+
+    def test_roadmap_decision_requires_exact_project_membership_on_covered_actions(self):
+        source, owner, _publication, _body = self.adopted_guidance_fixture('roadmap-scope-membership')
+        self.publish_clean_v2_opening(source, owner)
+        issue_ref = 'https://fixture.invalid/starfleet/guard/issues/37'
+        linked_issue = 'https://fixture.invalid/starfleet/guard/issues/42'
+        finding = {
+            'finding_ref': issue_ref + '#finding-roadmap',
+            'disposition': 'defer',
+            'unfinished': 'Offline export stays unfinished.',
+            'affected': 'People working without a network connection cannot export their results.',
+            'why_it_matters': 'They cannot complete the export task while disconnected.',
+            'severity': 3,
+            'severity_reason': 'It blocks one user group while the main online path still works.',
+            'engineering_evidence_ref': self.url + '#issuecomment-88',
+            'decision': 'roadmap',
+            'record_ref': linked_issue,
+        }
+        scope = {
+            'version': 1,
+            'proposal_message_ref': 'https://discord.com/channels/900/901/3401',
+            'decision_message_ref': 'https://discord.com/channels/900/901/3402',
+            'findings': [finding],
+        }
+        proposal_sha = delivery.scope_proposal_digest(scope, issue_ref, self.url)
+        self.remote['scope_issues'] = {'42': {
+            'html_url': linked_issue, 'state': 'open', 'body': '\n'.join((
+                'Existing roadmap issue body.',
+                delivery.scope_decision_record_marker(proposal_sha, 1),
+                'Finding: ' + finding['finding_ref'],
+                'Disposition: roadmap',
+                'Known: The online export path works.',
+                'Unknown: Offline format requirements need confirmation.',
+                'Next action or acceptance criteria: Confirm the format and add an offline export path.',
+            )),
+        }}
+        self.remote_path.write_text(json.dumps(self.remote))
+        self.publish_scope_assessment(source, owner, scope, 2201)
+        decision_owner = self.scope_discord_env(owner)
+        decision_owner.pop('BACKLOG_CONFIG', None)
+
+        for action in ('ready', 'merge'):
+            with self.subTest(action=action, state='missing-config'):
+                result = self.invoke_owner(decision_owner, 'pr', action, self.url)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn('roadmap decision needs a readable Backlog config', result.stderr)
+        self.assertFalse(self.forwarded.exists())
+
+        config_path = self.roadmap_config()
+        decision_owner['BACKLOG_CONFIG'] = str(config_path)
+        page = lambda nodes, more=False, cursor=None, login='fixture-org': {
+            'data': {'owner': {'__typename': 'Organization', 'login': login,
+                               'projectV2': {'id': 'PVT_fixture', 'number': 7,
+                                             'items': {'nodes': nodes,
+                                                       'pageInfo': {'hasNextPage': more, 'endCursor': cursor}}}}}}
+        self.set_project_pages([page([])])
+        for action in ('ready', 'merge'):
+            with self.subTest(action=action, state='issue-not-on-project'):
+                result = self.invoke_owner(decision_owner, 'pr', action, self.url)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn('is not a member of configured GitHub Project V2 fixture-org#7', result.stderr)
+        self.assertFalse(self.forwarded.exists())
+
+        self.set_project_pages([page([], login='some-other-owner')])
+        wrong_owner = self.invoke_owner(decision_owner, 'pr', 'ready', self.url)
+        self.assertEqual(wrong_owner.returncode, 2)
+        self.assertIn('exact project owner', wrong_owner.stderr)
+        self.assertIn('GitHub Project V2 fixture-org#7', wrong_owner.stderr)
+
+        unrelated = {'content': {'__typename': 'Issue', 'number': 42,
+                                 'repository': {'nameWithOwner': 'another/repository'}}}
+        member = {'content': {'__typename': 'Issue', 'number': 42,
+                              'repository': {'nameWithOwner': 'starfleet/guard'}}}
+        self.set_project_pages([page([unrelated], more=True, cursor='page-1'), page([member])])
+        self.api_calls.write_text('')
+        for action in ('ready', 'merge'):
+            with self.subTest(action=action, state='member-on-later-page'):
+                result = self.invoke_owner(decision_owner, 'pr', action, self.url)
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.forwarded.read_text().splitlines()), 2)
+        graphql_reads = [json.loads(line)['endpoint'] for line in self.api_calls.read_text().splitlines()
+                         if json.loads(line)['endpoint'] == 'graphql']
+        self.assertEqual(len(graphql_reads), 4)
 
     def test_legacy_repair_publication_is_preserved_only_as_exact_current_reference(self):
         source, owner_env, current_publication, _historical_body = self.adopted_guidance_fixture(
