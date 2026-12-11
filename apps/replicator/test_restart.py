@@ -1,6 +1,7 @@
 """Focused restart guards and native-task ordering."""
 
 from pathlib import Path
+import shlex
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -80,6 +81,25 @@ class RestartTests(unittest.TestCase):
             with patch.object(restart, "cmux_json", side_effect=[caller, panel]):
                 with self.assertRaisesRegex(RuntimeError, "Cannot change directories"):
                     restart.resume_binding(row, "/requested")
+
+    def test_codex_receives_explicit_directory_without_replacing_resume_flags(self):
+        with tempfile.TemporaryDirectory() as root:
+            saved = str(Path(root).resolve())
+            executable = "/installed/codex"
+            payload = f"{executable} resume session --sandbox workspace-write"
+            command = f"cd -- '{saved}' 2>/dev/null || [ ! -d '{saved}' ] && {payload}"
+            row = {"agent": "codex", "pid": 12, "cwd": saved, "workspace_id": "workspace",
+                   "surface_id": "surface", "session_id": "session"}
+            metadata = {"source": "agent-hook", "execution_location": "local", "kind": "codex",
+                        "checkpoint_id": "session", "cwd": saved, "command": command,
+                        "launch_command": {"launcher": "codex", "executable_path": executable}}
+            caller = {"caller": {"surface_type": "terminal", "surface_ref": "surface"}}
+            panel = {"surfaces": [{"ref": "surface", "pane_ref": "pane", "resume_binding": metadata}]}
+            default = ["codex", "resume", "session", "--sandbox", "workspace-write"]
+            with patch.object(restart, "cmux_json", side_effect=[caller, panel, caller, panel]):
+                self.assertEqual(shlex.split(restart.resume_binding(row)[1]), default)
+                self.assertEqual(shlex.split(restart.resume_binding(row, "/new place")[1]),
+                                 default + ["--cd", "/new place"])
 
     def test_restart_record_is_private(self):
         with tempfile.TemporaryDirectory() as root:

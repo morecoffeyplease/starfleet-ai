@@ -302,7 +302,13 @@ def resume_binding(row, requested_cwd=None):
             start = positions[0]
             if tokens[start + 1:start + 3] != ["resume", binding["checkpoint_id"]]:
                 raise RuntimeError("Recorded Codex resume command has an unexpected session")
-            command = shlex.join(["codex", *tokens[start + 1:]])
+            arguments = ["codex", *tokens[start + 1:]]
+            if requested_cwd is not None:
+                # Codex otherwise asks whether to prefer the saved session directory.
+                arguments.extend(["--cd", requested_cwd])
+            command = shlex.join(arguments)
+        elif requested_cwd is not None:
+            raise RuntimeError("Cannot change directories with this saved Codex launcher")
     return panel["pane_ref"], command
 
 
@@ -429,12 +435,18 @@ def run_restart(session, record_path, requested_cwd=None):
         resumed = wait_for(resumed_owner, "same session in the newly created tab")
         record["observed_cwd"] = resumed.get("cwd")
         publish_record(record_path, record)
-        if requested_cwd is not None:
-            observed = resumed.get("cwd")
-            if not observed or not Path(observed).is_absolute() or target_directory(observed) != destination:
-                raise RuntimeError("Resumed session working directory differs from the requested directory")
         wait_for(lambda: idle(session, resumed) and composer_empty(resumed),
                  "the resumed session's idle, empty prompt")
+        if requested_cwd is not None:
+            settled = live_session(session, workspace, resumed["surface_id"])
+            if settled is None or settled["pid"] != resumed["pid"] or settled["agent"] != harness:
+                raise RuntimeError("Native owner changed after resuming the session")
+            observed = settled.get("cwd")
+            record["observed_cwd"] = observed
+            publish_record(record_path, record)
+            if not observed or not Path(observed).is_absolute() or target_directory(observed) != destination:
+                raise RuntimeError("Resumed session working directory differs from the requested directory")
+            resumed = settled
         paste(resumed, restart_prompt(children, [job["pid"] for job in jobs]))
         record.update(state="prompt_submitted", new_pid=resumed["pid"])
         publish_record(record_path, record)
