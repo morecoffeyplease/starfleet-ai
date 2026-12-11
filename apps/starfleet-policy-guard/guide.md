@@ -236,6 +236,117 @@ For a repair requiring approval under existing policy, set `approval_required` t
 The validator requires the reference but does not authenticate its author or infer whether approval was required.
 Keep stop and no-work outcomes in the existing brief or tracker instead of publishing them as an accepted repair batch.
 
+### Version 2 scope decisions
+
+Version 2 adds the existing scope assessment to the same published owner and PR attestation boundary.
+An adopted version 1 PR binding keeps its existing checks until its owner publishes a version 2 attestation for that PR through `attestation-start-check`.
+That publication marks only that PR binding as version 2, and the binding cannot downgrade.
+The first successful version 2 `attestation-start-check` on a durable seat also records a seat policy that requires version 2 on PRs first bound after adoption.
+At that moment, every other PR URL already in the durable seat registry keeps its existing checks until that exact PR publishes its own version 2 attestation.
+The PR performing adoption must publish version 2 in that same check, and it is not added to the compatibility list.
+Any PR URL first bound after that successful check requires version 2 immediately, including when the new binding is attached from a later checkout.
+New checkouts and later PR bindings read the same seat policy.
+Each PR still needs its own report, published attestation and current scope evidence.
+An existing seat stays on version 1 until an owner publishes version 2 through the supported flow.
+Updating the installed source alone does not enable version 2.
+
+For a canary, upgrade and adopt version 2 on the selected seat only.
+New PRs on that seat require version 2, while other seats keep their current policy.
+After the pilot, independent review and canonical and hosted proof, Fleet can use the supported upgrade and adoption flow for every enrolled seat.
+Each seat snapshots its existing PR URLs when it first adopts version 2, except for the PR performing adoption, which must publish version 2 immediately.
+New PRs on every adopted seat require version 2 by default.
+Use an empty `findings` list to declare that no work is proposed for deferral or split out.
+This clean path does not call Discord Watch or require Discord credentials.
+For a deferral-only decision, use `stage: "scope_assessment"` without a repair batch or implementation dispatch.
+That stage requires a current clean candidate report before it can be published.
+
+Add `scope_assessment` to the existing `guidance_attestation` object.
+Keep the attestation's existing prerequisite, reread, evidence, scope and hold fields.
+
+```json
+{
+  "version": 2,
+  "stage": "scope_assessment",
+  "scope_assessment": {
+    "version": 1,
+    "proposal_message_ref": null,
+    "decision_message_ref": null,
+    "findings": [
+      {
+        "finding_ref": "https://github.com/OWNER/REPO/issues/123#finding-2",
+        "disposition": "defer",
+        "unfinished": "Offline export stays unfinished.",
+        "affected": "People working without a network connection cannot export their results.",
+        "why_it_matters": "They cannot complete the export task while disconnected.",
+        "severity": 3,
+        "severity_reason": "It blocks one user group while the main online path still works.",
+        "engineering_evidence_ref": "https://github.com/OWNER/REPO/pull/123#issuecomment-88",
+        "decision": null,
+        "record_ref": null
+      }
+    ]
+  }
+}
+```
+
+Each finding describes the unfinished work, affected people, user impact, severity from 1 to 5 with a plain-language reason, and its separate engineering evidence reference.
+The renderer exposes the PM-readable Discord proposal as `scope_proposal` in `attestation-render --format json` output.
+Run the current owner's installed Policy Guard CLI with the existing evidence packet to render it.
+
+```sh
+python3 /path/to/installed/runtime/lane.py --cwd /product/worktree attestation-render \
+  --evidence /private/delivery-evidence.json --stage scope-assessment --format json
+```
+
+Copy the exact `scope_proposal` value into the owning Discord thread and publish the exact `body` value as the current PR comment.
+The proposal stays below Agent Notify's 1900-character body limit and leaves room for its header and operator mention.
+If no owning thread exists, use `agent-notify open --delivery discord --issue ISSUE_NUMBER --title "Scope decision"` and provide the exact `scope_proposal` value on stdin.
+Do this before treating the deferral or split as agreed or filing follow-up work.
+Policy Guard computes a digest from the exact issue, PR, findings and impact wording.
+The direct reply binds Tyler's choices to the exact proposal message, so the reply does not need a digest.
+Reply directly to the proposal with one exact choice for each numbered item.
+
+```text
+DECISION: APPROVED
+1: keep here
+```
+
+For each item, reply with exactly one of `keep here`, `new PR`, `roadmap`, or `accept risk`.
+Reply directly to the proposal message so Discord binds Tyler's decision to that exact message.
+Do not copy a digest into the reply.
+Agent Notify adds a `-#` header and a mention of the configured operator to its proposal message.
+Discord Watch checks that mention and removes only this supported wrapper before it compares the exact proposal text.
+Record the exact proposal and decision message links and every item's choice in the evidence packet.
+Use Discord's Copy Message Link action for each message so the links include the exact message IDs.
+`record_ref` must be an exact GitHub issue URL in the current PR's repository.
+For `keep here` or `accept risk`, use the current PR issue.
+For `new PR` or `roadmap`, use the matching open issue and preserve its next action or acceptance criteria.
+For a roadmap choice, keep the decision and next action in the assigned work issue and use the existing roadmap process when placement is directed.
+Policy Guard reads the issue record but does not create an issue or change roadmap placement.
+For `accept risk`, record a plain-language `Risk accepted:` line.
+Each issue must contain this block for its matching item, where the digest is the proposal digest and the index is one-based.
+
+```text
+<!-- starfleet-policy-guard:scope-decision-v1:PROPOSAL_DIGEST:1 -->
+Finding: https://github.com/OWNER/REPO/issues/123#finding-2
+Disposition: new PR
+Known: The current sign-in flow supports passwords.
+Unknown: Identity-provider requirements need confirmation.
+Next action or acceptance criteria: Confirm provider requirements and define the new PR scope.
+```
+
+For a mixed repair batch, `scope_assessment.findings` must match every `defer` and `split out` item in `repair_assessment` and no other item.
+Keep `approval_required: false` and `approval_evidence_ref: null` for a pending split.
+After Tyler approves a split, set `approval_required: true` and make `approval_evidence_ref` the exact Discord decision message link.
+Do not put deferred-only work into a repair batch or dispatch it as a new repair.
+After the decision and issue updates are recorded, record the packet, render and publish a new exact PR attestation, then run `attestation-start-check` again.
+On every covered ready and merge action, Policy Guard re-reads the exact proposal and direct Tyler reply through `discord-watch scope-decision`, then reads each linked issue through the captured authenticated GitHub CLI.
+It refuses missing, edited, substituted, stale, incorrectly authored or superseded decision messages, and refuses missing or mismatched disposition records.
+The check ignores an unrelated later note, but a later direct reply from the configured operator to the same proposal supersedes the decision and requires a fresh attestation.
+The check does not store or print Discord message bodies.
+Version 2 requires a Discord Watch launcher that supports `scope-decision`; update Discord Watch through its supported installer before adopting version 2.
+An existing version 1 PR remains on its prior checks until its owner opts in for that PR through the existing publication check.
+
 ### Starfleet handoff acceptance
 
 For `github.com/morecoffeyplease/starfleet-ai`, record concise successor acceptance in the existing evidence packet after the supported owner rebind.
