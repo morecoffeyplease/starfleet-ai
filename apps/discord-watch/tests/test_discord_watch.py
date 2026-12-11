@@ -73,12 +73,14 @@ class FakeAPI:
         self.calls.append((path, query))
         if self.fail:
             raise self.fail
-        if path == f"/channels/{THREAD}":
+        parts = path.split("/")
+        if len(parts) == 3 and parts[1] == "channels" and parts[2].isdigit():
             remote = dict(self.remote)
-            remote["id"] = path.split("/")[2]
+            remote["id"] = parts[2]
             return remote
-        if path.startswith(f"/channels/{THREAD}/messages/"):
-            message_id = path.rsplit("/", 1)[1]
+        if (len(parts) == 5 and parts[1] == "channels" and parts[2].isdigit() and
+                parts[3] == "messages" and parts[4].isdigit()):
+            message_id = parts[4]
             found = next((row for row in self.rows if row["id"] == message_id), None)
             if found is None:
                 raise ValueError("Synthetic message not found")
@@ -561,6 +563,7 @@ class DiscordWatchTests(unittest.TestCase):
             "--hailing-state", str(self.hailing), "--cmux", "cmux-fixture",
             "scope-decision", "--guild", GUILD_ID, "--thread", THREAD,
             "--proposal", "201", "--decision", "202",
+            "--decision-count", "1",
             "--proposal-sha256", hashlib.sha256(proposal_body.encode()).hexdigest(),
             "--decision-sha256", hashlib.sha256(decision_body.encode()).hexdigest(),
         ]
@@ -657,6 +660,53 @@ class DiscordWatchTests(unittest.TestCase):
         self.api.rows = [proposal, decision, unrelated_note, revision]
         with self.assertRaisesRegex(ValueError, "newer direct operator reply supersedes"):
             self.app.verify_scope_decision(GUILD_ID, THREAD, "201", "202", proposal_digest, decision_digest)
+
+        edited_body = "A revised proposal with different scope wording."
+        edited_proposal = dict(
+            proposal,
+            content="-# Agent | starfleet-ai/worktree | #247 Scope decision\n<@" + USER_ID + "> " + edited_body,
+            edited_timestamp="2026-11-01T12:00:02.000000+00:00",
+        )
+        earlier_decision = dict(decision, timestamp="2026-11-01T12:00:01.000000+00:00")
+        self.api.rows = [edited_proposal, earlier_decision]
+        with self.assertRaisesRegex(ValueError, "proposal changed after the operator reply"):
+            self.app.verify_scope_decision(
+                GUILD_ID, THREAD, "201", "202",
+                hashlib.sha256(edited_body.encode()).hexdigest(), decision_digest)
+
+    def test_scope_decision_accepts_ping_wrapper_and_short_single_item_reply(self):
+        self.register(after="150")
+        proposal_body = "Exact PM scope proposal."
+        proposal = message("201", author_id="700", content=proposal_body)
+        proposal["channel_id"] = THREAD
+        decision = message("202", content="<@" + USER_ID + "> new PR")
+        decision.update(channel_id=THREAD, type=19,
+                        message_reference={"channel_id": THREAD, "message_id": "201"})
+        self.api.rows = [proposal, decision]
+
+        decision_digest = hashlib.sha256(b"DECISION: APPROVED\n1: new PR").hexdigest()
+        result = self.app.verify_scope_decision(
+            GUILD_ID, THREAD, "201", "202",
+            hashlib.sha256(proposal_body.encode()).hexdigest(), decision_digest)
+        self.assertEqual(result["status"], "current")
+
+        proposal["content"] = "<@" + USER_ID + "> " + proposal_body
+        decision["content"] = "DECISION: APPROVED\n1: new PR"
+        self.api.rows = [proposal, decision]
+        result = self.app.verify_scope_decision(
+            GUILD_ID, THREAD, "201", "202",
+            hashlib.sha256(proposal_body.encode()).hexdigest(), decision_digest)
+        self.assertEqual(result["status"], "current")
+
+        proposal["content"] = "-# Agent | starfleet-ai/worktree | #247 Scope decision\n<@" + USER_ID + "> " + proposal_body
+        self.api.rows = [proposal, decision]
+        result = self.app.verify_scope_decision(
+            GUILD_ID, THREAD, "201", "202",
+            hashlib.sha256(proposal_body.encode()).hexdigest(), decision_digest)
+
+        self.assertEqual(result["status"], "current")
+        self.assertNotIn(proposal_body, json.dumps(result))
+        self.assertNotIn(decision["content"], json.dumps(result))
 
     def test_scope_decision_lookup_preserves_exact_read_after_agent_notify_closes_thread(self):
         self.register(after="150")

@@ -599,7 +599,7 @@ def guidance_attestation(packet, directory, pr_url, stage=None, *, _allow_legacy
             pass
         else:
             validate_repair_assessment(record.get('repair_assessment'))
-    elif 'repair_assessment' in record:
+    elif attestation_version == 2 and 'repair_assessment' in record:
         raise ValueError('repair_assessment is only valid on a repair_batch attestation')
     elif record['stage'] == 'successor_validation':
         if 'accepted_batch_ref' in record:
@@ -672,11 +672,14 @@ def guidance_attestation(packet, directory, pr_url, stage=None, *, _allow_legacy
 
 
 def render_guidance_attestation(packet, directory, pr_url, stage, report=None, receipt_context=None,
-                                *, _allow_legacy_repair=False):
+                                *, _allow_legacy_repair=False, proposal_only=False):
     """Render the approved stage ordering and return digests for the exact body."""
     record = guidance_attestation(packet, directory, pr_url, stage,
                                   _allow_legacy_repair=_allow_legacy_repair)
-    if stage in ('opening', 'scope_assessment', 'successor_validation') and not opening_report_ready(report):
+    if proposal_only and stage != 'scope_assessment':
+        raise ValueError('--proposal-only is available only for a scope_assessment render')
+    if (stage in ('opening', 'scope_assessment', 'successor_validation') and
+            not opening_report_ready(report) and not (stage == 'scope_assessment' and proposal_only)):
         label = 'Successor validation' if stage == 'successor_validation' else 'Opening attestation'
         if stage == 'scope_assessment':
             label = 'Scope assessment'
@@ -807,12 +810,17 @@ def render_guidance_attestation(packet, directory, pr_url, stage, report=None, r
             lines(record['evidence_refs']),
         ]
     else:
+        report_lines = (
+            ['Proposal preparation only.',
+             'A current clean report with successful canonical verification is required before publication.']
+            if proposal_only else
+            ['Current candidate: ' + report['snapshot']['head'],
+             'Current report: clean candidate with successful canonical verification.'])
         sections = [
             '# Scope assessment',
             GUIDANCE_ATTESTATION_STATEMENT,
             issue_line,
-            'Current candidate: ' + report['snapshot']['head'],
-            'Current report: clean candidate with successful canonical verification.',
+            *report_lines,
             scope_section,
             '## Engineering evidence',
             lines([finding['finding_ref'] + ' - ' + finding['engineering_evidence_ref']

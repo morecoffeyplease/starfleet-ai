@@ -239,22 +239,34 @@ Keep stop and no-work outcomes in the existing brief or tracker instead of publi
 ### Version 2 scope decisions
 
 Version 2 adds the existing scope assessment to the same published owner and PR attestation boundary.
-An adopted version 1 PR binding keeps its existing checks until its owner publishes a version 2 attestation for that PR through `attestation-start-check`.
-That publication marks only that PR binding as version 2, and the binding cannot downgrade.
-The first successful version 2 `attestation-start-check` on a durable seat also records a seat policy that requires version 2 on PRs first bound after adoption.
-At that moment, every other PR URL already in the durable seat registry keeps its existing checks until that exact PR publishes its own version 2 attestation.
-The PR performing adoption must publish version 2 in that same check, and it is not added to the compatibility list.
-Any PR URL first bound after that successful check requires version 2 immediately, including when the new binding is attached from a later checkout.
-New checkouts and later PR bindings read the same seat policy.
-Each PR still needs its own report, published attestation and current scope evidence.
-An existing seat stays on version 1 until an owner publishes version 2 through the supported flow.
+A version 2 publication marks only its exact PR binding, and that binding cannot downgrade.
+Publishing version 2 for one PR does not adopt version 2 for the whole seat.
+An existing version 1 PR keeps its current checks until that exact PR publishes version 2.
+Seat-wide adoption does not retroactively change the scope policy for PR URLs already registered on the seat.
+
+To adopt version 2 for new PRs on one durable seat, run the command below from the exact current Claude or Codex seat owner using the immutable runtime recorded for that seat.
+The command requires no PR and creates no dummy PR.
+It snapshots the seat's currently registered PR URLs into the compatibility list and returns the policy readback.
+
+```sh
+python3 /path/to/installed/runtime/lane.py --seat-id SEAT_ID adopt-scope-decisions-v2
+python3 /path/to/installed/runtime/lane.py --seat-id SEAT_ID status
+```
+
+The seat owner can also read the returned `scope_decision_policy` from the first command and confirm it with the read-only `status` command.
+Each PR URL in the adoption snapshot keeps its existing checks until that exact PR publishes its own version 2 attestation.
+This includes other active PRs, the PR from which adoption is run, and their existing successor obligations.
+Each such PR still needs its own report and published attestation under its current policy.
+A PR already marked version 2 remains version 2 even when its URL is present in the compatibility snapshot.
+Any PR URL first bound after adoption requires version 2 immediately, including when a new checkout or later attachment creates that binding.
+New checkouts and later PR bindings read the same seat policy, and the policy cannot be downgraded.
 Updating the installed source alone does not enable version 2.
 
-For a canary, upgrade and adopt version 2 on the selected seat only.
-New PRs on that seat require version 2, while other seats keep their current policy.
-After the pilot, independent review and canonical and hosted proof, Fleet can use the supported upgrade and adoption flow for every enrolled seat.
-Each seat snapshots its existing PR URLs when it first adopts version 2, except for the PR performing adoption, which must publish version 2 immediately.
-New PRs on every adopted seat require version 2 by default.
+For a canary, use the supported immutable-runtime upgrade and adoption flow on the selected seat only.
+New PRs first bound on that seat require version 2, while other seats keep their current policy.
+After independent review, canonical and hosted proof, and the authorized pilot, Fleet can use the same upgrade and explicit adoption flow on each enrolled seat.
+Fleet adoption is seat by seat, and each seat snapshots its own existing PR URLs before requiring version 2 for later PRs.
+
 Use an empty `findings` list to declare that no work is proposed for deferral or split out.
 This clean path does not call Discord Watch or require Discord credentials.
 For a deferral-only decision, use `stage: "scope_assessment"` without a repair batch or implementation dispatch.
@@ -302,9 +314,14 @@ Copy the exact `scope_proposal` value into the owning Discord thread and publish
 The proposal stays below Agent Notify's 1900-character body limit and leaves room for its header and operator mention.
 If no owning thread exists, use `agent-notify open --delivery discord --issue ISSUE_NUMBER --title "Scope decision"` and provide the exact `scope_proposal` value on stdin.
 Do this before treating the deferral or split as agreed or filing follow-up work.
+Use `attestation-render --proposal-only` when the proposal must be prepared before the final candidate report exists.
+That output is explicitly for proposal preparation and cannot be published.
+The ordinary render, accepted-batch start check, ready action, and merge action continue to require current evidence and their existing report and authorization checks.
 Policy Guard computes a digest from the exact issue, PR, findings and impact wording.
 The direct reply binds Tyler's choices to the exact proposal message, so the reply does not need a digest.
 Reply directly to the proposal with one exact choice for each numbered item.
+For a single item, the exact short reply `new PR` is sufficient.
+For multiple items, use the full numbered form shown below so each choice is unambiguous.
 
 ```text
 DECISION: APPROVED
@@ -315,7 +332,10 @@ For each item, reply with exactly one of `keep here`, `new PR`, `roadmap`, or `a
 Reply directly to the proposal message so Discord binds Tyler's decision to that exact message.
 Do not copy a digest into the reply.
 Agent Notify adds a `-#` header and a mention of the configured operator to its proposal message.
-Discord Watch checks that mention and removes only this supported wrapper before it compares the exact proposal text.
+Agent Notify's `reply --ping` command prefixes the reply with the configured operator mention.
+Discord Watch recognizes those maintained output forms and removes only the exact configured mention and proposal header before comparing the content.
+It authenticates the configured user's exact author identity, registered thread, direct reply reference, proposal digest, decision digest, and current message timestamps on every covered action.
+If the proposal was edited after the reply, the old reply is invalid even if the packet is changed to match the edited proposal.
 Record the exact proposal and decision message links and every item's choice in the evidence packet.
 Use Discord's Copy Message Link action for each message so the links include the exact message IDs.
 `record_ref` must be an exact GitHub issue URL in the current PR's repository.
@@ -337,12 +357,14 @@ Next action or acceptance criteria: Confirm provider requirements and define the
 
 For a mixed repair batch, `scope_assessment.findings` must match every `defer` and `split out` item in `repair_assessment` and no other item.
 Keep `approval_required: false` and `approval_evidence_ref: null` for a pending split.
+The accepted repair-batch start check refuses a split while Tyler's exact decision is pending and reads the linked issue records before it records the accepted batch.
 After Tyler approves a split, set `approval_required: true` and make `approval_evidence_ref` the exact Discord decision message link.
 Do not put deferred-only work into a repair batch or dispatch it as a new repair.
 After the decision and issue updates are recorded, record the packet, render and publish a new exact PR attestation, then run `attestation-start-check` again.
 On every covered ready and merge action, Policy Guard re-reads the exact proposal and direct Tyler reply through `discord-watch scope-decision`, then reads each linked issue through the captured authenticated GitHub CLI.
 It refuses missing, edited, substituted, stale, incorrectly authored or superseded decision messages, and refuses missing or mismatched disposition records.
 The check ignores an unrelated later note, but a later direct reply from the configured operator to the same proposal supersedes the decision and requires a fresh attestation.
+If Tyler chooses `keep here`, ready and merge remain held until the item is finished, the current assessment and report are updated, and a new attestation is published.
 The check does not store or print Discord message bodies.
 Version 2 requires a Discord Watch launcher that supports `scope-decision`; update Discord Watch through its supported installer before adopting version 2.
 An existing version 1 PR remains on its prior checks until its owner opts in for that PR through the existing publication check.

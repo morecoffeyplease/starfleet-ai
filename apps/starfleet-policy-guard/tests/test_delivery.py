@@ -990,6 +990,10 @@ class DeliveryTest(unittest.TestCase):
         packet = {'guidance_attestation': record}
         validated = delivery.guidance_attestation(packet, self.root, self.url, 'scope_assessment')
         self.assertEqual(validated['version'], 2)
+        proposal_draft = delivery.render_guidance_attestation(
+            packet, self.root, self.url, 'scope_assessment', proposal_only=True)
+        self.assertIn('Proposal preparation only', proposal_draft['body'])
+        self.assertNotIn('Current report: clean candidate', proposal_draft['body'])
         report = {'snapshot': {'clean': True, 'head': 'a' * 40},
                   'items': [{'id': 'local-verification', 'status': 'satisfied'}]}
         rendered = delivery.render_guidance_attestation(
