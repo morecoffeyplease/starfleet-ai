@@ -430,6 +430,28 @@ def checkout(cwd):
     return root, gitdir
 
 
+def retirement_checkout(cwd):
+    path = Path(cwd).expanduser().resolve(strict=True)
+    if not path.is_dir():
+        raise ValueError("retirement worktree input must be a directory")
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+    def run_git(directory, *args):
+        result = subprocess.run(["git", "-C", str(directory), *args], capture_output=True,
+                                text=True, timeout=3, env=env)
+        if result.returncode:
+            raise ValueError("retirement input is not inside a Git worktree")
+        return result.stdout.strip()
+
+    root = Path(run_git(path, "rev-parse", "--show-toplevel")).resolve(strict=True)
+    try:
+        path.relative_to(root)
+    except ValueError as error:
+        raise ValueError("resolved retirement worktree does not contain its input directory") from error
+    gitdir = Path(run_git(root, "rev-parse", "--absolute-git-dir")).resolve(strict=True)
+    return root, gitdir
+
+
 def bounded(path, limit):
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"expected a regular, non-symlink file: {path}")
@@ -2885,7 +2907,12 @@ def ensure_session_ignore(root, gitdir):
 
 
 def binding_report(binding):
-    return asdict(binding) if binding is not None else None
+    if binding is None:
+        return None
+    report = asdict(binding)
+    if report.get("retirement") is None:
+        report.pop("retirement", None)
+    return report
 
 
 def safe_context_budget_report(root, gitdir, harness, session, agent="", binding=_BINDING_UNSET):
@@ -3187,6 +3214,8 @@ def session_command(root, gitdir, args):
         return enrollment_initialize(root, gitdir, args)
     store = auxiliary("sessions")
     _config, context_source = load(root, gitdir)
+    if args.command == "enrollment-retire":
+        return store.enrollment_retire(sys.modules[__name__], root, gitdir, args)
     if args.command == "enrollment-status":
         binding = store.status(root, gitdir, args.harness, args.session)
         report = binding_report(binding) or {"enrollment": None}
@@ -3851,6 +3880,7 @@ def main():
         "enrollment-status": "inspect the exact binding, required file and context budget; not model receipt",
         "enrollment-release": "release from the outgoing native owner to an explicitly named successor",
         "enrollment-adopt": "adopt from the named native successor using reviewed handoff inputs",
+        "enrollment-retire": "retire one exact active enrollment with reviewed proof and coordinator authorization",
         "enrollment-check": "read-only runtime, identity, binding and required-read diagnosis; each input reported separately",
         "enrollment-initialize": "initialize this exact unbound session from the worktree's approved default role and context",
     }
@@ -3873,6 +3903,22 @@ def main():
         if name in ("enrollment-release", "enrollment-adopt"):
             cmd.add_argument("--enrollment-id", required=True)
             cmd.add_argument("--evidence", required=True, help="existing authority/handoff evidence reference")
+        if name == "enrollment-retire":
+            cmd.add_argument("--enrollment-id", required=True, help="durable exact enrollment identity")
+            cmd.add_argument("--operator-harness", choices=("claude", "codex"), required=True,
+                             help="native harness of the active Fleet Coordinator caller")
+            cmd.add_argument("--operator-session", required=True,
+                             help="exact active Fleet Coordinator session; native CMUX identity must match")
+            cmd.add_argument("--operator-worktree",
+                             help="explicit Fleet Coordinator worktree when it differs from the target worktree")
+            cmd.add_argument("--mode", choices=("ordinary", "coordinator-override"), default="ordinary",
+                             help="ordinary requires positive evidence; override records scoped authority and findings")
+            cmd.add_argument("--authorization-ref", required=True,
+                             help="reference to the already-approved retirement authority")
+            cmd.add_argument("--confirm-override", action="store_true",
+                             help="explicitly confirm the coordinator override and its recorded authority")
+            cmd.add_argument("--apply", action="store_true", help="apply the exact plan after reviewing it")
+            cmd.add_argument("--plan-sha256", help="exact plan digest printed by the read-only invocation")
         elif name == "session-enroll":
             cmd.add_argument("--evidence")
         if name == "enrollment-release":
@@ -3999,7 +4045,8 @@ def main():
         if args.command in ("install", "uninstall"):
             configure_hooks(args)
             return 0
-        root, gitdir = checkout(args.cwd)
+        root, gitdir = (retirement_checkout(args.cwd) if args.command == "enrollment-retire"
+                        else checkout(args.cwd))
         config_path = gitdir / "context-injector" / "config.json"
         if args.command == "status" and args.starfleet_json:
             report = starfleet_diagnostic_report(root, gitdir, config_path, args)

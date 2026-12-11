@@ -1351,8 +1351,16 @@ else:
                     self.assertEqual(updated_groups[owned_index]["matcher"], expected_matcher)
 
     def test_install_preserves_existing_settings_and_is_idempotent(self):
+        self.cli("init", "--default-role", "orchestrator")
+        context_file = self.root.resolve() / ".context-injector" / "context.md"
+        enrollments = []
         for harness in ("codex", "claude"):
             settings, runtime, options = self.install_args(harness)
+            session = f"legacy-{harness}-enrollment"
+            enrollment = json.loads(self.cli(
+                "session-enroll", "--harness", harness, "--session", session,
+                "--context-file", str(context_file), "--role", "orchestrator").stdout)
+            enrollments.append((harness, session, enrollment["enrollment_id"]))
             existing = {"unrelated": {"setting": True}, "hooks": {
                 "Stop": [{"hooks": [{"type": "command", "command": "echo stop"}]}],
                 "SessionStart": [{"matcher": "startup", "hooks": [
@@ -1373,6 +1381,24 @@ else:
             self.assertEqual(settings.read_bytes(), first)
             status = json.loads(self.cli("status", *options).stdout)
             self.assertEqual(status["owned_hook_handlers"], 1)
+            installed_clis = (runtime / "pattern_buffer.py",
+                              runtime / f"pattern_buffer_{harness}.py",
+                              runtime / f"context_injector_{harness}.py")
+            for installed_cli in installed_clis:
+                visible = subprocess.run([sys.executable, str(installed_cli),
+                                          "enrollment-retire", "--help"],
+                                         capture_output=True, text=True, cwd=self.root)
+                self.assertEqual(visible.returncode, 0, visible.stderr)
+                self.assertIn("--operator-worktree", visible.stdout)
+                for bound_harness, bound_session, enrollment_id in enrollments:
+                    old_binding = subprocess.run([
+                        sys.executable, str(installed_cli), "--cwd", str(self.root),
+                        "enrollment-status", "--harness", bound_harness,
+                        "--session", bound_session], capture_output=True, text=True, cwd=self.root)
+                    self.assertEqual(old_binding.returncode, 0, old_binding.stderr)
+                    report = json.loads(old_binding.stdout)
+                    self.assertEqual(report["state"], "active")
+                    self.assertEqual(report["enrollment_id"], enrollment_id)
             command = next(handler["command"] for group in json.loads(first)["hooks"]["SessionStart"]
                            for handler in group["hooks"]
                            if handler["command"].endswith(f"starfleet-context-injector:{harness}:v1"))

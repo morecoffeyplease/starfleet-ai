@@ -9,7 +9,9 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
+import subprocess
 import tempfile
 import time
 import uuid
@@ -23,8 +25,11 @@ MAX_BINDINGS = 128
 MAX_EVENTS = 2048
 MAX_EVIDENCE_BYTES = 1024
 LOCK_TIMEOUT_SECONDS = 5
+RETIREMENT_PROTOCOL = "pattern-buffer.enrollment-retirement.v1"
+RETIREMENT_MARKER_SCAN_LIMIT = 32 * 1024 * 1024
 HARNESS_NAMES = ("claude", "codex", "opencode")
 ROLE_NAMES = ("implementer", "orchestrator", "fleet-coordinator", "designer")
+RETIREMENT_MODES = ("ordinary", "coordinator-override")
 
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z")
 _SAFE_SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
@@ -50,10 +55,27 @@ class Binding:
     history: tuple[dict, ...]
     predecessor: dict | None = None
     successor: dict | None = None
+    retirement: dict | None = None
 
     @property
     def expected_path(self):
         return self.path
+
+
+@dataclass(frozen=True)
+class RetirementRequest:
+    enrollment_id: str
+    target_harness: str
+    target_session_id: str
+    operator_root: str
+    operator_gitdir: str
+    operator_harness: str
+    operator_session_id: str
+    operator_surface: str
+    operator_workspace: str
+    mode: str
+    authorization_ref: str
+    override_confirmed: bool
 
 
 def _now():
@@ -298,6 +320,92 @@ def _valid_identity(value, root):
     return _identity(root, harness, session_id)
 
 
+def _cmux_uuid(value, label):
+    try:
+        parsed = str(uuid.UUID(value))
+    except (TypeError, ValueError, AttributeError) as error:
+        raise ValueError(f"CMUX {label} must be a canonical UUID") from error
+    if parsed != value.lower():
+        raise ValueError(f"CMUX {label} must be a canonical UUID")
+    return parsed
+
+
+def _canonical_json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _registry_bytes(registry):
+    return (json.dumps(registry, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
+def _retirement_marker_matches(retirement, binding, marker):
+    target = retirement.get("target") if isinstance(retirement, dict) else None
+    if (not isinstance(target, dict) or target.get("harness") != binding["identity"]["harness"]
+            or target.get("session_id") != binding["identity"]["session_id"]):
+        return False
+    return (marker.get("state") == "retired"
+            and marker.get("retirement_id") == retirement.get("retirement_id")
+            and marker.get("retirement_plan_sha256") == retirement.get("plan_sha256")
+            and marker.get("retirement_receipt", retirement) == retirement)
+
+
+def _validate_retirement_receipt(receipt, enrollment_id, root, gitdir, owner, binding):
+    if (not isinstance(receipt, dict) or receipt.get("protocol") != RETIREMENT_PROTOCOL
+            or receipt.get("mode") not in RETIREMENT_MODES
+            or not isinstance(receipt.get("retired_at"), str)
+            or not isinstance(receipt.get("findings"), dict)
+            or not isinstance(receipt.get("preimages"), dict)):
+        raise ValueError("session enrollment retirement receipt is invalid")
+    plan_sha256 = receipt.get("plan_sha256")
+    if not isinstance(plan_sha256, str) or not _DIGEST.fullmatch(plan_sha256):
+        raise ValueError("session enrollment retirement receipt has an invalid plan digest")
+    try:
+        retirement_id = str(uuid.UUID(receipt.get("retirement_id")))
+    except (ValueError, TypeError, AttributeError) as error:
+        raise ValueError("session enrollment retirement receipt has an invalid ID") from error
+    if retirement_id != receipt["retirement_id"] or retirement_id != str(
+            uuid.uuid5(uuid.NAMESPACE_URL, RETIREMENT_PROTOCOL + ":" + plan_sha256)):
+        raise ValueError("session enrollment retirement receipt ID is inconsistent")
+    target = receipt.get("target")
+    if (not isinstance(target, dict) or target.get("enrollment_id") != enrollment_id
+            or target.get("root") != str(root) or target.get("gitdir") != str(gitdir)
+            or target.get("harness") != owner.get("harness")
+            or target.get("session_id") != owner.get("session_id")
+            or target.get("role") != binding.get("role")):
+        raise ValueError("session enrollment retirement receipt targets another binding")
+    operator = receipt.get("operator")
+    if not isinstance(operator, dict):
+        raise ValueError("session enrollment retirement receipt has no operator identity")
+    try:
+        operator_root = _recorded_dir(operator.get("root"), "operator worktree root")
+        _recorded_dir(operator.get("gitdir"), "operator Git directory")
+        _valid_identity(operator, operator_root)
+        if _enrollment_id(operator.get("enrollment_id")) != operator.get("enrollment_id"):
+            raise ValueError("operator enrollment ID is not canonical")
+        _cmux_uuid(operator.get("surface"), "operator surface")
+        _cmux_uuid(operator.get("workspace"), "operator workspace")
+    except ValueError as error:
+        raise ValueError("session enrollment retirement receipt operator worktree or native location is invalid") from error
+    if operator.get("role") != "fleet-coordinator":
+        raise ValueError("session enrollment retirement receipt operator identity is invalid")
+    authorization = receipt.get("authorization")
+    if (not isinstance(authorization, dict)
+            or authorization.get("reference") != _evidence(authorization.get("reference"))
+            or authorization.get("authenticated_by_tool") is not False):
+        raise ValueError("session enrollment retirement authorization receipt is invalid")
+    if receipt["mode"] == "coordinator-override" and authorization.get("override_confirmed") is not True:
+        raise ValueError("session enrollment retirement override confirmation is missing")
+
+
+def _recorded_dir(value, label):
+    if not isinstance(value, str):
+        raise ValueError(f"{label} must be an absolute canonical path")
+    path = Path(value)
+    if "\x00" in value or not path.is_absolute() or ".." in path.parts or str(path) != value:
+        raise ValueError(f"{label} must be an absolute canonical path")
+    return path
+
+
 def _validate_registry(value, root, gitdir):
     if (not isinstance(value, dict) or value.get("version") != VERSION
             or value.get("root") != str(root) or value.get("gitdir") != str(gitdir)):
@@ -352,6 +460,14 @@ def _validate_registry(value, root, gitdir):
             owner = _valid_identity(owner, root)
             if len(active) != 1 or active[0] != owner or successor is not None:
                 raise ValueError("enrollment must have exactly one active owner")
+        retirement = record.get("retirement")
+        if retirement is not None:
+            if owner is None or successor is not None:
+                raise ValueError("retired enrollment must retain its exact compatibility owner")
+            retired_binding = next((item for item in bindings if item["identity"] == owner), None)
+            if retired_binding is None or retired_binding["state"] != "active":
+                raise ValueError("retired enrollment compatibility owner is invalid")
+            _validate_retirement_receipt(retirement, enrollment_id, root, gitdir, owner, retired_binding)
         if any(not isinstance(event, dict) or not isinstance(event.get("action"), str)
                or not isinstance(event.get("at"), str) for event in events):
             raise ValueError("session enrollment event history is invalid")
@@ -372,7 +488,7 @@ def _read_registry(meta):
 
 
 def _write_registry(meta, registry):
-    data = (json.dumps(registry, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    data = _registry_bytes(registry)
     if len(data) > REGISTRY_LIMIT:
         raise ValueError(f"session enrollment registry exceeds {REGISTRY_LIMIT} bytes")
     _atomic_write(meta / "registry.json", data)
@@ -462,16 +578,33 @@ def _write_marker(meta, enrollment_id, identity, state, role, digest=None, *,
                   (json.dumps(marker, sort_keys=True) + "\n").encode("utf-8"))
 
 
-def _check_marker(meta, root, enrollment_id, binding):
+def _check_marker(meta, root, enrollment_id, binding, record=None):
     identity = binding["identity"]
     marker = _read_marker(meta, identity["harness"], identity["session_id"])
+    registry_retirement = record.get("retirement") if isinstance(record, dict) else None
+    marker_retirement = marker.get("retirement_receipt") if isinstance(marker, dict) else None
+    if (marker_retirement is not None and registry_retirement is not None
+            and marker_retirement != registry_retirement):
+        raise ValueError("retired enrollment marker and registry receipt disagree")
+    retirement = marker_retirement if marker_retirement is not None else registry_retirement
+    target = retirement.get("target") if isinstance(retirement, dict) else None
+    is_retired_target = (isinstance(target, dict) and target.get("harness") == identity["harness"]
+                         and target.get("session_id") == identity["session_id"])
+    if marker_retirement is not None or (retirement is not None and is_retired_target):
+        owner = _identity(root, identity["harness"], identity["session_id"])
+        _validate_retirement_receipt(retirement, enrollment_id, root, meta.parent.parent, owner, binding)
+    expected_state = "retired" if is_retired_target else binding["state"]
     if (marker is None or marker.get("root") != str(root)
             or marker.get("enrollment_id") != enrollment_id
-            or marker.get("state") != binding["state"] or marker.get("role") != binding["role"]
+            or marker.get("state") != expected_state or marker.get("role") != binding["role"]
             or marker.get("source_sha256") != binding["source_sha256"]
             or marker.get("predecessor") != binding.get("predecessor")
             or marker.get("successor") != binding.get("successor")):
         raise ValueError("exact-session required-binding marker is missing or inconsistent")
+    if ((is_retired_target and retirement is not None
+         and not _retirement_marker_matches(retirement, binding, marker))
+            or (marker_retirement is not None and not is_retired_target)):
+        raise ValueError("retired enrollment marker does not match its durable retirement receipt")
     return marker
 
 
@@ -500,6 +633,15 @@ def _pending_record(registry, harness, session_id):
     return None, None
 
 
+def _check_pending_marker(meta, root, enrollment_id, identity, outgoing):
+    marker = _read_marker(meta, identity["harness"], identity["session_id"])
+    if (marker is None or marker.get("root") != str(root)
+            or marker.get("enrollment_id") != enrollment_id
+            or marker.get("state") != "pending" or marker.get("role") != outgoing["role"]
+            or marker.get("predecessor") != outgoing["identity"]):
+        raise ValueError("pending successor marker is missing or inconsistent")
+
+
 def _file_status(root, binding):
     identity = binding["identity"]
     path = _session_path(root, identity["harness"], identity["session_id"])
@@ -524,15 +666,22 @@ def _copy(value):
     return json.loads(json.dumps(value, ensure_ascii=False))
 
 
-def _public(root, gitdir, enrollment_id, record, binding):
+def _public(root, gitdir, enrollment_id, record, binding, marker=None):
     identity = binding["identity"]
+    retirement = record.get("retirement")
+    if retirement is None and isinstance(marker, dict):
+        retirement = marker.get("retirement_receipt")
+    target = retirement.get("target") if isinstance(retirement, dict) else None
+    retired = (isinstance(target, dict) and target.get("harness") == identity["harness"]
+               and target.get("session_id") == identity["session_id"])
     return Binding(enrollment_id, str(root), str(gitdir), identity["harness"], identity["session_id"],
-                   binding["role"], binding["state"],
+                   binding["role"], "retired" if retired or binding["state"] == "retired" else binding["state"],
                    str(_session_path(root, identity["harness"], identity["session_id"])),
                    binding["source_file"], binding["source_sha256"], binding["source_bytes"],
                    _file_status(root, binding), tuple(_copy(event) for event in record["events"]),
                    _copy(binding["predecessor"]) if binding.get("predecessor") else None,
-                   _copy(binding["successor"]) if binding.get("successor") else None)
+                   _copy(binding["successor"]) if binding.get("successor") else None,
+                   _copy(retirement) if retired else None)
 
 
 def _pending_binding(root, gitdir, enrollment_id, record, outgoing):
@@ -661,16 +810,11 @@ def lookup(root, gitdir, harness, session_id):
             return None
         record, binding = _find_record(registry, harness, session_id)
         if binding:
-            _check_marker(meta, root, record["enrollment_id"], binding)
-            return _public(root, gitdir, record["enrollment_id"], record, binding)
+            marker = _check_marker(meta, root, record["enrollment_id"], binding, record)
+            return _public(root, gitdir, record["enrollment_id"], record, binding, marker)
         record, outgoing = _pending_record(registry, harness, session_id)
         if record:
-            marker = _read_marker(meta, harness, session_id)
-            if (marker is None or marker.get("root") != str(root)
-                    or marker.get("enrollment_id") != record["enrollment_id"]
-                    or marker.get("state") != "pending" or marker.get("role") != outgoing["role"]
-                    or marker.get("predecessor") != outgoing["identity"]):
-                raise ValueError("pending successor marker is missing or inconsistent")
+            _check_pending_marker(meta, root, record["enrollment_id"], record["pending_successor"], outgoing)
             return _pending_binding(root, gitdir, record["enrollment_id"], record, outgoing)
         if _read_marker(meta, harness, session_id) is not None:
             raise ValueError("required-binding marker references missing enrollment metadata")
@@ -698,16 +842,11 @@ def lookup_readonly(root, gitdir, harness, session_id):
     _validate_registry(registry, root, gitdir)
     record, binding = _find_record(registry, harness, session_id)
     if binding:
-        _check_marker(meta, root, record["enrollment_id"], binding)
-        return _public(root, gitdir, record["enrollment_id"], record, binding)
+        marker = _check_marker(meta, root, record["enrollment_id"], binding, record)
+        return _public(root, gitdir, record["enrollment_id"], record, binding, marker)
     record, outgoing = _pending_record(registry, harness, session_id)
     if record:
-        marker = _read_marker(meta, harness, session_id)
-        if (marker is None or marker.get("root") != str(root)
-                or marker.get("enrollment_id") != record["enrollment_id"]
-                or marker.get("state") != "pending" or marker.get("role") != outgoing["role"]
-                or marker.get("predecessor") != outgoing["identity"]):
-            raise ValueError("pending successor marker is missing or inconsistent")
+        _check_pending_marker(meta, root, record["enrollment_id"], record["pending_successor"], outgoing)
         return _pending_binding(root, gitdir, record["enrollment_id"], record, outgoing)
     if _read_marker(meta, harness, session_id) is not None:
         raise ValueError("required-binding marker references missing enrollment metadata")
@@ -719,14 +858,26 @@ def status(root, gitdir, harness, session_id):
     return lookup(root, gitdir, harness, session_id)
 
 
-def _role_holders(registry, role):
-    """Return enrollments whose active or pending-successor seat already uses this role."""
+def _role_holders(root, meta, registry, role):
+    """Return valid live or pending enrollments that hold this role."""
     holders = []
     for record in registry["enrollments"].values():
         if record["bindings"][-1]["role"] != role:
             continue
-        if record["active_identity"] is not None or record.get("pending_successor"):
-            holders.append(record)
+        identity = record["active_identity"] or record.get("pending_successor")
+        if identity is None:
+            continue
+        if record["active_identity"] is not None:
+            binding = _find(record, identity["harness"], identity["session_id"])
+            if binding is None:
+                raise ValueError("active role holder has no exact enrollment binding")
+            marker = _check_marker(meta, root, record["enrollment_id"], binding, record)
+            if record.get("retirement") is not None or marker.get("retirement_receipt") is not None:
+                continue
+        else:
+            outgoing = record["bindings"][-1]
+            _check_pending_marker(meta, root, record["enrollment_id"], identity, outgoing)
+        holders.append(record)
     return holders
 
 
@@ -743,7 +894,7 @@ def role_holders_readonly(root, gitdir, role):
         return []
     _validate_registry(registry, root, gitdir)
     result = []
-    for record in _role_holders(registry, role):
+    for record in _role_holders(root, meta, registry, role):
         identity = record["active_identity"] or record["pending_successor"]
         result.append({"enrollment_id": record["enrollment_id"], "harness": identity["harness"],
                        "session_id": identity["session_id"],
@@ -773,10 +924,14 @@ def enroll(root, gitdir, harness, session_id, source_file, role, validator, *,
     with _locked(root, gitdir, create=True) as (meta, registry):
         record, current = _find_record(registry, harness, session_id)
         if current:
+            if record.get("retirement") is not None:
+                raise ValueError("retired enrollment cannot receive a context update")
             if (current["state"] != "active" or record["active_identity"] != identity
                     or not reviewed_update or current["role"] != (from_role or role)):
                 raise ValueError("only the active same owner may submit a reviewed context update")
-            _check_marker(meta, root, record["enrollment_id"], current)
+            marker = _check_marker(meta, root, record["enrollment_id"], current, record)
+            if marker.get("retirement_receipt") is not None:
+                raise ValueError("retired enrollment cannot receive a context update")
             old, observed_size, observed_digest = _read_reviewable_session(root, harness, session_id)
             if (from_role is None and old is not None and observed_digest == current["source_sha256"]
                     and old == data and current["source_file"] == str(source_file)):
@@ -798,7 +953,7 @@ def enroll(root, gitdir, harness, session_id, source_file, role, validator, *,
             return _public(root, gitdir, record["enrollment_id"], record, current)
         if reviewed_update:
             raise ValueError("reviewed update requires this exact session's active enrollment")
-        if exclusive_role and _role_holders(registry, role):
+        if exclusive_role and _role_holders(root, meta, registry, role):
             raise ValueError(f"the {role} seat in this worktree is already held by another enrollment; "
                              "the owner must release it to this session before adoption")
         if len(registry["enrollments"]) >= MAX_ENROLLMENTS:
@@ -849,6 +1004,8 @@ def release(root, gitdir, enrollment_id, outgoing_harness, outgoing_session_id,
         if meta is None:
             raise ValueError("durable enrollment ID is missing from this worktree")
         record = _record(registry, enrollment_id)
+        if record.get("retirement") is not None:
+            raise ValueError("retired enrollment cannot be released or assigned a successor")
         outgoing = _find(record, old_harness, old_session)
         if outgoing is None:
             raise ValueError("outgoing identity is not bound to this enrollment")
@@ -857,7 +1014,7 @@ def release(root, gitdir, enrollment_id, outgoing_harness, outgoing_session_id,
         if prior:
             if prior.get("next_identity") != new_id or prior.get("evidence") != evidence:
                 raise ValueError("conflicting duplicate release is rejected")
-            _check_marker(meta, root, enrollment_id, outgoing)
+            _check_marker(meta, root, enrollment_id, outgoing, record)
             return _public(root, gitdir, enrollment_id, record, outgoing)
         if record["active_identity"] != old_id or outgoing["state"] != "active":
             raise ValueError("only the exact active owner may release this enrollment")
@@ -918,6 +1075,8 @@ def adopt(root, gitdir, enrollment_id, harness, session_id, source_file, role, e
         if meta is None:
             raise ValueError("durable enrollment ID is missing from this worktree")
         record = _record(registry, enrollment_id)
+        if record.get("retirement") is not None:
+            raise ValueError("retired enrollment cannot be adopted")
         existing = _find(record, harness, session_id)
         if existing and record["active_identity"] == identity and existing["state"] == "active":
             prior = next((event for event in reversed(record["events"])
@@ -925,7 +1084,9 @@ def adopt(root, gitdir, enrollment_id, harness, session_id, source_file, role, e
             if (prior and prior.get("source_sha256") == _digest(data)
                     and prior.get("source_file") == str(source_file)
                     and prior.get("role") == role and prior.get("evidence") == evidence):
-                _check_marker(meta, root, enrollment_id, existing)
+                marker = _check_marker(meta, root, enrollment_id, existing, record)
+                if marker.get("retirement_receipt") is not None:
+                    raise ValueError("retired enrollment cannot be adopted")
                 return _public(root, gitdir, enrollment_id, record, existing)
             raise ValueError("successor is already active; conflicting adoption is rejected")
         if record["active_identity"] is not None or record["pending_successor"] != identity:
@@ -1001,3 +1162,678 @@ def adopt(root, gitdir, enrollment_id, harness, session_id, source_file, role, e
             _write_session(root, harness, session_id, data)
         _write_registry(meta, registry)
         return _public(root, gitdir, enrollment_id, record, binding)
+
+
+def _retirement_request(value):
+    if not isinstance(value, RetirementRequest):
+        raise ValueError("retirement request is invalid")
+    enrollment_id = _enrollment_id(value.enrollment_id)
+    target_harness = _harness(value.target_harness)
+    target_session = _normalize_session(value.target_session_id, strict=True)
+    operator_root, operator_gitdir = _root_gitdir(value.operator_root, value.operator_gitdir)
+    operator_harness = _harness(value.operator_harness)
+    operator_session = _normalize_session(value.operator_session_id, strict=True)
+    operator_surface = _cmux_uuid(value.operator_surface, "operator surface")
+    operator_workspace = _cmux_uuid(value.operator_workspace, "operator workspace")
+    if value.mode not in RETIREMENT_MODES:
+        raise ValueError("retirement mode must be ordinary or coordinator-override")
+    if type(value.override_confirmed) is not bool:
+        raise ValueError("retirement override confirmation must be an explicit boolean")
+    if value.mode == "coordinator-override" and not value.override_confirmed:
+        raise ValueError("coordinator-override requires explicit --confirm-override")
+    if value.mode == "ordinary" and value.override_confirmed:
+        raise ValueError("--confirm-override applies only to coordinator-override mode")
+    if (target_harness, target_session) == (operator_harness, operator_session):
+        raise ValueError("the retirement target and coordinator identity must differ")
+    return RetirementRequest(enrollment_id, target_harness, target_session,
+                             str(operator_root), str(operator_gitdir), operator_harness,
+                             operator_session, operator_surface, operator_workspace, value.mode,
+                             _evidence(value.authorization_ref), value.override_confirmed)
+
+
+def _retirement_request_dict(request):
+    return {"enrollment_id": request.enrollment_id,
+            "target_harness": request.target_harness,
+            "target_session_id": request.target_session_id,
+            "operator_root": request.operator_root,
+            "operator_gitdir": request.operator_gitdir,
+            "operator_harness": request.operator_harness,
+            "operator_session_id": request.operator_session_id,
+            "operator_surface": request.operator_surface,
+            "operator_workspace": request.operator_workspace,
+            "mode": request.mode,
+            "authorization_ref": request.authorization_ref,
+            "override_confirmed": request.override_confirmed}
+
+
+def _retirement_plan_digest(plan):
+    payload = dict(plan)
+    payload.pop("plan_sha256", None)
+    return _digest(_canonical_json(payload).encode("utf-8"))
+
+
+def _request_matches_plan(request, plan):
+    if not isinstance(plan, dict):
+        return False
+    target = plan.get("target", {})
+    operator = plan.get("operator", {})
+    authorization = plan.get("authorization", {})
+    if not all(isinstance(value, dict) for value in (target, operator, authorization)):
+        return False
+    return (plan.get("protocol") == RETIREMENT_PROTOCOL
+            and target.get("enrollment_id") == request.enrollment_id
+            and target.get("harness") == request.target_harness
+            and target.get("session_id") == request.target_session_id
+            and operator.get("root") == request.operator_root
+            and operator.get("gitdir") == request.operator_gitdir
+            and operator.get("harness") == request.operator_harness
+            and operator.get("session_id") == request.operator_session_id
+            and operator.get("surface") == request.operator_surface
+            and operator.get("workspace") == request.operator_workspace
+            and operator.get("role") == "fleet-coordinator"
+            and plan.get("mode") == request.mode
+            and authorization.get("reference") == request.authorization_ref
+            and authorization.get("override_confirmed") is request.override_confirmed)
+
+
+def _receipt_matches_request(receipt, request):
+    if not isinstance(receipt, dict):
+        return False
+    target = receipt.get("target")
+    operator = receipt.get("operator")
+    authorization = receipt.get("authorization")
+    if not all(isinstance(value, dict) for value in (target, operator, authorization)):
+        return False
+    return (receipt.get("protocol") == RETIREMENT_PROTOCOL
+            and target.get("enrollment_id") == request.enrollment_id
+            and target.get("harness") == request.target_harness
+            and target.get("session_id") == request.target_session_id
+            and operator.get("root") == request.operator_root
+            and operator.get("gitdir") == request.operator_gitdir
+            and operator.get("harness") == request.operator_harness
+            and operator.get("session_id") == request.operator_session_id
+            and operator.get("surface") == request.operator_surface
+            and operator.get("workspace") == request.operator_workspace
+            and receipt.get("mode") == request.mode
+            and authorization.get("reference") == request.authorization_ref
+            and authorization.get("override_confirmed") is request.override_confirmed)
+
+
+def _retirement_operator(request):
+    root, gitdir = Path(request.operator_root), Path(request.operator_gitdir)
+    meta, _registry_data, registry = _read_retirement_snapshot(root, gitdir)
+    record, binding = _find_record(registry, request.operator_harness, request.operator_session_id)
+    identity = _identity(root, request.operator_harness, request.operator_session_id)
+    if (record is None or binding is None or record.get("retirement") is not None
+            or record.get("active_identity") != identity or binding.get("state") != "active"
+            or binding.get("role") != "fleet-coordinator"):
+        raise ValueError("retirement requires the exact active Fleet Coordinator binding")
+    marker = _check_marker(meta, root, record["enrollment_id"], binding, record)
+    if marker.get("retirement_receipt") is not None:
+        raise ValueError("retirement requires the exact active Fleet Coordinator binding")
+    operator = _public(root, gitdir, record["enrollment_id"], record, binding, marker)
+    if operator.file_status != "valid":
+        raise ValueError("the active Fleet Coordinator context is not intact")
+    return {"root": str(root), "gitdir": str(gitdir), "harness": operator.harness,
+            "session_id": operator.session_id, "enrollment_id": operator.enrollment_id,
+            "role": operator.role,
+            "surface": request.operator_surface, "workspace": request.operator_workspace}
+
+
+def _read_retirement_snapshot(root, gitdir):
+    meta = _meta_path(gitdir)
+    _check_path(meta)
+    registry_data = _read_file(meta / "registry.json", REGISTRY_LIMIT)
+    try:
+        registry = json.loads(registry_data.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError("session enrollment registry is corrupt") from error
+    _validate_registry(registry, root, gitdir)
+    return meta, registry_data, registry
+
+
+def _already_retired_plan(receipt, request, operator):
+    if not _receipt_matches_request(receipt, request) or receipt.get("operator") != operator:
+        raise ValueError("conflicting retirement already exists for this enrollment")
+    plan = {"protocol": RETIREMENT_PROTOCOL, "state": "already_retired",
+            "target": _copy(receipt["target"]), "operator": _copy(receipt["operator"]),
+            "mode": receipt["mode"], "authorization": _copy(receipt["authorization"]),
+            "decision": {"allowed": True, "blockers": []},
+            "plan_sha256": receipt["plan_sha256"], "retirement_receipt": _copy(receipt)}
+    return plan
+
+
+def _marker_bytes(marker):
+    data = (json.dumps(marker, sort_keys=True) + "\n").encode("utf-8")
+    if len(data) > 16 * 1024:
+        raise ValueError("retirement target marker exceeds its bounded read size")
+    return data
+
+
+def _retirement_proof_state(root, gitdir, request, proofs):
+    if not isinstance(proofs, dict):
+        raise ValueError("retirement proof reader did not return structured evidence")
+    native = proofs.get("native_terminal")
+    timers = proofs.get("checkpoint_timers")
+    if not isinstance(native, dict) or not isinstance(timers, dict):
+        raise ValueError("retirement proof reader omitted native or checkpoint timer evidence")
+    native_status = native.get("status")
+    native_session = _normalize_session(native.get("session_id"), strict=False)
+    if native_status == "identity_mismatch":
+        raise ValueError("native evidence identity mismatch vetoes retirement")
+    if native_status == "conflict":
+        raise ValueError("conflicting native session observations veto retirement")
+    if (native.get("harness") == request.target_harness
+            and native_session == request.target_session_id
+            and (native.get("root") is not None or native.get("gitdir") is not None)
+            and (native.get("root") != str(root) or native.get("gitdir") != str(gitdir))):
+        raise ValueError("native evidence worktree identity mismatch vetoes retirement")
+    native_ready = (native_status == "ended"
+                    and native.get("harness") == request.target_harness
+                    and native_session == request.target_session_id
+                    and native.get("root") == str(root)
+                    and native.get("gitdir") == str(gitdir)
+                    and native.get("complete") is True
+                    and native.get("freshness") == "current"
+                    and native.get("local") is True
+                    and native.get("matches") == 1)
+    timer_ready = (request.target_harness == "codex"
+                   and timers.get("status") == "no-producer"
+                   and timers.get("producer") == "none"
+                   and timers.get("complete") is True)
+    blockers = []
+    if not native_ready:
+        blockers.append("positive exact current native terminal evidence is unavailable")
+    if not timer_ready:
+        blockers.append("complete checkpoint timer evidence is unavailable")
+    allowed = request.mode == "coordinator-override" or not blockers
+    return {"native_ready": native_ready, "timer_ready": timer_ready,
+            "blockers": blockers, "allowed": allowed}
+
+
+def _pending_successor_marker(meta, root, enrollment_id, target_identity):
+    directory = meta / "bindings"
+    if not _lexists(directory):
+        return None
+    _check_path(directory)
+    if not directory.is_dir():
+        raise ValueError("required-binding marker store is not a directory")
+    maximum = MAX_ENROLLMENTS * (MAX_BINDINGS + 1)
+    names = sorted(name for name in os.listdir(directory) if name.endswith(".json"))
+    if len(names) > maximum:
+        raise ValueError("required-binding marker store exceeds the retirement scan bound")
+    total = 0
+    for name in names:
+        path = directory / name
+        data = _read_file(path, 16 * 1024)
+        total += len(data)
+        if total > RETIREMENT_MARKER_SCAN_LIMIT:
+            raise ValueError("required-binding marker store exceeds the retirement read bound")
+        try:
+            marker = json.loads(data.decode("utf-8"))
+        except (UnicodeError, json.JSONDecodeError) as error:
+            raise ValueError("required-binding marker is corrupt during retirement transition check") from error
+        if not isinstance(marker, dict):
+            raise ValueError("required-binding marker is invalid during retirement transition check")
+        try:
+            harness = _harness(marker.get("harness"))
+            session_id = _normalize_session(marker.get("session_id"), strict=True)
+        except ValueError as error:
+            raise ValueError("required-binding marker identity is invalid during retirement transition check") from error
+        if (marker.get("harness") != harness or marker.get("session_id") != session_id
+                or marker.get("state") not in ("active", "pending", "released", "retired")
+                or _marker_path(meta, harness, session_id).name != name):
+            raise ValueError("required-binding marker is inconsistent during retirement transition check")
+        if marker.get("state") == "pending" and marker.get("predecessor") == target_identity:
+            if marker.get("root") != str(root) or marker.get("enrollment_id") != enrollment_id:
+                raise ValueError("pending successor marker conflicts with the exact retirement target")
+            return marker
+    return None
+
+
+def _retirement_target(root, request, registry, meta):
+    record = registry["enrollments"].get(request.enrollment_id)
+    if record is None:
+        raise ValueError("durable enrollment ID is missing from this worktree")
+    binding = _find(record, request.target_harness, request.target_session_id)
+    if binding is None:
+        raise ValueError("retirement target identity is not bound to this exact enrollment")
+    marker = _check_marker(meta, root, request.enrollment_id, binding, record)
+    receipt = marker.get("retirement_receipt") or record.get("retirement")
+    if receipt is not None:
+        return record, binding, marker, receipt
+    target_identity = _identity(root, request.target_harness, request.target_session_id)
+    if (record.get("active_identity") != target_identity or binding.get("state") != "active"
+            or record.get("pending_successor") is not None):
+        raise ValueError("conflicting enrollment transition vetoes retirement")
+    if _pending_successor_marker(meta, root, request.enrollment_id, target_identity) is not None:
+        raise ValueError("pending successor marker conflicts with retirement")
+    return record, binding, marker, None
+
+
+def _build_retirement_plan(root, gitdir, request, proofs, registry, meta, operator):
+    record, binding, marker, receipt = _retirement_target(root, request, registry, meta)
+    if receipt is not None:
+        return _already_retired_plan(receipt, request, operator)
+    proof_state = _retirement_proof_state(root, gitdir, request, proofs)
+    timers = proofs["checkpoint_timers"]
+    marker_data = _read_file(_marker_path(meta, request.target_harness, request.target_session_id), 16 * 1024)
+    preimages = {"target_record_sha256": _digest(_canonical_json(record).encode("utf-8")),
+                 "target_marker_sha256": _digest(marker_data),
+                 "checkpoint_state_sha256": timers.get("checkpoint_state_sha256")}
+    authorization = {"reference": request.authorization_ref,
+                     "override_confirmed": request.override_confirmed,
+                     "authenticated_by_tool": False,
+                     "notice": "The reference records existing scoped authorization; Pattern Buffer does not authenticate it."}
+    plan = {"protocol": RETIREMENT_PROTOCOL,
+            "target": {"root": str(root), "gitdir": str(gitdir),
+                       "enrollment_id": request.enrollment_id,
+                       "harness": request.target_harness, "session_id": request.target_session_id,
+                       "role": binding["role"]},
+            "operator": operator, "mode": request.mode, "authorization": authorization,
+            "proofs": {"native_terminal": _copy(proofs["native_terminal"]),
+                       "checkpoint_timers": _copy(timers)},
+            "preimages": preimages,
+            "decision": {"allowed": proof_state["allowed"], "blockers": proof_state["blockers"]},
+            "effects": {"target": "retired", "successor_created": False,
+                        "history_preserved": True, "checkpoint_changed": False,
+                        "registry_changed": False, "unrelated_enrollments_changed": False}}
+    plan["plan_sha256"] = _retirement_plan_digest(plan)
+    return plan
+
+
+def _retirement_receipt(plan, retired_at):
+    retirement_id = str(uuid.uuid5(uuid.NAMESPACE_URL,
+                                   RETIREMENT_PROTOCOL + ":" + plan["plan_sha256"]))
+    return {"protocol": RETIREMENT_PROTOCOL, "retirement_id": retirement_id,
+            "retired_at": retired_at, "plan_sha256": plan["plan_sha256"],
+            "target": _copy(plan["target"]), "operator": _copy(plan["operator"]),
+            "mode": plan["mode"], "authorization": _copy(plan["authorization"]),
+            "findings": _copy(plan["proofs"]), "preimages": _copy(plan["preimages"]),
+            "notice": "The receipt records observed findings and the supplied authorization reference; the reference is not authenticated by Pattern Buffer."}
+
+
+def retirement_plan(root, gitdir, request, *, proof_reader):
+    """Build a read-only exact-target plan without creating a registry lock."""
+    request = _retirement_request(request)
+    root, gitdir = _root_gitdir(root, gitdir)
+    meta, _registry_data, registry = _read_retirement_snapshot(root, gitdir)
+    operator = _retirement_operator(request)
+    record, _binding, _marker, receipt = _retirement_target(root, request, registry, meta)
+    if receipt is not None:
+        return _already_retired_plan(receipt, request, operator)
+    proofs = proof_reader()
+    return _build_retirement_plan(root, gitdir, request, proofs, registry, meta, operator)
+
+
+def apply_retirement(root, gitdir, request, plan_sha256, *, proof_reader):
+    """Apply a reviewed retirement with one atomic target-marker replacement."""
+    request = _retirement_request(request)
+    if not isinstance(plan_sha256, str) or not _DIGEST.fullmatch(plan_sha256):
+        raise ValueError("retirement apply requires the exact reviewed plan SHA-256")
+    root, gitdir = _root_gitdir(root, gitdir)
+    with _locked(root, gitdir, create=False) as (meta, registry):
+        if meta is None:
+            raise ValueError("durable enrollment ID is missing from this worktree")
+        operator = _retirement_operator(request)
+        _record, _binding, _marker, receipt = _retirement_target(root, request, registry, meta)
+        if receipt is not None:
+            if (not _receipt_matches_request(receipt, request) or receipt.get("operator") != operator
+                    or receipt.get("plan_sha256") != plan_sha256):
+                raise ValueError("conflicting retirement already exists for this enrollment")
+            return _copy(receipt)
+
+        proofs = proof_reader()
+        plan = _build_retirement_plan(root, gitdir, request, proofs, registry, meta, operator)
+        if plan.get("plan_sha256") != plan_sha256:
+            raise ValueError("retirement target preimage or evidence changed; inspect a fresh plan")
+        if not plan["decision"]["allowed"]:
+            raise ValueError("ordinary retirement requires positive exact native terminal and complete checkpoint timer evidence")
+        if _retirement_operator(request) != plan["operator"]:
+            raise ValueError("Fleet Coordinator enrollment changed after planning; inspect a fresh plan")
+
+        registry_data = _read_file(meta / "registry.json", REGISTRY_LIMIT)
+        try:
+            current_registry = json.loads(registry_data.decode("utf-8"))
+        except (UnicodeError, json.JSONDecodeError) as error:
+            raise ValueError("session enrollment registry is corrupt during retirement apply") from error
+        _validate_registry(current_registry, root, gitdir)
+        current_record = current_registry["enrollments"].get(request.enrollment_id)
+        if (not isinstance(current_record, dict)
+                or _digest(_canonical_json(current_record).encode("utf-8"))
+                != plan["preimages"]["target_record_sha256"]):
+            raise ValueError("retirement target enrollment changed after proof refresh")
+        target_identity = _identity(root, request.target_harness, request.target_session_id)
+        _record_now, _binding_now, marker, current_receipt = _retirement_target(
+            root, request, current_registry, meta)
+        if current_receipt is not None:
+            raise ValueError("retirement target changed after proof refresh; inspect the current receipt")
+        marker_path = _marker_path(meta, request.target_harness, request.target_session_id)
+        marker_data = _read_file(marker_path, 16 * 1024)
+        if _digest(marker_data) != plan["preimages"]["target_marker_sha256"]:
+            raise ValueError("retirement target marker changed after proof refresh")
+        if _pending_successor_marker(meta, root, request.enrollment_id, target_identity) is not None:
+            raise ValueError("pending successor marker conflicts with retirement")
+        refreshed_proofs = proof_reader()
+        if refreshed_proofs != plan["proofs"]:
+            raise ValueError("retirement evidence changed before marker publication; inspect a fresh plan")
+        if _retirement_proof_state(root, gitdir, request, refreshed_proofs)["allowed"] is not True:
+            raise ValueError("ordinary retirement requires positive exact native terminal and complete checkpoint timer evidence")
+        if _retirement_operator(request) != plan["operator"]:
+            raise ValueError("Fleet Coordinator enrollment changed before marker publication")
+
+        receipt = _retirement_receipt(plan, _now())
+        marker.update(state="retired", retirement_id=receipt["retirement_id"],
+                      retirement_plan_sha256=plan["plan_sha256"], retirement_receipt=receipt)
+        _atomic_write(marker_path, _marker_bytes(marker))
+        written = _read_marker(meta, request.target_harness, request.target_session_id)
+        if written != marker:
+            raise ValueError("atomic retirement marker did not retain its exact receipt")
+        return _copy(receipt)
+
+
+def _retirement_cmux_json(ci, executable, arguments, label):
+    helper = ci.checkpoints()
+    code, output, timed_out, oversized = helper._bounded_attention_process(
+        [executable, *arguments], b"", output_limit=256 * 1024)
+    if code or timed_out or oversized:
+        raise ValueError(f"CMUX {label} failed or exceeded its bounded read")
+    try:
+        payload = json.loads(output.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"CMUX {label} returned invalid JSON") from error
+    if not isinstance(payload, dict):
+        raise ValueError(f"CMUX {label} returned an incomplete response")
+    return payload
+
+
+def _retirement_cmux_uuid(value):
+    try:
+        return str(uuid.UUID(value))
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def _retirement_projections(item):
+    projections = item.get("projections")
+    if not isinstance(projections, list) or not projections:
+        return None
+    result = []
+    for projection in projections:
+        if not isinstance(projection, dict):
+            return None
+        surface = _retirement_cmux_uuid(projection.get("panel_id"))
+        workspace = _retirement_cmux_uuid(projection.get("workspace_id"))
+        if surface is None or workspace is None:
+            return None
+        result.append((surface, workspace))
+    return result
+
+
+def _retirement_current(ci, executable, *, require_complete=True):
+    payload = _retirement_cmux_json(ci, executable, ["current", "--json", "--limit", "200"], "current")
+    if not isinstance(payload.get("items"), list):
+        raise ValueError("CMUX current is incomplete")
+    complete = (payload.get("truncated") is False
+                and isinstance(payload.get("owner_availability"), dict)
+                and payload["owner_availability"].get("agent_sessions") == "available")
+    if require_complete and not complete:
+        raise ValueError("CMUX current is incomplete or owner-session availability is unknown")
+    return payload
+
+
+def _retirement_native_caller(ci, harness, session, target_root, target_gitdir, operator_worktree):
+    session = _normalize_session(session, strict=True)
+    ci.require_own_session(harness, session)
+    executable = shutil.which("cmux")
+    if not executable:
+        raise ValueError("CMUX is unavailable; retirement requires a verified native caller")
+    identify = _retirement_cmux_json(
+        ci, executable, ["--json", "--id-format", "uuids", "identify"], "identify")
+    caller = identify.get("caller")
+    if not isinstance(caller, dict) or caller.get("surface_type") != "terminal":
+        raise ValueError("CMUX caller is not a terminal surface")
+    surface = _retirement_cmux_uuid(caller.get("surface_id"))
+    workspace = _retirement_cmux_uuid(caller.get("workspace_id"))
+    if surface is None or workspace is None:
+        raise ValueError("CMUX caller surface or workspace identity is invalid")
+
+    payload = _retirement_current(ci, executable)
+    matches = []
+    mismatched = []
+    malformed = False
+    for item in payload["items"]:
+        if not isinstance(item, dict) or not isinstance(item.get("agents"), list):
+            malformed = True
+            continue
+        for agent in item["agents"]:
+            if not isinstance(agent, dict):
+                malformed = True
+                continue
+            if _normalize_session(agent.get("session_id"), strict=False) != session:
+                continue
+            if agent.get("kind") != harness:
+                mismatched.append(agent.get("kind"))
+            else:
+                matches.append((item, agent))
+    if mismatched:
+        raise ValueError("CMUX caller identity mismatch: exact session appears under another harness")
+    if len(matches) > 1:
+        raise ValueError("CMUX caller identity conflict: exact session appears more than once")
+    if malformed or not matches:
+        raise ValueError("CMUX current does not contain one complete exact caller session")
+    item, agent = matches[0]
+    projections = _retirement_projections(item)
+    if (not isinstance(item.get("freshness"), dict)
+            or item["freshness"].get("state") != "current"
+            or not isinstance(item.get("placement"), dict)
+            or item["placement"].get("kind") != "local"
+            or agent.get("state") not in ("working", "idle", "needs_input")
+            or projections is None
+            or projections.count((surface, workspace)) != 1):
+        raise ValueError("CMUX caller is stale, nonlocal, inactive, or outside its identified surface")
+    native_cwd = item.get("cwd")
+    if not isinstance(native_cwd, str) or not Path(native_cwd).is_absolute():
+        raise ValueError("CMUX caller worktree is unavailable")
+    native_root, native_gitdir = ci.retirement_checkout(native_cwd)
+    process_root, process_gitdir = ci.retirement_checkout(Path.cwd())
+    if (native_root, native_gitdir) != (process_root, process_gitdir):
+        raise ValueError("CMUX caller worktree does not match the command process worktree")
+    if operator_worktree is not None:
+        explicit_root, explicit_gitdir = ci.retirement_checkout(operator_worktree)
+        if (explicit_root, explicit_gitdir) != (native_root, native_gitdir):
+            raise ValueError("--operator-worktree does not match the authenticated CMUX caller worktree")
+    elif (native_root, native_gitdir) != (target_root, target_gitdir):
+        raise ValueError("cross-worktree retirement requires an explicit --operator-worktree")
+    return {"root": str(native_root), "gitdir": str(native_gitdir),
+            "harness": harness, "session_id": session,
+            "surface": surface, "workspace": workspace}
+
+
+def _retirement_native_terminal(ci, root, gitdir, harness, session):
+    unavailable = {"status": "unavailable", "harness": harness, "session_id": session,
+                   "complete": False, "freshness": "unknown", "local": False, "matches": 0,
+                   "target_root": str(root), "target_gitdir": str(gitdir)}
+    executable = shutil.which("cmux")
+    if not executable:
+        return {**unavailable, "reason": "cmux is unavailable"}
+    try:
+        payload = _retirement_current(ci, executable, require_complete=False)
+    except (OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
+        return {**unavailable, "reason": str(error)}
+    matches = []
+    mismatched = []
+    malformed = False
+    for item in payload["items"]:
+        if not isinstance(item, dict) or not isinstance(item.get("agents"), list):
+            malformed = True
+            continue
+        for agent in item["agents"]:
+            if not isinstance(agent, dict):
+                malformed = True
+                continue
+            if _normalize_session(agent.get("session_id"), strict=False) != session:
+                continue
+            if agent.get("kind") != harness:
+                mismatched.append(agent.get("kind"))
+            else:
+                matches.append((item, agent))
+    if mismatched:
+        return {**unavailable, "status": "identity_mismatch", "reason": "CMUX reports the exact session under another harness",
+                "observed_harnesses": sorted({str(kind) for kind in mismatched})}
+    if len(matches) > 1:
+        return {**unavailable, "status": "conflict", "reason": "CMUX reports the exact session more than once",
+                "matches": len(matches)}
+    if not matches:
+        return {**unavailable, "reason": "exact native session is absent from current CMUX projection"}
+    item, agent = matches[0]
+    native_cwd = item.get("cwd")
+    observed_root = observed_gitdir = None
+    if isinstance(native_cwd, str) and Path(native_cwd).is_absolute():
+        try:
+            observed_root, observed_gitdir = ci.retirement_checkout(native_cwd)
+        except (OSError, TypeError, ValueError, subprocess.SubprocessError):
+            observed_root = observed_gitdir = None
+        if (observed_root, observed_gitdir) != (None, None) and (observed_root, observed_gitdir) != (root, gitdir):
+            return {**unavailable, "status": "identity_mismatch",
+                    "reason": "exact CMUX terminal session belongs to another canonical worktree",
+                    "root": str(observed_root), "gitdir": str(observed_gitdir),
+                    "freshness": "current", "local": True, "matches": 1}
+    complete = (payload.get("truncated") is False
+                and isinstance(payload.get("owner_availability"), dict)
+                and payload["owner_availability"].get("agent_sessions") == "available")
+    if malformed or not complete:
+        return {**unavailable, "reason": "cmux current was incomplete", "matches": 1}
+    freshness = item.get("freshness")
+    placement = item.get("placement")
+    current = isinstance(freshness, dict) and freshness.get("state") == "current"
+    local = isinstance(placement, dict) and placement.get("kind") == "local"
+    state = agent.get("state")
+    if not current or not local:
+        return {**unavailable, "reason": "exact CMUX observation is stale or not local",
+                "freshness": "current" if current else "stale-or-unknown", "local": local, "matches": 1}
+    projections = _retirement_projections(item)
+    if projections is None:
+        return {**unavailable, "reason": "exact CMUX terminal projection is incomplete",
+                "freshness": "current", "local": True, "matches": 1}
+    if not isinstance(native_cwd, str) or not Path(native_cwd).is_absolute():
+        return {**unavailable, "reason": "exact CMUX terminal worktree is unavailable",
+                "freshness": "current", "local": True, "matches": 1}
+    if observed_root is None or observed_gitdir is None:
+        return {**unavailable, "reason": "exact CMUX terminal worktree could not be resolved",
+                "freshness": "current", "local": True, "matches": 1}
+    return {"status": "ended" if state == "ended" else "active",
+            "harness": harness, "session_id": session, "complete": True,
+            "freshness": "current", "local": True, "matches": 1,
+            "root": str(observed_root), "gitdir": str(observed_gitdir),
+            "surface_count": len(projections),
+            "observed_state": state if isinstance(state, str) else "unknown"}
+
+
+def _retirement_timer_metadata(state):
+    timer = state.get("idle_timer") if isinstance(state, dict) else None
+    if timer is None:
+        return None
+    if not isinstance(timer, dict):
+        return {"status": "invalid-metadata"}
+    allowed = ("status", "timer_id", "request_id", "pending_request_id", "reconciled_request_id")
+    metadata = {}
+    redacted = bool(set(timer).difference(allowed))
+    for key in allowed:
+        value = timer.get(key)
+        if key not in timer:
+            continue
+        if value is None:
+            redacted = True
+            continue
+        pattern = r"[A-Za-z0-9_-]{1,64}" if key == "status" else r"[A-Za-z0-9._:-]{1,128}"
+        if isinstance(value, str) and re.fullmatch(pattern, value):
+            metadata[key] = value
+        else:
+            redacted = True
+    if redacted:
+        metadata["redacted_extra_fields"] = True
+    return metadata
+
+
+def _retirement_checkpoint_timers(ci, root, gitdir, harness, session):
+    helper = ci.checkpoints()
+    state_path_ = helper._state_path(gitdir, harness, session)
+    checkpoint_sha = None
+    state = None
+    path_state = "missing"
+    try:
+        if not state_path_.exists():
+            if any(item.is_symlink() for item in (state_path_, *state_path_.parents)):
+                raise ValueError("checkpoint metadata path contains a symlink")
+        elif helper._check_path(state_path_, missing_ok=True):
+            store = ci.auxiliary("sessions")
+            data = store._read_file(state_path_, 64 * 1024)
+            checkpoint_sha = hashlib.sha256(data).hexdigest()
+            _, state = helper._load_state(ci, root, gitdir, harness, session)
+            if store._read_file(state_path_, 64 * 1024) != data:
+                raise ValueError("checkpoint metadata changed while retirement evidence was read")
+            path_state = "valid"
+    except ValueError as error:
+        if str(error) == "checkpoint identity changed":
+            raise ValueError("checkpoint identity mismatch vetoes retirement") from error
+        path_state = "invalid"
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        path_state = "invalid"
+    metadata = _retirement_timer_metadata(state)
+    if harness == "codex":
+        if path_state == "invalid":
+            status, complete, reason = "unavailable", False, "exact checkpoint timer metadata is unreadable"
+        elif metadata:
+            status, complete, reason = "unexpected-metadata", False, "Codex checkpoint contains idle timer metadata"
+        else:
+            status, complete, reason = "no-producer", True, "Pattern Buffer idle timers are produced only for Claude"
+        return {"status": status, "producer": "none" if status == "no-producer" else "unknown",
+                "complete": complete, "reason": reason,
+                "checkpoint_state": path_state, "checkpoint_state_sha256": checkpoint_sha,
+                "saved_timer": metadata}
+    return {"status": "unavailable", "producer": "claude-temporal",
+            "complete": False,
+            "reason": "no supported complete Temporal metadata query is available for an ended owner",
+            "checkpoint_state": path_state, "checkpoint_state_sha256": checkpoint_sha,
+            "saved_timer": metadata}
+
+
+def retirement_proofs(ci, root, gitdir, harness, session):
+    return {"native_terminal": _retirement_native_terminal(ci, root, gitdir, harness, session),
+            "checkpoint_timers": _retirement_checkpoint_timers(ci, root, gitdir, harness, session)}
+
+
+def enrollment_retire(ci, root, gitdir, args):
+    store = ci.auxiliary("sessions")
+    caller = _retirement_native_caller(ci, args.operator_harness, args.operator_session,
+                                       root, gitdir, args.operator_worktree)
+    request = store.RetirementRequest(
+        enrollment_id=args.enrollment_id, target_harness=args.harness,
+        target_session_id=args.session, operator_root=caller["root"],
+        operator_gitdir=caller["gitdir"], operator_harness=caller["harness"],
+        operator_session_id=caller["session_id"], operator_surface=caller["surface"],
+        operator_workspace=caller["workspace"], mode=args.mode,
+        authorization_ref=args.authorization_ref,
+        override_confirmed=args.confirm_override)
+    request = store._retirement_request(request)
+
+    def proof_reader():
+        current_caller = _retirement_native_caller(
+            ci, args.operator_harness, args.operator_session,
+            root, gitdir, args.operator_worktree)
+        if current_caller != caller:
+            raise ValueError("authenticated Fleet Coordinator native identity changed after planning")
+        return retirement_proofs(ci, root, gitdir, request.target_harness, request.target_session_id)
+
+    plan = store.retirement_plan(root, gitdir, request, proof_reader=proof_reader)
+    if not args.apply:
+        if args.plan_sha256:
+            raise ValueError("--plan-sha256 is used only with --apply")
+        return {"state": "already-retired" if plan.get("state") == "already_retired" else "planned",
+                "plan": plan, "receipt": plan.get("retirement_receipt")}
+    if not args.plan_sha256:
+        raise ValueError("--apply requires the exact reviewed --plan-sha256")
+    receipt = store.apply_retirement(root, gitdir, request, args.plan_sha256,
+                                     proof_reader=proof_reader)
+    return {"state": "retired", "plan": plan, "receipt": receipt}
