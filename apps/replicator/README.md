@@ -93,6 +93,11 @@ It needs a local CMUX terminal with a native recorded resume command for the sam
 The script uses the CMUX CLI internally, so the operator does not need to drive the terminal UI.
 The source checkout equivalent is `python3 apps/replicator/replicator.py restart --session SESSION_ID`.
 
+To resume in a different local directory, pass `--cwd PATH`.
+Replicator checks the directory and saved native launch command before interrupting the session.
+The restart record includes the original, requested and observed directories.
+A relative path resolves from the terminal that makes the request.
+
 The command starts a detached restart worker and prints the path of its private JSON record.
 The worker waits for an idle session and empty composer, then records native subagent IDs and observed models separately from OS child processes.
 Child records may include completed work and do not establish a PID for each logical subagent.

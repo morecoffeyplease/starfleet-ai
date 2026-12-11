@@ -4,7 +4,10 @@
 
 Run `replicator restart --session SESSION_ID` from a regular terminal for an authorized local Claude Code or Codex session already running in CMUX.
 Use `replicator restart --help` for the command and `--state-dir PATH` to select a private record directory.
-The session keeps its existing launcher, worktree, and native session ID.
+The session keeps its existing launcher, worktree, and native session ID by default.
+Use `replicator restart --session SESSION_ID --cwd /absolute/target` to resume in a different local directory in the same CMUX workspace.
+Replicator validates the path and the saved command before stopping the original session.
+The private restart record shows the original, requested and observed directories.
 
 1. Replicator verifies the exact native owner and recorded resume binding.
    It waits for an idle turn and empty composer.

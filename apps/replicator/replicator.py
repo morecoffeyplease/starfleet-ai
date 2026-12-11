@@ -655,6 +655,7 @@ def build_parser():
     retirement.add_argument("--json", action="store_true", help="print exact bindings and evidence as JSON")
     restart = commands.add_parser("restart", help="restart an existing local Claude or Codex session in a new CMUX tab")
     restart.add_argument("--session", required=True, metavar="UUID")
+    restart.add_argument("--cwd", type=Path, metavar="PATH", help="restart in a different local working directory")
     restart.add_argument("--state-dir", type=Path, metavar="PATH")
     return parser
 
@@ -706,7 +707,7 @@ def main(argv=None):
         try:
             session = restart.session_uuid(args.session)
             state_dir = args.state_dir or restart.DEFAULT_STATE
-            return restart.request_restart(session, state_dir)
+            return restart.request_restart(session, state_dir, args.cwd)
         except (ValueError, OSError, RuntimeError) as exc:
             parser.exit(1, f"Replicator: {exc}\n")
     if args.command == "retirement-preview":

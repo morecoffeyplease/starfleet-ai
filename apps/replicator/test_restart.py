@@ -50,6 +50,37 @@ class RestartTests(unittest.TestCase):
         with patch.object(restart, "screen", return_value="❯ An unsent edit"):
             self.assertFalse(restart.composer_empty({}))
 
+    def test_invalid_restart_directory_does_not_start_worker(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            with patch.object(restart, "live_session") as observe, patch.object(restart.subprocess, "Popen") as spawn:
+                with self.assertRaisesRegex(RuntimeError, "Cannot resolve restart directory"):
+                    restart.request_restart("session", directory / "records", directory / "missing")
+            observe.assert_not_called()
+            spawn.assert_not_called()
+            self.assertFalse((directory / "records").exists())
+
+    def test_requested_cwd_removes_only_stock_resume_prefix(self):
+        with tempfile.TemporaryDirectory(prefix="replicator's original ") as root:
+            saved = str(Path(root).resolve())
+            quoted = "'" + saved.replace("'", "'\\''") + "'"
+            payload = "/bin/sh -c 'claude --resume session --permission-mode default'"
+            command = f"cd -- {quoted} 2>/dev/null || [ ! -d {quoted} ] && {payload}"
+            row = {"agent": "claude", "pid": 12, "cwd": saved, "workspace_id": "workspace",
+                   "surface_id": "surface", "session_id": "session"}
+            metadata = {"source": "agent-hook", "execution_location": "local", "kind": "claude",
+                        "checkpoint_id": "session", "cwd": saved, "command": command}
+            caller = {"caller": {"surface_type": "terminal", "surface_ref": "surface"}}
+            panel = {"surfaces": [{"ref": "surface", "pane_ref": "pane", "resume_binding": metadata}]}
+            with patch.object(restart, "cmux_json", side_effect=[caller, panel, caller, panel]):
+                self.assertEqual(restart.resume_binding(row), ("pane", command))
+                self.assertEqual(restart.resume_binding(row, "/requested"), ("pane", payload))
+
+            metadata["command"] = payload
+            with patch.object(restart, "cmux_json", side_effect=[caller, panel]):
+                with self.assertRaisesRegex(RuntimeError, "Cannot change directories"):
+                    restart.resume_binding(row, "/requested")
+
     def test_restart_record_is_private(self):
         with tempfile.TemporaryDirectory() as root:
             record = Path(root) / "result.json"
