@@ -1,12 +1,14 @@
-"""Disk-space monitoring for one opted-in Fleet Operations instance."""
+"""Disk monitoring and on-demand resource inventory for Fleet Operations."""
 
+import json
+import math
 import os
 from pathlib import Path
 import shutil
 import subprocess
 
 from hailing_frequencies import (
-    DISCORD_REPLY_READINESS, _read_diagnostic_json, atomic_json, identity, require,
+    DISCORD_REPLY_READINESS, _read_diagnostic_json, atomic_json, identity, require, session_identity,
 )
 
 GB = 1_000_000_000
@@ -121,3 +123,81 @@ def doctor(app):
             "sample_fresh": fresh, "free_bytes": state.get("free_bytes"),
             "sample_error": state.get("sample_error"), "delivery_error": route_error,
             "delivery": state.get("delivery", "unknown"), "message_id": state.get("message_id")}
+
+
+def resource_inventory(app, config_path):
+    """Run one locally configured list adapter and report exact owner evidence."""
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    require(isinstance(config, dict) and set(config) == {"kind", "list_command"},
+            "Inventory config requires kind and list_command")
+    kind, command = config["kind"], config["list_command"]
+    require(isinstance(kind, str) and kind.strip(), "Resource kind must be nonempty")
+    require(isinstance(command, list) and command and
+            all(isinstance(arg, str) and "\0" not in arg for arg in command) and
+            Path(command[0]).is_absolute(), "List adapter must be an absolute executable and an argument array")
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=False)
+    require(result.returncode == 0, f"List adapter exited with code {result.returncode}")
+    require(len(result.stdout) <= 1024 * 1024, "List adapter output exceeds 1 MiB")
+    rows = json.loads(result.stdout)
+    require(isinstance(rows, list), "List adapter must return a JSON array")
+    resources = {}
+    for row in rows:
+        require(isinstance(row, dict) and set(row) <= {"id", "started_at", "owner", "worktree"},
+                "Invalid resource row fields")
+        key, started = row.get("id"), row.get("started_at")
+        require(isinstance(key, str) and key.strip() and key not in resources,
+                "Resource IDs must be nonempty and unique")
+        require(type(started) in (int, float) and 0 <= started <= 253402300799 and math.isfinite(started),
+                "Resource started_at must be a Unix timestamp")
+        owner = row.get("owner")
+        if owner is not None:
+            require(isinstance(owner, dict) and set(owner) == {"harness", "session"} and
+                    owner["harness"] in ("claude", "codex", "opencode") and isinstance(owner["session"], str),
+                    "Owner must supply an exact harness and session")
+            owner = (owner["harness"], session_identity(owner["session"], owner["harness"]))
+        worktree = row.get("worktree")
+        require(worktree is None or isinstance(worktree, str) and "\0" not in worktree and Path(worktree).is_absolute(),
+                "Worktree must be an absolute path")
+        resources[key] = (row, owner, worktree)
+
+    observed = {}
+    if any(owner is not None for _, owner, _ in resources.values()):
+        try:
+            snapshot = app.cmux.command("current", "--limit", "200")
+            if snapshot.get("truncated") is False and snapshot["owner_availability"]["agent_sessions"] == "available":
+                for item in snapshot["items"]:
+                    if item.get("placement", {}).get("kind") != "local" or item.get("freshness", {}).get("state") != "current":
+                        continue
+                    for agent in item.get("agents", []):
+                        harness = agent.get("kind")
+                        if harness not in ("claude", "codex", "opencode") or not agent.get("session_id"):
+                            continue
+                        try:
+                            session = session_identity(agent["session_id"], harness)
+                        except (ValueError, TypeError, AttributeError):
+                            continue
+                        observed.setdefault((harness, session), set()).add(agent.get("state"))
+        except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError, AttributeError):
+            observed = {}
+
+    verdicts = []
+    for row, owner, worktree in resources.values():
+        states = observed.get(owner, set())
+        missing = False
+        if worktree is not None:
+            try:
+                Path(worktree).stat()
+            except (FileNotFoundError, NotADirectoryError):
+                missing = True
+            except OSError:
+                pass
+        if states - {"ended", None}:
+            verdict, reason = "protected", "owner_observed_present"
+        elif states == {"ended"}:
+            verdict, reason = "orphan", "owner_observed_ended"
+        elif missing:
+            verdict, reason = "orphan", "worktree_missing"
+        else:
+            verdict, reason = "unresolved", "insufficient_ownership_evidence"
+        verdicts.append({**row, "verdict": verdict, "reason": reason})
+    return {"kind": kind, "action": "report", "resources": verdicts}

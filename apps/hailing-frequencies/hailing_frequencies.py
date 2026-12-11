@@ -2368,7 +2368,7 @@ def parser():
     sub = p.add_subparsers(dest="command", required=True)
     guide = sub.add_parser("guide", help="Print the maintained safe-setup guide")
     guide.add_argument("--print", action="store_true", help="Print the guide (also the default behavior)")
-    fleet = sub.add_parser("fleet-operations", help="Manage Fleet Operations disk monitoring")
+    fleet = sub.add_parser("fleet-operations", help="Manage Fleet Operations monitoring and inventory")
     fleet_actions = fleet.add_subparsers(dest="fleet_action", required=True)
     fleet_guide = fleet_actions.add_parser("guide")
     fleet_guide.add_argument("--print", action="store_true")
@@ -2376,6 +2376,10 @@ def parser():
     fleet_config.add_argument("--path", required=True, type=Path)
     fleet_config.add_argument("--threshold-gb", type=int)
     fleet_actions.add_parser("doctor")
+    resources = fleet_actions.add_parser("resources")
+    resource_actions = resources.add_subparsers(dest="resource_action", required=True)
+    resource_list = resource_actions.add_parser("list")
+    resource_list.add_argument("--config", required=True, type=Path)
     init = sub.add_parser("init", help="Create private observe-only configuration")
     init.add_argument("--remind-after", type=float, default=300, help="Seconds (default 300)")
     init.add_argument("--escalate-after", type=float, default=900)
@@ -2537,6 +2541,8 @@ def main(argv=None):
         import fleet_operations
         if args.fleet_action == "doctor":
             return fleet_operations.doctor(app)
+        if args.fleet_action == "resources":
+            return fleet_operations.resource_inventory(app, args.config)
         return fleet_operations.configure(app, args.path,
                                           fleet_operations.DEFAULT_THRESHOLD_GB if args.threshold_gb is None
                                           else args.threshold_gb)
