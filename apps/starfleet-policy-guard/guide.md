@@ -40,8 +40,33 @@ Keep sensitive details in the approved private channel.
 3. Send the exact candidate and focused evidence through the configured review path.
 4. Once review is settled, obtain successful canonical verification for the final revision and record it through the existing report flow before readiness.
 
-For a straightforward patch, review and canonical verification may run in parallel on the same revision.
-If review changes the candidate or its verification inputs, refresh the affected evidence under the [existing verification reuse rules](#reuse-local-verification-after-a-rebase).
+For the initial candidate, run the applicable replay and focused checks before its first review.
+Run canonical verification only after the final candidate has completed review.
+If the candidate or its verification inputs change, refresh the affected evidence under the [existing verification reuse rules](#reuse-local-verification-after-a-rebase).
+
+### Handle failed canonical verification
+
+Keep the PR in draft while canonical verification is failing.
+For a confirmed unrelated runner, environment, or flaky check failure, correct the external problem or rerun verification on the same candidate without using another review round.
+When the candidate needs a product or test fix, repeat the focused replay and checks, submit the revised candidate for its next configured review round, and obtain fresh final canonical verification.
+If the fix would require a fourth review round, stop before starting the repair batch and ask the configured human authority for a decision.
+
+### Count review rounds and repair history
+
+Track review submissions, accepted product-repair batches, and attempts on each underlying finding in the existing PR or tracker.
+The initial submission to the configured reviewer or panel is review round one, with zero accepted product repairs.
+Count one round per submission, including a return for review after a test-only fix.
+A panel counts as one submission.
+Local checks and canonical verification use no review round.
+A retry of a review that returned no verdict uses no additional round only for the exact same candidate.
+A product or test fix before resubmission requires focused proof and a new review round.
+Carry the actual review and repair history forward on open PRs.
+
+Stop before any batch that would require a fourth review round or a fourth accepted product-repair round.
+For example, after the initial review and two re-reviews, ask before starting a third product-repair batch that needs another review.
+If a material blocker remains after round three in either count, bring the exact candidate head, remaining failure and evidence, prior attempts, options, and the smallest safe recommendation to the configured human authority in the owning Discord thread.
+Wait for a bounded decision before starting the batch or submitting a fourth review.
+The existing stop rules for repair-caused regressions and unsuccessful attempts on the same finding still apply.
 
 ### Handle repair-caused regressions and count attempts
 
@@ -50,8 +75,8 @@ Preserve the evidence and compare an isolatable revert with a simpler design.
 Prefer removing an unsuccessful repair when safe, but do not mechanically revert mixed changes, discard unrelated approved work, or restore a demonstrated serious vulnerability.
 If safe reversion is unclear or the approved outcome would remain broken, ask the user for a bounded next route.
 
-Use the existing accepted product-fix-batch count.
-One accepted batch may contain several findings, and a commit, worker launch, clean review, or unchanged verification rerun does not add a round.
+Use the existing accepted product-repair batch count.
+One accepted batch may contain several findings, and a commit, worker launch, clean review, or unchanged verification rerun does not add a product-repair round.
 Keep the existing counting exclusions for confirmed flakes, rebase-only work, and proof-harness-only changes without a qualifying product fix.
 Product behavior changes cannot be relabelled proof repair to avoid the count.
 
@@ -63,13 +88,14 @@ If the relationship between findings is uncertain, record the uncertainty rather
 
 After two unsuccessful attempts on the same finding, stop before a third, reconsider the premise, and ask the user for bounded continuation, safe reversion, or deferral.
 A first repair-caused regression already requires an immediate stop, so the two-attempt limit does not grant another automatic patch.
-From round three, prepare a fresh zoom-out for the actual upcoming repair batch before accepting or dispatching it.
-Before round four, obtain user approval for a specific next batch or explicit allowance.
-For an existing PR already beyond round three, apply this prospectively before the next unapproved batch; do not reset or retroactively approve its history.
+From the third accepted product-repair round, prepare a fresh zoom-out for the actual upcoming repair batch before accepting or dispatching it.
+Before a fourth accepted product-repair round, obtain user approval for a specific next batch or explicit allowance.
+For an existing PR already beyond three accepted product-repair rounds, apply this prospectively before the next unapproved batch and preserve its actual history and approvals.
 
 After the third unsuccessful repair batch, if deciding evidence still shows a material blocker, stop and ask the configured human authority whether they want one optional skeptical review of the exact next-step proposal.
 State the approved outcome, remaining blocker, attempts and outcomes, added complexity, and smallest safe next route.
-Count from the existing accepted repair history; never infer repair-round count from a Model Preferences review-cycle ordinal.
+Count from the existing accepted product-repair history.
+Keep that count separate from the review submission count and from a Model Preferences review-cycle ordinal.
 The skeptical review is optional, uses the single reviewer saved in the active profile's adopted Model Preferences policy, and is scoped to the exact target, proposal, selection and worktree.
 See the [Model Preferences skeptical proposal review path](../model-preferences/README.md#request-an-optional-skeptical-proposal-review) for its explicit setup, approval and dispatch commands.
 If the human authority declines, no model launches, and the user may still make a separate bounded continuation, revert or defer decision under the existing rules.
@@ -89,7 +115,7 @@ Keep one concise assessment row per finding where practical, with disposition, e
 
 The existing fixture assessment schema requires these fields:
 
-- `batch` and `round` must identify the active batch and round.
+- `batch` and `round` must identify the active accepted product-repair batch and its round.
 - `purpose_quote` must quote the exact current PR purpose.
 - `observed`, `concluded`, `simplest_design`, `design_reason`, and `decision` must be nonempty.
 - `inventory` must be a list, including an explicit empty list when no mechanisms were added.
@@ -102,7 +128,7 @@ The existing fixture assessment schema requires these fields:
 The guard continues to require its existing accepted and dismissed finding-ID coverage and report obligations.
 If the selected decision is `split out`, or `adds_scope` or `adds_mechanism` is true, the fixture guard stops and requires human approval.
 Policy Guard does not import or authenticate that approval.
-This guidance does not change the fixture schema, round counting, or delivery-seat behavior.
+The fixture retains its existing schema and product-repair round count.
 The delivery seat does not automatically detect new batches, count rounds, or enforce repair decisions.
 Its bounded repair-batch check validates declared assessment fields, required approval references, and whether the packet has an accepted repair disposition.
 
