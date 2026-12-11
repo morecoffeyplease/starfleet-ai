@@ -1,6 +1,7 @@
 """Focused restart guards and native-task ordering."""
 
 from pathlib import Path
+import shlex
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -49,6 +50,56 @@ class RestartTests(unittest.TestCase):
             self.assertTrue(restart.composer_empty({}))
         with patch.object(restart, "screen", return_value="❯ An unsent edit"):
             self.assertFalse(restart.composer_empty({}))
+
+    def test_invalid_restart_directory_does_not_start_worker(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            with patch.object(restart, "live_session") as observe, patch.object(restart.subprocess, "Popen") as spawn:
+                with self.assertRaisesRegex(RuntimeError, "Cannot resolve restart directory"):
+                    restart.request_restart("session", directory / "records", directory / "missing")
+            observe.assert_not_called()
+            spawn.assert_not_called()
+            self.assertFalse((directory / "records").exists())
+
+    def test_requested_cwd_removes_only_stock_resume_prefix(self):
+        with tempfile.TemporaryDirectory(prefix="replicator's original ") as root:
+            saved = str(Path(root).resolve())
+            quoted = "'" + saved.replace("'", "'\\''") + "'"
+            payload = "/bin/sh -c 'claude --resume session --permission-mode default'"
+            command = f"cd -- {quoted} 2>/dev/null || [ ! -d {quoted} ] && {payload}"
+            row = {"agent": "claude", "pid": 12, "cwd": saved, "workspace_id": "workspace",
+                   "surface_id": "surface", "session_id": "session"}
+            metadata = {"source": "agent-hook", "execution_location": "local", "kind": "claude",
+                        "checkpoint_id": "session", "cwd": saved, "command": command}
+            caller = {"caller": {"surface_type": "terminal", "surface_ref": "surface"}}
+            panel = {"surfaces": [{"ref": "surface", "pane_ref": "pane", "resume_binding": metadata}]}
+            with patch.object(restart, "cmux_json", side_effect=[caller, panel, caller, panel]):
+                self.assertEqual(restart.resume_binding(row), ("pane", command))
+                self.assertEqual(restart.resume_binding(row, "/requested"), ("pane", payload))
+
+            metadata["command"] = payload
+            with patch.object(restart, "cmux_json", side_effect=[caller, panel]):
+                with self.assertRaisesRegex(RuntimeError, "Cannot change directories"):
+                    restart.resume_binding(row, "/requested")
+
+    def test_codex_receives_explicit_directory_without_replacing_resume_flags(self):
+        with tempfile.TemporaryDirectory() as root:
+            saved = str(Path(root).resolve())
+            executable = "/installed/codex"
+            payload = f"{executable} resume session --sandbox workspace-write"
+            command = f"cd -- '{saved}' 2>/dev/null || [ ! -d '{saved}' ] && {payload}"
+            row = {"agent": "codex", "pid": 12, "cwd": saved, "workspace_id": "workspace",
+                   "surface_id": "surface", "session_id": "session"}
+            metadata = {"source": "agent-hook", "execution_location": "local", "kind": "codex",
+                        "checkpoint_id": "session", "cwd": saved, "command": command,
+                        "launch_command": {"launcher": "codex", "executable_path": executable}}
+            caller = {"caller": {"surface_type": "terminal", "surface_ref": "surface"}}
+            panel = {"surfaces": [{"ref": "surface", "pane_ref": "pane", "resume_binding": metadata}]}
+            default = ["codex", "resume", "session", "--sandbox", "workspace-write"]
+            with patch.object(restart, "cmux_json", side_effect=[caller, panel, caller, panel]):
+                self.assertEqual(shlex.split(restart.resume_binding(row)[1]), default)
+                self.assertEqual(shlex.split(restart.resume_binding(row, "/new place")[1]),
+                                 default + ["--cd", "/new place"])
 
     def test_restart_record_is_private(self):
         with tempfile.TemporaryDirectory() as root:

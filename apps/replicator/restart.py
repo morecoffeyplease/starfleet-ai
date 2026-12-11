@@ -240,7 +240,22 @@ def key(row, value):
     cmux("send-key", *target_args(row), value)
 
 
-def resume_binding(row):
+def target_directory(path):
+    try:
+        directory = Path(path).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise RuntimeError(f"Cannot resolve restart directory {path}: {exc}") from exc
+    if not directory.is_dir() or not os.access(directory, os.R_OK | os.X_OK):
+        raise RuntimeError(f"Restart directory is not an accessible directory: {directory}")
+    return str(directory)
+
+
+def recheck_target_directory(path):
+    if path is not None and target_directory(path) != path:
+        raise RuntimeError(f"Restart directory changed after validation: {path}")
+
+
+def resume_binding(row, requested_cwd=None):
     if row.get("agent") not in {"claude", "codex"} or not row.get("pid"):
         raise RuntimeError("Target must be one running Claude or Codex session")
     if not row.get("cwd") or not Path(row["cwd"]).is_dir():
@@ -263,6 +278,18 @@ def resume_binding(row):
             or not binding.get("command")):
         raise RuntimeError("Saved launch identity, worktree, or locality does not match the target")
     command = binding["command"]
+    if requested_cwd is not None:
+        # Stock CMUX quotes the saved directory twice in its leading shell guard.
+        saved_cwd = "'" + binding["cwd"].replace("'", "'\\''") + "'"
+        prefix = f"cd -- {saved_cwd} 2>/dev/null || [ ! -d {saved_cwd} ] && "
+        if not command.startswith(prefix) or not command[len(prefix):].strip():
+            raise RuntimeError("Cannot change directories with this saved native resume command")
+        command = command[len(prefix):]
+        words = shlex.split(command)
+        if len(words) == 3 and Path(words[0]).name == "sh" and words[1] == "-c":
+            words = shlex.split(words[2])
+        if any(word.split("=", 1)[0] in {"-C", "--cd", "--cwd", "--working-directory"} for word in words):
+            raise RuntimeError("Saved native resume command already overrides the working directory")
     if row["agent"] == "codex":
         launch = binding.get("launch_command") or {}
         executable = launch.get("executable_path")
@@ -275,7 +302,13 @@ def resume_binding(row):
             start = positions[0]
             if tokens[start + 1:start + 3] != ["resume", binding["checkpoint_id"]]:
                 raise RuntimeError("Recorded Codex resume command has an unexpected session")
-            command = shlex.join(["codex", *tokens[start + 1:]])
+            arguments = ["codex", *tokens[start + 1:]]
+            if requested_cwd is not None:
+                # Codex otherwise asks whether to prefer the saved session directory.
+                arguments.extend(["--cd", requested_cwd])
+            command = shlex.join(arguments)
+        elif requested_cwd is not None:
+            raise RuntimeError("Cannot change directories with this saved Codex launcher")
     return panel["pane_ref"], command
 
 
@@ -330,23 +363,25 @@ def started_timestamp(row):
     return float(value or 0)
 
 
-def run_restart(session, record_path):
-    record = {"session": session, "state": "checking"}
+def run_restart(session, record_path, requested_cwd=None):
+    record = {"session": session, "state": "checking", "requested_cwd": requested_cwd}
     publish_record(record_path, record)
     try:
+        recheck_target_directory(requested_cwd)
         row = live_session(session)
         if row is None:
             raise RuntimeError("Expected one exact running native session")
-        pane, command = resume_binding(row)
+        pane, command = resume_binding(row, requested_cwd)
+        destination = requested_cwd if requested_cwd is not None else row["cwd"]
         pid = row["pid"]
         workspace = row["workspace_id"]
         source = row["surface_id"]
-        record.update(harness=row["agent"], cwd=row["cwd"], workspace=workspace,
+        record.update(harness=row["agent"], cwd=row["cwd"], original_cwd=row["cwd"], workspace=workspace,
                       old_surface=source, old_pid=pid)
         wait_for(lambda: idle(session, row) and composer_empty(row),
                  "the exact owner to reach an idle turn with an empty composer")
         current = live_session(session, workspace, source)
-        if current is None or current["pid"] != pid or resume_binding(current) != (pane, command):
+        if current is None or current["pid"] != pid or resume_binding(current, requested_cwd) != (pane, command):
             raise RuntimeError("Target or launch evidence changed before restart")
         processes = process_table()
         owner = processes[pid]
@@ -358,6 +393,7 @@ def run_restart(session, record_path):
         # A self-restart is serviced by this detached worker.
         worker_tree = {os.getpid(), *(job["pid"] for job in descendants(processes, os.getpid()))}
         jobs = [job for job in jobs if job["pid"] not in worker_tree]
+        recheck_target_directory(requested_cwd)
         record.update(state="stopping", child_agents=children, owned_processes=jobs)
         publish_record(record_path, record)
         if harness == "claude":
@@ -366,6 +402,7 @@ def run_restart(session, record_path):
                  "an idle, empty prompt before exit")
         if not process_matches(process_table().get(pid), owner):
             raise RuntimeError("Harness process identity changed before cleanup")
+        recheck_target_directory(requested_cwd)
         paste(row, "/exit")
         wait_for(lambda: not process_matches(process_table().get(pid), owner), "the old harness to exit")
         record.update(state="exited")
@@ -373,9 +410,10 @@ def run_restart(session, record_path):
         stop_residual_processes(jobs)
         if live_session(session) is not None:
             raise RuntimeError("The session became live again before resume")
+        recheck_target_directory(requested_cwd)
         new_tab = cmux_json("new-surface", "--workspace", workspace, "--pane", pane,
                            "--type", "terminal", "--focus", "false",
-                           "--working-directory", row["cwd"], "--command", command)
+                           "--working-directory", destination, "--command", command)
         new_surface = new_tab.get("surface_id") or new_tab.get("surface_ref")
         if not new_surface:
             raise RuntimeError("New terminal creation needs native readback before retry")
@@ -388,14 +426,27 @@ def run_restart(session, record_path):
                 return None
             binding = cmux_json("identify", "--workspace", workspace, "--surface", new_surface)["caller"]
             observed = cmux_json("identify", *target_args(candidate))["caller"]
-            if (candidate["cwd"] == row["cwd"] and candidate["agent"] == harness
+            if ((requested_cwd is not None or candidate["cwd"] == destination)
+                    and candidate["agent"] == harness
                     and candidate["pid"] != pid and binding["surface_ref"] == observed["surface_ref"]):
                 return candidate
             return None
 
         resumed = wait_for(resumed_owner, "same session in the newly created tab")
+        record["observed_cwd"] = resumed.get("cwd")
+        publish_record(record_path, record)
         wait_for(lambda: idle(session, resumed) and composer_empty(resumed),
                  "the resumed session's idle, empty prompt")
+        if requested_cwd is not None:
+            settled = live_session(session, workspace, resumed["surface_id"])
+            if settled is None or settled["pid"] != resumed["pid"] or settled["agent"] != harness:
+                raise RuntimeError("Native owner changed after resuming the session")
+            observed = settled.get("cwd")
+            record["observed_cwd"] = observed
+            publish_record(record_path, record)
+            if not observed or not Path(observed).is_absolute() or target_directory(observed) != destination:
+                raise RuntimeError("Resumed session working directory differs from the requested directory")
+            resumed = settled
         paste(resumed, restart_prompt(children, [job["pid"] for job in jobs]))
         record.update(state="prompt_submitted", new_pid=resumed["pid"])
         publish_record(record_path, record)
@@ -406,20 +457,23 @@ def run_restart(session, record_path):
         return 1
 
 
-def request_restart(session, state_dir):
+def request_restart(session, state_dir, cwd=None):
+    requested_cwd = target_directory(cwd) if cwd is not None else None
     state_dir = state_dir.expanduser().absolute()
     ensure_private_directory(state_dir)
     record_path = state_dir / f"{session}.json"
     if live_session(session) is None:
         raise RuntimeError("No exact running CMUX session is available for restart")
     command = [sys.executable, str(Path(__file__).resolve()), session, str(record_path)]
+    if requested_cwd is not None:
+        command.append(requested_cwd)
     subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print(f"Restart requested for {session}. Read the outcome in {record_path}.")
     return 0
 
 
-def worker(session, record_path):
+def worker(session, record_path, requested_cwd=None):
     ensure_private_directory(DEFAULT_STATE)
     lock_path = DEFAULT_STATE / f"{session}.lock"
     fd = os.open(lock_path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
@@ -428,8 +482,8 @@ def worker(session, record_path):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return 1
-        return run_restart(session, record_path)
+        return run_restart(session, record_path, requested_cwd)
 
 
 if __name__ == "__main__":
-    raise SystemExit(worker(session_uuid(sys.argv[1]), Path(sys.argv[2])))
+    raise SystemExit(worker(session_uuid(sys.argv[1]), Path(sys.argv[2]), *sys.argv[3:]))
