@@ -161,10 +161,12 @@ def resource_inventory(app, config_path):
         resources[key] = (row, owner, worktree)
 
     observed = {}
+    complete = False
     if any(owner is not None for _, owner, _ in resources.values()):
         try:
             snapshot = app.cmux.command("current", "--limit", "200")
-            if snapshot.get("truncated") is False and snapshot["owner_availability"]["agent_sessions"] == "available":
+            if snapshot["owner_availability"]["agent_sessions"] == "available":
+                complete = snapshot.get("truncated") is False
                 for item in snapshot["items"]:
                     if item.get("placement", {}).get("kind") != "local" or item.get("freshness", {}).get("state") != "current":
                         continue
@@ -178,7 +180,7 @@ def resource_inventory(app, config_path):
                             continue
                         observed.setdefault((harness, session), set()).add(agent.get("state"))
         except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError, AttributeError):
-            observed = {}
+            complete = False
 
     verdicts = []
     for row, owner, worktree in resources.values():
@@ -193,9 +195,9 @@ def resource_inventory(app, config_path):
                 pass
         if states - {"ended", None}:
             verdict, reason = "protected", "owner_observed_present"
-        elif states == {"ended"}:
+        elif complete and states == {"ended"}:
             verdict, reason = "orphan", "owner_observed_ended"
-        elif missing:
+        elif owner is None and missing:
             verdict, reason = "orphan", "worktree_missing"
         else:
             verdict, reason = "unresolved", "insufficient_ownership_evidence"

@@ -61,7 +61,8 @@ class FleetOperationsTest(unittest.TestCase):
             {"id": "live", "started_at": 10, "owner": owner, "worktree": str(self.directory / "missing")},
             {"id": "ended", "started_at": 10, "owner": {**owner, "session": ended}},
             {"id": "missing", "started_at": 10, "worktree": str(self.directory / "missing")},
-            {"id": "unresolved", "started_at": 10},
+            {"id": "unresolved", "started_at": 10,
+             "owner": {**owner, "session": self.id_string()}, "worktree": str(self.directory / "missing")},
         ]
         path = self.directory / "inventory.json"
         path.write_text(json.dumps({"kind": "fixture", "list_command": [
@@ -78,6 +79,14 @@ class FleetOperationsTest(unittest.TestCase):
         self.assertEqual(result["action"], "report")
         self.assertEqual([row["verdict"] for row in result["resources"]],
                          ["protected", "orphan", "orphan", "unresolved"])
+        snapshot["truncated"] = True
+        result = fleet.resource_inventory(self.app, path)
+        self.assertEqual([row["verdict"] for row in result["resources"]],
+                         ["protected", "unresolved", "orphan", "unresolved"])
+        self.cmux.command = lambda *args: {}
+        result = fleet.resource_inventory(self.app, path)
+        self.assertEqual([row["verdict"] for row in result["resources"]],
+                         ["unresolved", "unresolved", "orphan", "unresolved"])
         self.assertEqual(list(self.directory.iterdir()), [path])
 
     def test_threshold_and_recovery(self):

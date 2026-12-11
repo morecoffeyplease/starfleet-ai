@@ -56,6 +56,7 @@ The adapter returns a JSON array of rows with a unique `id`, Unix timestamp `sta
 An owner supplies the exact `harness` and `session` identifiers.
 
 The report protects resources whose owner is present, even with a missing worktree.
-It reports an orphan when the owner is observed ended or the recorded worktree is missing and no live owner is observed.
-An absent owner without missing-worktree evidence stays unresolved.
+A current live owner protects the resource even in a partial CMUX snapshot.
+The report identifies an orphan when a complete snapshot confirms the owner ended, or when an ownerless resource records a missing worktree.
+A named owner whose liveness cannot be established stays unresolved.
 The command produces a report and performs no notifications or stops.
