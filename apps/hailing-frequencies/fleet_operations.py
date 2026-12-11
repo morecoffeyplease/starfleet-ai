@@ -1,5 +1,6 @@
 """Disk monitoring and on-demand resource inventory for Fleet Operations."""
 
+import hashlib
 import json
 import math
 import os
@@ -31,16 +32,20 @@ def coordinator(app, expected=None):
     return owner
 
 
+def require_coordinator_caller(owner):
+    hinted = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID"}[owner["harness"]]
+    require(identity(os.environ.get(hinted, "")) == owner["session"] and
+            identity(os.environ.get("CMUX_SURFACE_ID", "")) == owner["surface"],
+            "Run from the exact enrolled coordinator")
+
+
 def configure(app, path, threshold_gb):
     require(type(threshold_gb) is int and threshold_gb > 0, "Threshold must be a positive whole number of GB")
     watched = path.expanduser().resolve(strict=True)
     require(watched.is_dir(), "Choose an existing directory on the filesystem used by Fleet")
     with app.locked():
         owner = coordinator(app)
-        hinted = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID"}[owner["harness"]]
-        require(identity(os.environ.get(hinted, "")) == owner["session"] and
-                identity(os.environ.get("CMUX_SURFACE_ID", "")) == owner["surface"],
-                "Configure disk monitoring from the exact enrolled coordinator")
+        require_coordinator_caller(owner)
         value = {"path": str(watched), "threshold_bytes": threshold_gb * GB, "owner": owner}
         previous = _read_diagnostic_json(app.directory / CONFIG)
         if previous != value:
@@ -203,3 +208,43 @@ def resource_inventory(app, config_path):
             verdict, reason = "unresolved", "insufficient_ownership_evidence"
         verdicts.append({**row, "verdict": verdict, "reason": reason})
     return {"kind": kind, "action": "report", "resources": verdicts}
+
+def notify_resource(app, config_path, resource_id):
+    """Queue one explicit orphan notice and preserve an uncertain send receipt."""
+    with app.locked():
+        owner = coordinator(app)
+        require_coordinator_caller(owner)
+        inventory = resource_inventory(app, config_path)
+        resource = next((row for row in inventory["resources"] if row["id"] == resource_id), None)
+        require(resource is not None, "Resource ID was not returned by the list adapter")
+        require(resource["verdict"] == "orphan", "Resource does not have a confirmed orphan verdict")
+        event = [inventory["kind"], resource["id"], float(resource["started_at"])]
+        digest = hashlib.sha256(json.dumps(event, separators=(",", ":")).encode()).hexdigest()
+        receipts = app.directory / "fleet-resource-notifications"
+        require(not receipts.is_symlink(), "Refusing symlink notification receipt directory")
+        receipts.mkdir(mode=0o700, exist_ok=True)
+        path = receipts / f"{digest}.json"
+        require(not path.is_symlink(), "Refusing symlink notification receipt")
+        if path.exists():
+            receipt = json.loads(path.read_text(encoding="utf-8"))
+            require(receipt["delivery"] in ("queued", "uncertain") and receipt["identity"] == event,
+                    "Notification receipt is invalid")
+            return {**receipt, "duplicate": True}
+
+        # Bind again after inventory collection, before recording submission intent.
+        coordinator(app, owner)
+        receipt = {"identity": event, "resource": resource, "recipient": owner,
+                   "at": app.clock(), "delivery": "uncertain", "message_id": None}
+        payload = json.dumps({"kind": inventory["kind"], **resource}, ensure_ascii=True)
+        require(len(payload) <= 1500, "Resource evidence is too large for an inbox notice")
+        atomic_json(path, receipt)
+        message = f"Fleet Operations orphan report. Review the resource evidence before taking action. {payload}"
+        try:
+            queued = app.cmux.command("agent", "message", owner["surface"], "--", message)
+            require(identity(queued["recipient_surface_id"]) == owner["surface"] and
+                    queued["state"] == "queued", "Exact CMUX inbox submission was not confirmed")
+            receipt.update(delivery="queued", message_id=identity(queued["id"]))
+        except BINDING_ERRORS:
+            return {**receipt, "next_action": "Inspect the exact coordinator inbox before retrying"}
+        atomic_json(path, receipt)
+        return receipt

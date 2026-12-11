@@ -89,6 +89,36 @@ class FleetOperationsTest(unittest.TestCase):
                          ["unresolved", "unresolved", "orphan", "unresolved"])
         self.assertEqual(list(self.directory.iterdir()), [path])
 
+    def test_notify_reports_only_confirmed_orphans_and_preserves_receipts(self):
+        now = {"kind": "fixture", "resources": [
+            {"id": "live", "started_at": 10, "verdict": "protected", "reason": "owner_observed_present"},
+            {"id": "unknown", "started_at": 10, "verdict": "unresolved", "reason": "insufficient_ownership_evidence"},
+            {"id": "gone", "started_at": 10, "verdict": "orphan", "reason": "worktree_missing"},
+        ]}
+        with patch.object(fleet, "resource_inventory", return_value=now):
+            for resource in ("live", "unknown", "absent"):
+                with self.assertRaises(ValueError):
+                    fleet.notify_resource(self.app, self.directory / "unused", resource)
+            self.assertEqual(list(self.directory.iterdir()), [])
+            with patch.dict(os.environ, {"CMUX_SURFACE_ID": self.id_string()}):
+                with self.assertRaises(ValueError):
+                    fleet.notify_resource(self.app, self.directory / "unused", "gone")
+            self.assertEqual(fleet.notify_resource(self.app, self.directory / "unused", "gone")["delivery"],
+                             "queued")
+            self.assertIn("worktree_missing", self.messages[0])
+            now["resources"][2]["started_at"] = 10.0
+            self.assertTrue(fleet.notify_resource(self.app, self.directory / "unused", "gone")["duplicate"])
+            self.assertEqual(len(self.messages), 1)
+            now["resources"][2]["started_at"] = 20
+            self.uncertain = True
+            self.assertEqual(fleet.notify_resource(self.app, self.directory / "unused", "gone")["delivery"],
+                             "uncertain")
+            self.uncertain = False
+            repeat = fleet.notify_resource(self.app, self.directory / "unused", "gone")
+            self.assertEqual(repeat["delivery"], "uncertain")
+            self.assertTrue(repeat["duplicate"])
+            self.assertEqual(len(self.messages), 2)
+
     def test_threshold_and_recovery(self):
         fleet.configure(self.app, self.directory, fleet.DEFAULT_THRESHOLD_GB)
         self.tick(11 * fleet.GB)
