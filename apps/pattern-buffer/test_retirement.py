@@ -1,11 +1,13 @@
 """Disposable CLI retirement checks for exact session enrollments."""
 
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -82,8 +84,10 @@ class EnrollmentRetirementTests(unittest.TestCase):
             self.env.pop(name, None)
         self.cli("init")
 
-    def cli(self, *args, caller=None, success=True, payload=None, target_root=None, process_cwd=None):
+    def cli(self, *args, caller=None, success=True, payload=None, target_root=None, process_cwd=None,
+            extra_env=None):
         env = dict(self.env)
+        env.update(extra_env or {})
         if caller:
             harness, session = caller
             env["CMUX_AGENT_LAUNCH_KIND"] = harness
@@ -190,6 +194,85 @@ class EnrollmentRetirementTests(unittest.TestCase):
         result = self.cli("enrollment-retire", "--help")
         self.assertIn("exact", result.stdout)
 
+    def test_installed_disposable_upgrade_exposes_retirement_and_reads_old_enrollments(self):
+        repository = SCRIPT.parent.parent.parent
+        archive = subprocess.run(["git", "archive", "--format=tar", BASELINE, "apps/pattern-buffer"],
+                                 check=True, capture_output=True, cwd=repository).stdout
+        baseline = self.home / "baseline-source"
+        baseline.mkdir()
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as bundle:
+            for entry in bundle.getmembers():
+                if entry.name in ("apps", "apps/pattern-buffer"):
+                    continue
+                relative = Path(entry.name).relative_to("apps/pattern-buffer")
+                destination = baseline / relative
+                if entry.isdir():
+                    destination.mkdir(parents=True, exist_ok=True)
+                elif entry.isfile():
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    source = bundle.extractfile(entry)
+                    destination.write_bytes(source.read())
+
+        runtime = self.home / "runtime"
+        settings = self.home / "codex-settings.json"
+        old_cli = baseline / "pattern_buffer.py"
+        installed = runtime / "pattern_buffer.py"
+        upgrade_root = self.home / "upgrade-repository"
+        upgrade_root.mkdir()
+        subprocess.run(["git", "-C", str(upgrade_root), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(upgrade_root), "-c", "user.name=Fixture",
+                        "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "Upgrade"],
+                       check=True)
+
+        def run(script, *args, caller=None, success=True):
+            env = dict(self.env)
+            if caller:
+                env["CMUX_AGENT_LAUNCH_KIND"] = caller[0]
+                env["CODEX_THREAD_ID" if caller[0] == "codex" else "CLAUDE_CODE_SESSION_ID"] = caller[1]
+            result = subprocess.run([sys.executable, str(script), *args], capture_output=True,
+                                    text=True, env=env, cwd=upgrade_root)
+            if success:
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            else:
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result
+
+        old_install = run(old_cli, "install", "--harness", "codex", "--settings", str(settings),
+                          "--runtime-dir", str(runtime))
+        self.assertIn("Runtime:", old_install.stdout)
+        run(installed, "--cwd", str(upgrade_root), "init")
+        enrolled = json.loads(run(installed, "--cwd", str(upgrade_root), "session-enroll",
+                                  "--harness", "codex", "--session", TARGET,
+                                  "--context-file", str(self.source), "--role", "orchestrator",
+                                  caller=("codex", TARGET)).stdout)
+        coordinator = json.loads(run(installed, "--cwd", str(upgrade_root), "session-enroll",
+                                     "--harness", "codex", "--session", COORDINATOR,
+                                     "--context-file", str(self.source), "--role", "fleet-coordinator",
+                                     caller=("codex", COORDINATOR)).stdout)
+        before = json.loads(run(installed, "--cwd", str(upgrade_root), "enrollment-status",
+                                "--harness", "codex", "--session", TARGET).stdout)
+        self.assertEqual(before["state"], "active")
+
+        upgraded = run(SCRIPT, "install", "--harness", "codex", "--settings", str(settings),
+                       "--runtime-dir", str(runtime))
+        self.assertIn("Runtime:", upgraded.stdout)
+        self.assertLessEqual(installed.stat().st_size, 256 * 1024)
+        self.assertLessEqual((runtime / "pattern_buffer_sessions.py").stat().st_size, 256 * 1024)
+        self.assertLessEqual((runtime / "guide.md").stat().st_size, 32 * 1024)
+
+        visible = run(installed, "--help")
+        self.assertIn("enrollment-retire", visible.stdout)
+        exact_help = run(installed, "--cwd", str(upgrade_root), "enrollment-retire", "--help")
+        self.assertIn("--confirm-override", exact_help.stdout)
+        after = json.loads(run(installed, "--cwd", str(upgrade_root), "enrollment-status",
+                               "--harness", "codex", "--session", TARGET).stdout)
+        self.assertEqual(after["state"], "active")
+        self.assertEqual(after["enrollment_id"], enrolled["enrollment_id"])
+        coordinator_after = json.loads(run(installed, "--cwd", str(upgrade_root), "enrollment-status",
+                                           "--harness", "codex", "--session", COORDINATOR).stdout)
+        self.assertEqual(coordinator_after["state"], "active")
+        self.assertEqual(coordinator_after["enrollment_id"], coordinator["enrollment_id"])
+
     def test_cross_worktree_retirement_uses_the_native_operator_store_and_target_only_writes(self):
         target_root = self.home / "target-repository"
         target_root.mkdir()
@@ -236,14 +319,19 @@ class EnrollmentRetirementTests(unittest.TestCase):
             operator_surface=COORDINATOR_SURFACE, operator_workspace=COORDINATOR_WORKSPACE,
             mode="ordinary", authorization_ref="issue-233-approved-retirement", override_confirmed=False)
         request = store._retirement_request(request)
-        with mock.patch.object(store, "_write_registry", side_effect=OSError("simulated target interruption")):
-            with self.assertRaisesRegex(OSError, "simulated target interruption"):
+        marker_path = store._marker_path(target_store, "codex", TARGET)
+        atomic_write = store._atomic_write
+
+        def interrupted_atomic_write(path, data):
+            atomic_write(path, data)
+            if Path(path) == marker_path:
+                raise OSError("simulated interruption after atomic marker write")
+
+        with mock.patch.object(store, "_atomic_write", side_effect=interrupted_atomic_write):
+            with self.assertRaisesRegex(OSError, "after atomic marker write"):
                 store.apply_retirement(target_root, target_gitdir, request, plan["plan_sha256"],
                                        proof_reader=lambda: plan["proofs"])
-        journal_path = target_store / "retirement-journals" / f"{target['enrollment_id']}.json"
-        journal = json.loads(journal_path.read_text(encoding="utf-8"))
-        self.assertEqual(journal["request"]["operator_root"], str(self.root))
-        self.assertEqual(journal["request"]["operator_gitdir"], str(self.gitdir))
+        self.assertEqual(json.loads(marker_path.read_text(encoding="utf-8"))["state"], "retired")
         applied = self.cli(*args, "--apply", "--plan-sha256", plan["plan_sha256"],
                            caller=("codex", COORDINATOR), target_root=target_root,
                            process_cwd=self.root)
@@ -252,7 +340,7 @@ class EnrollmentRetirementTests(unittest.TestCase):
         self.assertEqual(receipt["operator"]["gitdir"], str(self.gitdir))
         self.assertEqual(receipt["target"]["root"], str(target_root))
         self.assertEqual(receipt["target"]["gitdir"], str(target_gitdir))
-        self.assertFalse(journal_path.exists())
+        self.assertFalse((target_store / "retirement-journals").exists())
         self.assertEqual(self.snapshot(self.root / ".context-injector", operator_store), operator_before)
         self.assertNotEqual(self.snapshot(target_root / ".context-injector", target_store), target_before)
         self.assertEqual(coordinator["role"], "fleet-coordinator")
@@ -349,8 +437,10 @@ class EnrollmentRetirementTests(unittest.TestCase):
         target_session_file = self.root / ".context-injector" / "sessions" / f"codex-{SUCCESSOR}.md"
         target_session_before = target_session_file.read_bytes()
         registry_path = self.gitdir / "context-injector" / "session-enrollments" / "registry.json"
-        registry_before = json.loads(registry_path.read_text(encoding="utf-8"))
+        registry_before_bytes = registry_path.read_bytes()
+        registry_before = json.loads(registry_before_bytes)
         other_record_before = registry_before["enrollments"][self.other_enrollment["enrollment_id"]]
+        target_record_before = registry_before["enrollments"][original["enrollment_id"]]
         other_marker = ci.auxiliary("sessions")._marker_path(
             self.gitdir / "context-injector" / "session-enrollments", "codex", OTHER)
         other_marker_before = other_marker.read_bytes()
@@ -391,8 +481,9 @@ class EnrollmentRetirementTests(unittest.TestCase):
         self.assertEqual([binding["state"] for binding in record["bindings"]], ["retired", "active"])
         self.assertEqual(record["bindings"][0]["successor"]["session_id"], SUCCESSOR)
         self.assertEqual([event["action"] for event in record["events"]],
-                         ["enrolled", "released", "adopted", "retired"])
-        self.assertEqual(record["retirement"], first["receipt"])
+                         ["enrolled", "released", "adopted"])
+        self.assertEqual(record, target_record_before)
+        self.assertEqual(registry_path.read_bytes(), registry_before_bytes)
         self.assertEqual(registry_after["enrollments"][self.other_enrollment["enrollment_id"]],
                          other_record_before)
         self.assertEqual(other_marker.read_bytes(), other_marker_before)
@@ -404,6 +495,7 @@ class EnrollmentRetirementTests(unittest.TestCase):
         marker_after = json.loads(target_marker.read_text(encoding="utf-8"))
         self.assertEqual(marker_after["state"], "retired")
         self.assertEqual(marker_after["retirement_id"], first["receipt"]["retirement_id"])
+        self.assertEqual(marker_after["retirement_receipt"], first["receipt"])
 
         baseline = self.baseline_sessions()
         baseline._validate_registry(registry_after, self.root, self.gitdir)
@@ -518,7 +610,12 @@ class EnrollmentRetirementTests(unittest.TestCase):
         mismatched_authority.extend(("--confirm-override", "--apply", "--plan-sha256", plan["plan_sha256"]))
         self.cli(*mismatched_authority, caller=("codex", COORDINATOR), success=False)
         applied = self.enrollment_retire(mode="coordinator-override", apply=plan["plan_sha256"])
-        self.assertEqual(json.loads(applied.stdout)["state"], "retired")
+        result = json.loads(applied.stdout)
+        self.assertEqual(result["state"], "retired")
+        self.assertEqual(result["receipt"]["authorization"]["reference"],
+                         "issue-233-approved-retirement")
+        self.assertTrue(result["receipt"]["authorization"]["override_confirmed"])
+        self.assertEqual(result["receipt"]["findings"], plan["proofs"])
 
     def test_native_identity_mismatch_and_conflicting_transition_veto_override(self):
         self.setUp_bindings()
@@ -548,15 +645,137 @@ class EnrollmentRetirementTests(unittest.TestCase):
         conflict = self.cli(*transition_args, caller=("codex", COORDINATOR), success=False)
         self.assertIn("transition", conflict.stderr.lower())
 
-    def test_changed_preimage_vetoes_apply_after_a_read_only_plan(self):
+    def test_unrelated_registry_write_does_not_veto_retirement(self):
         self.setUp_bindings()
         args = self.retirement_args()
         plan = json.loads(self.cli(*args, caller=("codex", COORDINATOR)).stdout)["plan"]
-        self.enroll("55555555-5555-4555-8555-555555555555", role="implementer")
-        stale = self.enrollment_retire(apply=plan["plan_sha256"], success=False)
-        self.assertIn("preimage", stale.stderr.lower())
+        other = self.enroll("55555555-5555-4555-8555-555555555555", role="implementer")
+        result = self.enrollment_retire(apply=plan["plan_sha256"])
+        self.assertEqual(json.loads(result.stdout)["state"], "retired")
+        retired = json.loads(self.cli("enrollment-status", "--harness", "codex", "--session", TARGET).stdout)
+        self.assertEqual(retired["state"], "retired")
+        preserved = json.loads(self.cli("enrollment-status", "--harness", "codex",
+                                        "--session", "55555555-5555-4555-8555-555555555555").stdout)
+        self.assertEqual(preserved["enrollment_id"], other["enrollment_id"])
+        self.assertEqual(preserved["state"], "active")
+
+    def test_pending_successor_marker_vetoes_stale_retirement_plan(self):
+        self.setUp_bindings()
+        args = self.retirement_args()
+        plan = json.loads(self.cli(*args, caller=("codex", COORDINATOR)).stdout)["plan"]
+        store = ci.auxiliary("sessions")
+        write_marker = store._write_marker
+        successor = "55555555-5555-4555-8555-555555555555"
+
+        def interrupted_release(meta, enrollment_id, identity, state, role, digest=None, **kwargs):
+            write_marker(meta, enrollment_id, identity, state, role, digest, **kwargs)
+            if identity["session_id"] == successor and state == "pending":
+                raise OSError("simulated release interruption after pending marker")
+
+        with mock.patch.object(store, "_write_marker", side_effect=interrupted_release):
+            with self.assertRaisesRegex(OSError, "pending marker"):
+                store.release(self.root, self.gitdir, self.target_enrollment["enrollment_id"],
+                              "codex", TARGET, "codex", successor,
+                              "synthetic successor handoff", timers_safe=True)
+        pending_marker = store._read_marker(
+            store._meta_path(self.gitdir), "codex", successor)
+        self.assertEqual(pending_marker["state"], "pending")
+        self.enrollment_retire(apply=plan["plan_sha256"], success=False)
         active = json.loads(self.cli("enrollment-status", "--harness", "codex", "--session", TARGET).stdout)
         self.assertEqual(active["state"], "active")
+        self.assertEqual(pending_marker, store._read_marker(store._meta_path(self.gitdir), "codex", successor))
+
+    def test_retirement_refreshes_proof_before_marker_write_and_retry(self):
+        self.setUp_bindings()
+        args = self.retirement_args()
+        plan = json.loads(self.cli(*args, caller=("codex", COORDINATOR)).stdout)["plan"]
+        store = ci.auxiliary("sessions")
+        request = store._retirement_request(store.RetirementRequest(
+            enrollment_id=self.target_enrollment["enrollment_id"], target_harness="codex",
+            target_session_id=TARGET, operator_root=str(self.root), operator_gitdir=str(self.gitdir),
+            operator_harness="codex", operator_session_id=COORDINATOR,
+            operator_surface=COORDINATOR_SURFACE, operator_workspace=COORDINATOR_WORKSPACE,
+            mode="ordinary", authorization_ref="issue-233-approved-retirement", override_confirmed=False))
+        marker_path = store._marker_path(store._meta_path(self.gitdir), "codex", TARGET)
+        atomic_write = store._atomic_write
+
+        changed_proofs = json.loads(json.dumps(plan["proofs"]))
+        changed_proofs["native_terminal"]["observed_state"] = "working"
+        proof_reads = 0
+
+        def change_proof_before_write():
+            nonlocal proof_reads
+            proof_reads += 1
+            return plan["proofs"] if proof_reads == 1 else changed_proofs
+
+        with mock.patch.object(store, "_atomic_write", wraps=atomic_write) as write_marker:
+            with self.assertRaisesRegex(ValueError, "evidence changed before marker publication"):
+                store.apply_retirement(self.root, self.gitdir, request, plan["plan_sha256"],
+                                       proof_reader=change_proof_before_write)
+        self.assertEqual(proof_reads, 2)
+        write_marker.assert_not_called()
+        self.assertEqual(store._read_marker(store._meta_path(self.gitdir), "codex", TARGET)["state"],
+                         "active")
+
+        def fail_before_marker(path, data):
+            if Path(path) == marker_path:
+                raise OSError("simulated pre-write interruption")
+            return atomic_write(path, data)
+
+        with mock.patch.object(store, "_atomic_write", side_effect=fail_before_marker):
+            with self.assertRaisesRegex(OSError, "pre-write interruption"):
+                store.apply_retirement(self.root, self.gitdir, request, plan["plan_sha256"],
+                                       proof_reader=lambda: plan["proofs"])
+        self.write_cmux({"kind": "codex", "session_id": TARGET, "state": "working"},
+                        {"kind": "codex", "session_id": COORDINATOR, "state": "idle"})
+        self.enrollment_retire(apply=plan["plan_sha256"], success=False)
+        marker = store._read_marker(store._meta_path(self.gitdir), "codex", TARGET)
+        self.assertEqual(marker["state"], "active")
+        self.assertNotIn("retirement_receipt", marker)
+
+    def test_retirement_git_resolution_ignores_environment_redirection(self):
+        self.setUp_bindings()
+        redirected = self.home / "redirected-repository"
+        redirected.mkdir()
+        subprocess.run(["git", "-C", str(redirected), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(redirected), "-c", "user.name=Fixture",
+                        "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "Redirected"],
+                       check=True)
+        args = self.retirement_args()
+        result = self.cli(*args, caller=("codex", COORDINATOR), extra_env={
+            "GIT_DIR": str(redirected / ".git"), "GIT_WORK_TREE": str(redirected),
+            "GIT_COMMON_DIR": str(redirected / ".git")})
+        plan = json.loads(result.stdout)["plan"]
+        self.assertEqual(plan["target"]["root"], str(self.root))
+        self.assertEqual(plan["target"]["gitdir"], str(self.gitdir))
+
+    def test_uuid_case_and_checkpoint_identity_mismatch_veto_override(self):
+        mixed_target = "abcdefab-1234-4abc-8def-0123456789ab"
+        enrollment = self.enroll(mixed_target)
+        self.coordinator_enrollment = self.enroll(COORDINATOR, role="fleet-coordinator")
+        self.write_cmux({"kind": "claude", "session_id": mixed_target.upper(), "state": "ended"},
+                       {"kind": "codex", "session_id": COORDINATOR, "state": "idle"})
+        for mode in ("ordinary", "coordinator-override"):
+            args = self.retirement_args(target=mixed_target, enrollment_id=enrollment["enrollment_id"], mode=mode)
+            if mode == "coordinator-override":
+                args.append("--confirm-override")
+            mismatch = self.cli(*args, caller=("codex", COORDINATOR), success=False)
+            self.assertIn("identity mismatch", mismatch.stderr.lower())
+
+        self.cli("checkpoint-init", "--harness", "codex", "--session", mixed_target,
+                 "--compact-at", "95", caller=("codex", mixed_target))
+        checkpoint = ci.checkpoints()._state_path(self.gitdir, "codex", mixed_target)
+        state = json.loads(checkpoint.read_text(encoding="utf-8"))
+        state["identity"]["root"] = str(self.home / "different-worktree")
+        checkpoint.write_text(json.dumps(state), encoding="utf-8")
+        self.write_cmux({"kind": "codex", "session_id": mixed_target, "state": "ended"},
+                       {"kind": "codex", "session_id": COORDINATOR, "state": "idle"})
+        for mode in ("ordinary", "coordinator-override"):
+            args = self.retirement_args(target=mixed_target, enrollment_id=enrollment["enrollment_id"], mode=mode)
+            if mode == "coordinator-override":
+                args.append("--confirm-override")
+            mismatch = self.cli(*args, caller=("codex", COORDINATOR), success=False)
+            self.assertIn("checkpoint identity mismatch", mismatch.stderr.lower())
 
     def test_interrupted_marker_write_recovers_with_the_same_plan_and_receipt(self):
         self.setUp_bindings()
@@ -569,7 +788,15 @@ class EnrollmentRetirementTests(unittest.TestCase):
             operator_harness="codex", operator_session_id=COORDINATOR,
             operator_surface=COORDINATOR_SURFACE, operator_workspace=COORDINATOR_WORKSPACE,
             mode="ordinary", authorization_ref="issue-233-approved-retirement", override_confirmed=False)
-        with mock.patch.object(store, "_write_registry", side_effect=OSError("simulated interruption")):
+        marker_path = store._marker_path(store._meta_path(self.gitdir), "codex", TARGET)
+        atomic_write = store._atomic_write
+
+        def interrupted_atomic_write(path, data):
+            atomic_write(path, data)
+            if Path(path) == marker_path:
+                raise OSError("simulated interruption after marker write")
+
+        with mock.patch.object(store, "_atomic_write", side_effect=interrupted_atomic_write):
             with self.assertRaisesRegex(OSError, "simulated interruption"):
                 store.apply_retirement(self.root, self.gitdir, request, plan["plan_sha256"],
                                        proof_reader=lambda: plan["proofs"])
@@ -577,7 +804,7 @@ class EnrollmentRetirementTests(unittest.TestCase):
         self.assertEqual(json.loads(recovered.stdout)["state"], "retired")
         self.assertEqual(json.loads(recovered.stdout)["receipt"]["plan_sha256"], plan["plan_sha256"])
         journal_dir = self.gitdir / "context-injector" / "session-enrollments" / "retirement-journals"
-        self.assertEqual(list(journal_dir.glob("*.json")), [])
+        self.assertFalse(journal_dir.exists())
 
 
 if __name__ == "__main__":

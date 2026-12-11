@@ -430,6 +430,28 @@ def checkout(cwd):
     return root, gitdir
 
 
+def retirement_checkout(cwd):
+    path = Path(cwd).expanduser().resolve(strict=True)
+    if not path.is_dir():
+        raise ValueError("retirement worktree input must be a directory")
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+    def run_git(directory, *args):
+        result = subprocess.run(["git", "-C", str(directory), *args], capture_output=True,
+                                text=True, timeout=3, env=env)
+        if result.returncode:
+            raise ValueError("retirement input is not inside a Git worktree")
+        return result.stdout.strip()
+
+    root = Path(run_git(path, "rev-parse", "--show-toplevel")).resolve(strict=True)
+    try:
+        path.relative_to(root)
+    except ValueError as error:
+        raise ValueError("resolved retirement worktree does not contain its input directory") from error
+    gitdir = Path(run_git(root, "rev-parse", "--absolute-git-dir")).resolve(strict=True)
+    return root, gitdir
+
+
 def bounded(path, limit):
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"expected a regular, non-symlink file: {path}")
@@ -4023,7 +4045,8 @@ def main():
         if args.command in ("install", "uninstall"):
             configure_hooks(args)
             return 0
-        root, gitdir = checkout(args.cwd)
+        root, gitdir = (retirement_checkout(args.cwd) if args.command == "enrollment-retire"
+                        else checkout(args.cwd))
         config_path = gitdir / "context-injector" / "config.json"
         if args.command == "status" and args.starfleet_json:
             report = starfleet_diagnostic_report(root, gitdir, config_path, args)

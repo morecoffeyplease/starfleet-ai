@@ -162,13 +162,14 @@ pattern-buffer --cwd /absolute/target-worktree enrollment-retire --harness claud
 
 An identity mismatch, duplicate current observation, conflicting active or pending transition, changed preimage or concurrent write vetoes retirement, including override mode.
 The operation preserves the enrollment history, current checkpoint, existing successor and all unrelated state, and never manufactures a successor or cancels a timer.
-It locks and writes only the target worktree, keeps the exact target identity and existing registry schema as a compatibility pin, records a retirement receipt, and retires only that target's marker.
-The plan, recovery journal and receipt retain the coordinator worktree identity and exact CMUX surface and workspace.
+It locks and writes only the target worktree, keeps the exact target identity and existing registry schema as a compatibility pin, records the receipt in that target's marker, and leaves the registry history unchanged.
+The plan and receipt retain the coordinator worktree identity and exact CMUX surface and workspace.
 The target then emits the normal required-context stop and cannot fall through to another owner or the worktree default.
 Older readers continue to validate unrelated enrollment records; the retired target's marker mismatch makes older readers fail closed for that target.
 
-Marker and registry updates use a durable enrollment-specific journal under the existing store lock.
-The journal contains the exact plan and expected preimage and postimage hashes, so a retry with the same plan completes an interrupted write only when both files still match those recorded states.
+The plan binds the exact target enrollment record and marker, so unrelated enrollment updates do not stale it.
+Apply reacquires the target store lock, checks for a pending successor marker, refreshes native and checkpoint evidence, and atomically replaces only the target marker with its receipt.
+A stop before publication leaves the target unchanged; a stop after publication leaves a complete receipt that the same plan can return on retry.
 The receipt ID is stable for the exact plan, and repeated application returns the same receipt.
 
 ## Unresolved ownership fallback
