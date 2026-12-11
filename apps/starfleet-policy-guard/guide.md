@@ -57,7 +57,9 @@ Track review submissions, accepted product-repair batches, and attempts on each 
 The initial submission to the configured reviewer or panel is review round one, with zero accepted product repairs.
 Count one round per submission, including a return for review after a test-only fix.
 A panel counts as one submission.
-Local checks, canonical verification, and a retry of a review that returned no verdict use no additional review round.
+Local checks and canonical verification use no review round.
+A retry of a review that returned no verdict uses no additional round only for the exact same candidate.
+A product or test fix before resubmission requires focused proof and a new review round.
 Carry the actual review and repair history forward on open PRs.
 
 Stop before any batch that would require a fourth review round or a fourth accepted product-repair round.
