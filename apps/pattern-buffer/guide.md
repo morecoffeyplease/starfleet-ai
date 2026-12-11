@@ -329,6 +329,10 @@ Keep the separate checkpoint for current work and recovery.
 For designers and Fleet Coordinators, see the [session enrollment guide](docs/session-enrollments.md).
 Use `status --harness HARNESS --session SESSION_UUID` to inspect the selected file; missing or invalid required files emit a blocking stop-and-notify alarm instead of borrowing another mission.
 Use `enrollment-release` and `enrollment-adopt` for an explicitly authorized successor, preserving exact identity and outgoing timer cancellation.
+Use `enrollment-retire` only for an exact active target with a reviewed read-only plan and an existing scoped authority reference.
+Ordinary retirement requires positive exact native terminal and complete checkpoint timer evidence.
+The coordinator override records unavailable or adverse findings, requires explicit confirmation and preserves Tyler's authority reference in its receipt.
+Read the [session enrollment and reliability guide](docs/session-enrollments.md#retire-an-exact-enrollment) for its proof limits, compatibility behavior and recovery procedure.
 If a required binding is missing, invalid or inactive, pause product work and inspect `enrollment-status --harness HARNESS --session SESSION_UUID`.
 A named pending successor can run its exact `enrollment-status` and `enrollment-adopt` as separate commands even while required reads or checkpoint recovery are pending.
 Adoption must match the safely released enrollment, exact native session and assigned role.

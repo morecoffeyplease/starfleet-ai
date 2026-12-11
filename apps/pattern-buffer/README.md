@@ -83,6 +83,8 @@ Compose to a private path, then use the reviewed `session-enroll --reviewed-upda
 
 Use assign for a persistent worktree role or session-enroll for an exact native session that needs a private standing file.
 Session enrollment replaces the worktree context for that exact identity and fails closed when required context is missing or invalid.
+Use `enrollment-retire` only for an explicitly authorized exact target after reviewing its read-only plan and findings.
+Read the [session enrollment and reliability guide](docs/session-enrollments.md) for proof requirements, override authority and recovery behavior.
 For a Fleet Coordinator, select `--role fleet-coordinator` explicitly and provide the approved `# fleet-coordinator` section.
 The role receives shared and Fleet Coordinator guidance and can enroll a private checkpoint.
 See the [Fleet Coordinator setup guide](../../docs/fleet-coordinator/README.md).

@@ -117,6 +117,60 @@ Adoption does not copy the predecessor's private checkpoint metadata, timers, na
 Follow the printed checkpoint setup command and verify configuration and eventual model reception separately.
 Do not close the predecessor's tab or restart another agent merely because release or adoption succeeded.
 
+## Retire an exact enrollment
+
+Use retirement only with explicit existing authority for this exact target.
+The read-only plan names the canonical target worktree and Gitdir, enrollment ID, target harness and session, active Fleet Coordinator caller and worktree, mode, evidence findings and preimage digests.
+It does not create locks or change checkpoint, timer, context, default-role or unrelated enrollment state.
+
+Run the plan from the exact active Fleet Coordinator native session and its worktree.
+When the target is in another worktree, pass its canonical path with `--operator-worktree` and keep the process working directory inside the coordinator worktree.
+The command checks the caller environment, the unique current CMUX session and harness, the identified local surface and workspace, and the matching canonical worktree from CMUX and the process working directory.
+It reads the coordinator enrollment and context from that worktree without locking or writing its store.
+It also checks the exact active target, its durable enrollment and marker, the existing successor transition, and current CMUX and checkpoint observations.
+These cooperative checks do not prove who typed the command or authenticate the supplied authority reference.
+
+```sh
+pattern-buffer --cwd /absolute/target-worktree enrollment-retire --harness codex --session TARGET_SESSION --enrollment-id ENROLLMENT_ID --operator-harness codex --operator-session COORDINATOR_SESSION --operator-worktree /absolute/coordinator-worktree --authorization-ref APPROVED_AUTHORITY_REFERENCE
+```
+
+Omit `--operator-worktree` when the coordinator and target use the same worktree.
+Review the printed plan and findings, then apply only its exact plan digest with the same arguments.
+
+```sh
+pattern-buffer --cwd /absolute/target-worktree enrollment-retire --harness codex --session TARGET_SESSION --enrollment-id ENROLLMENT_ID --operator-harness codex --operator-session COORDINATOR_SESSION --operator-worktree /absolute/coordinator-worktree --authorization-ref APPROVED_AUTHORITY_REFERENCE --apply --plan-sha256 PLAN_SHA256
+```
+
+Ordinary retirement requires one exact, current, local CMUX owner observation in the `ended` state, bound to the target's canonical worktree and Gitdir.
+An exact session observed under another worktree or harness vetoes both retirement modes.
+An absent pane, stale idle state, dead process ID or transcript timestamp does not prove termination.
+It also requires complete checkpoint timer evidence.
+Pattern Buffer currently produces idle timers only for Claude, so Codex can establish that no Pattern Buffer timer producer applies.
+Unexpected timer metadata or unreadable Codex checkpoint state fails that proof.
+For Claude, the plan reports allowlisted saved timer, request, pending request and reconciled request metadata without continuation bodies.
+The supported tooling has no complete Temporal metadata query for an ended Claude owner, so ordinary Claude retirement remains blocked.
+
+An explicitly authorized coordinator override may proceed with adverse or unavailable proof findings.
+Use a scoped reference to Tyler's existing authorization and include `--confirm-override`.
+Pattern Buffer verifies that the actual caller is the exact active Fleet Coordinator session and stores the supplied authority reference, confirmation and all observed findings in the durable receipt.
+Pattern Buffer does not authenticate the referenced authorization, so authority remains an operator responsibility.
+
+```sh
+pattern-buffer --cwd /absolute/target-worktree enrollment-retire --harness claude --session TARGET_SESSION --enrollment-id ENROLLMENT_ID --operator-harness codex --operator-session COORDINATOR_SESSION --operator-worktree /absolute/coordinator-worktree --mode coordinator-override --authorization-ref TYLER_AUTHORIZATION_REFERENCE --confirm-override
+pattern-buffer --cwd /absolute/target-worktree enrollment-retire --harness claude --session TARGET_SESSION --enrollment-id ENROLLMENT_ID --operator-harness codex --operator-session COORDINATOR_SESSION --operator-worktree /absolute/coordinator-worktree --mode coordinator-override --authorization-ref TYLER_AUTHORIZATION_REFERENCE --confirm-override --apply --plan-sha256 PLAN_SHA256
+```
+
+An identity mismatch, duplicate current observation, conflicting active or pending transition, changed preimage or concurrent write vetoes retirement, including override mode.
+The operation preserves the enrollment history, current checkpoint, existing successor and all unrelated state, and never manufactures a successor or cancels a timer.
+It locks and writes only the target worktree, keeps the exact target identity and existing registry schema as a compatibility pin, records a retirement receipt, and retires only that target's marker.
+The plan, recovery journal and receipt retain the coordinator worktree identity and exact CMUX surface and workspace.
+The target then emits the normal required-context stop and cannot fall through to another owner or the worktree default.
+Older readers continue to validate unrelated enrollment records; the retired target's marker mismatch makes older readers fail closed for that target.
+
+Marker and registry updates use a durable enrollment-specific journal under the existing store lock.
+The journal contains the exact plan and expected preimage and postimage hashes, so a retry with the same plan completes an interrupted write only when both files still match those recorded states.
+The receipt ID is stable for the exact plan, and repeated application returns the same receipt.
+
 ## Unresolved ownership fallback
 
 A new native session has no continuity signal from the harness, so Pattern Buffer does not infer that it replaces an existing owner.

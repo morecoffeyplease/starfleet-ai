@@ -2885,7 +2885,12 @@ def ensure_session_ignore(root, gitdir):
 
 
 def binding_report(binding):
-    return asdict(binding) if binding is not None else None
+    if binding is None:
+        return None
+    report = asdict(binding)
+    if report.get("retirement") is None:
+        report.pop("retirement", None)
+    return report
 
 
 def safe_context_budget_report(root, gitdir, harness, session, agent="", binding=_BINDING_UNSET):
@@ -2907,6 +2912,310 @@ def require_own_session(harness, session):
     kind = os.environ.get("CMUX_AGENT_LAUNCH_KIND", "").lower()
     if kind not in ({"claude", "claudeteams"} if harness == "claude" else {"codex"}):
         raise ValueError("Native caller harness is unavailable or does not match")
+
+
+def _retirement_cmux_json(executable, arguments, label):
+    helper = checkpoints()
+    code, output, timed_out, oversized = helper._bounded_attention_process(
+        [executable, *arguments], b"", output_limit=256 * 1024)
+    if code or timed_out or oversized:
+        raise ValueError(f"CMUX {label} failed or exceeded its bounded read")
+    try:
+        payload = json.loads(output.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"CMUX {label} returned invalid JSON") from error
+    if not isinstance(payload, dict):
+        raise ValueError(f"CMUX {label} returned an incomplete response")
+    return payload
+
+
+def _retirement_cmux_uuid(value):
+    try:
+        parsed = str(uuid.UUID(value))
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return parsed if parsed == value.lower() else None
+
+
+def _retirement_projections(item):
+    projections = item.get("projections")
+    if not isinstance(projections, list) or not projections:
+        return None
+    result = []
+    for projection in projections:
+        if not isinstance(projection, dict):
+            return None
+        surface = _retirement_cmux_uuid(projection.get("panel_id"))
+        workspace = _retirement_cmux_uuid(projection.get("workspace_id"))
+        if surface is None or workspace is None:
+            return None
+        result.append((surface, workspace))
+    return result
+
+
+def _retirement_current(executable, *, require_complete=True):
+    payload = _retirement_cmux_json(executable, ["current", "--json", "--limit", "200"], "current")
+    if not isinstance(payload.get("items"), list):
+        raise ValueError("CMUX current is incomplete")
+    complete = (payload.get("truncated") is False
+                and isinstance(payload.get("owner_availability"), dict)
+                and payload["owner_availability"].get("agent_sessions") == "available")
+    if require_complete and not complete:
+        raise ValueError("CMUX current is incomplete or owner-session availability is unknown")
+    return payload
+
+
+def _retirement_native_caller(store, harness, session, target_root, target_gitdir, operator_worktree):
+    session = store._normalize_session(session, strict=True)
+    require_own_session(harness, session)
+    executable = shutil.which("cmux")
+    if not executable:
+        raise ValueError("CMUX is unavailable; retirement requires a verified native caller")
+    identify = _retirement_cmux_json(
+        executable, ["--json", "--id-format", "uuids", "identify"], "identify")
+    caller = identify.get("caller")
+    if not isinstance(caller, dict) or caller.get("surface_type") != "terminal":
+        raise ValueError("CMUX caller is not a terminal surface")
+    surface = _retirement_cmux_uuid(caller.get("surface_id"))
+    workspace = _retirement_cmux_uuid(caller.get("workspace_id"))
+    if surface is None or workspace is None:
+        raise ValueError("CMUX caller surface or workspace identity is invalid")
+
+    payload = _retirement_current(executable)
+    matches = []
+    mismatched = []
+    malformed = False
+    for item in payload["items"]:
+        if not isinstance(item, dict) or not isinstance(item.get("agents"), list):
+            malformed = True
+            continue
+        for agent in item["agents"]:
+            if not isinstance(agent, dict):
+                malformed = True
+                continue
+            if agent.get("session_id") != session:
+                continue
+            if agent.get("kind") != harness:
+                mismatched.append(agent.get("kind"))
+            else:
+                matches.append((item, agent))
+    if mismatched:
+        raise ValueError("CMUX caller identity mismatch: exact session appears under another harness")
+    if len(matches) > 1:
+        raise ValueError("CMUX caller identity conflict: exact session appears more than once")
+    if malformed or not matches:
+        raise ValueError("CMUX current does not contain one complete exact caller session")
+    item, agent = matches[0]
+    projections = _retirement_projections(item)
+    if (not isinstance(item.get("freshness"), dict)
+            or item["freshness"].get("state") != "current"
+            or not isinstance(item.get("placement"), dict)
+            or item["placement"].get("kind") != "local"
+            or agent.get("state") not in ("working", "idle", "needs_input")
+            or projections is None
+            or projections.count((surface, workspace)) != 1):
+        raise ValueError("CMUX caller is stale, nonlocal, inactive, or outside its identified surface")
+    native_cwd = item.get("cwd")
+    if not isinstance(native_cwd, str) or not Path(native_cwd).is_absolute():
+        raise ValueError("CMUX caller worktree is unavailable")
+    native_root, native_gitdir = checkout(native_cwd)
+    process_root, process_gitdir = checkout(Path.cwd())
+    if (native_root, native_gitdir) != (process_root, process_gitdir):
+        raise ValueError("CMUX caller worktree does not match the command process worktree")
+    if operator_worktree is not None:
+        explicit_root, explicit_gitdir = checkout(operator_worktree)
+        if (explicit_root, explicit_gitdir) != (native_root, native_gitdir):
+            raise ValueError("--operator-worktree does not match the authenticated CMUX caller worktree")
+    elif (native_root, native_gitdir) != (target_root, target_gitdir):
+        raise ValueError("cross-worktree retirement requires an explicit --operator-worktree")
+    return {"root": str(native_root), "gitdir": str(native_gitdir),
+            "harness": harness, "session_id": session,
+            "surface": surface, "workspace": workspace}
+
+
+def _retirement_native_terminal(root, gitdir, harness, session):
+    unavailable = {"status": "unavailable", "harness": harness, "session_id": session,
+                   "complete": False, "freshness": "unknown", "local": False, "matches": 0,
+                   "target_root": str(root), "target_gitdir": str(gitdir)}
+    executable = shutil.which("cmux")
+    if not executable:
+        return {**unavailable, "reason": "cmux is unavailable"}
+    try:
+        payload = _retirement_current(executable, require_complete=False)
+    except (OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
+        return {**unavailable, "reason": str(error)}
+    matches = []
+    mismatched = []
+    malformed = False
+    for item in payload["items"]:
+        if not isinstance(item, dict) or not isinstance(item.get("agents"), list):
+            malformed = True
+            continue
+        for agent in item["agents"]:
+            if not isinstance(agent, dict):
+                malformed = True
+                continue
+            if agent.get("session_id") != session:
+                continue
+            if agent.get("kind") != harness:
+                mismatched.append(agent.get("kind"))
+            else:
+                matches.append((item, agent))
+    if mismatched:
+        return {**unavailable, "status": "identity_mismatch", "reason": "CMUX reports the exact session under another harness",
+                "observed_harnesses": sorted({str(kind) for kind in mismatched})}
+    if len(matches) > 1:
+        return {**unavailable, "status": "conflict", "reason": "CMUX reports the exact session more than once",
+                "matches": len(matches)}
+    if not matches:
+        return {**unavailable, "reason": "exact native session is absent from current CMUX projection"}
+    item, agent = matches[0]
+    native_cwd = item.get("cwd")
+    observed_root = observed_gitdir = None
+    if isinstance(native_cwd, str) and Path(native_cwd).is_absolute():
+        try:
+            observed_root, observed_gitdir = checkout(native_cwd)
+        except (OSError, TypeError, ValueError, subprocess.SubprocessError):
+            observed_root = observed_gitdir = None
+        if (observed_root, observed_gitdir) != (None, None) and (observed_root, observed_gitdir) != (root, gitdir):
+            return {**unavailable, "status": "identity_mismatch",
+                    "reason": "exact CMUX terminal session belongs to another canonical worktree",
+                    "root": str(observed_root), "gitdir": str(observed_gitdir),
+                    "freshness": "current", "local": True, "matches": 1}
+    complete = (payload.get("truncated") is False
+                and isinstance(payload.get("owner_availability"), dict)
+                and payload["owner_availability"].get("agent_sessions") == "available")
+    if malformed or not complete:
+        return {**unavailable, "reason": "cmux current was incomplete", "matches": 1}
+    freshness = item.get("freshness")
+    placement = item.get("placement")
+    current = isinstance(freshness, dict) and freshness.get("state") == "current"
+    local = isinstance(placement, dict) and placement.get("kind") == "local"
+    state = agent.get("state")
+    if not current or not local:
+        return {**unavailable, "reason": "exact CMUX observation is stale or not local",
+                "freshness": "current" if current else "stale-or-unknown", "local": local, "matches": 1}
+    projections = _retirement_projections(item)
+    if projections is None:
+        return {**unavailable, "reason": "exact CMUX terminal projection is incomplete",
+                "freshness": "current", "local": True, "matches": 1}
+    if not isinstance(native_cwd, str) or not Path(native_cwd).is_absolute():
+        return {**unavailable, "reason": "exact CMUX terminal worktree is unavailable",
+                "freshness": "current", "local": True, "matches": 1}
+    if observed_root is None or observed_gitdir is None:
+        return {**unavailable, "reason": "exact CMUX terminal worktree could not be resolved",
+                "freshness": "current", "local": True, "matches": 1}
+    return {"status": "ended" if state == "ended" else "active",
+            "harness": harness, "session_id": session, "complete": True,
+            "freshness": "current", "local": True, "matches": 1,
+            "root": str(observed_root), "gitdir": str(observed_gitdir),
+            "surface_count": len(projections),
+            "observed_state": state if isinstance(state, str) else "unknown"}
+
+
+def _retirement_timer_metadata(state):
+    timer = state.get("idle_timer") if isinstance(state, dict) else None
+    if timer is None:
+        return None
+    if not isinstance(timer, dict):
+        return {"status": "invalid-metadata"}
+    allowed = ("status", "timer_id", "request_id", "pending_request_id", "reconciled_request_id")
+    metadata = {}
+    redacted = bool(set(timer).difference(allowed))
+    for key in allowed:
+        value = timer.get(key)
+        if key not in timer:
+            continue
+        if value is None:
+            redacted = True
+            continue
+        pattern = r"[A-Za-z0-9_-]{1,64}" if key == "status" else r"[A-Za-z0-9._:-]{1,128}"
+        if isinstance(value, str) and re.fullmatch(pattern, value):
+            metadata[key] = value
+        else:
+            redacted = True
+    if redacted:
+        metadata["redacted_extra_fields"] = True
+    return metadata
+
+
+def _retirement_checkpoint_timers(root, gitdir, harness, session):
+    helper = checkpoints()
+    state_path_ = helper._state_path(gitdir, harness, session)
+    checkpoint_sha = None
+    state = None
+    path_state = "missing"
+    try:
+        if not state_path_.exists():
+            if any(item.is_symlink() for item in (state_path_, *state_path_.parents)):
+                raise ValueError("checkpoint metadata path contains a symlink")
+        elif helper._check_path(state_path_, missing_ok=True):
+            store = auxiliary("sessions")
+            data = store._read_file(state_path_, 64 * 1024)
+            checkpoint_sha = hashlib.sha256(data).hexdigest()
+            _, state = helper._load_state(sys.modules[__name__], root, gitdir, harness, session)
+            if store._read_file(state_path_, 64 * 1024) != data:
+                raise ValueError("checkpoint metadata changed while retirement evidence was read")
+            path_state = "valid"
+    except (OSError, ValueError, UnicodeError, json.JSONDecodeError):
+        path_state = "invalid"
+    metadata = _retirement_timer_metadata(state)
+    if harness == "codex":
+        if path_state == "invalid":
+            status, complete, reason = "unavailable", False, "exact checkpoint timer metadata is unreadable"
+        elif metadata:
+            status, complete, reason = "unexpected-metadata", False, "Codex checkpoint contains idle timer metadata"
+        else:
+            status, complete, reason = "no-producer", True, "Pattern Buffer idle timers are produced only for Claude"
+        return {"status": status, "producer": "none" if status == "no-producer" else "unknown",
+                "complete": complete, "reason": reason,
+                "checkpoint_state": path_state, "checkpoint_state_sha256": checkpoint_sha,
+                "saved_timer": metadata}
+    return {"status": "unavailable", "producer": "claude-temporal",
+            "complete": False,
+            "reason": "no supported complete Temporal metadata query is available for an ended owner",
+            "checkpoint_state": path_state, "checkpoint_state_sha256": checkpoint_sha,
+            "saved_timer": metadata}
+
+
+def retirement_proofs(root, gitdir, harness, session):
+    return {"native_terminal": _retirement_native_terminal(root, gitdir, harness, session),
+            "checkpoint_timers": _retirement_checkpoint_timers(root, gitdir, harness, session)}
+
+
+def enrollment_retire(root, gitdir, args):
+    store = auxiliary("sessions")
+    caller = _retirement_native_caller(store, args.operator_harness, args.operator_session,
+                                       root, gitdir, args.operator_worktree)
+    request = store.RetirementRequest(
+        enrollment_id=args.enrollment_id, target_harness=args.harness,
+        target_session_id=args.session, operator_root=caller["root"],
+        operator_gitdir=caller["gitdir"], operator_harness=caller["harness"],
+        operator_session_id=caller["session_id"], operator_surface=caller["surface"],
+        operator_workspace=caller["workspace"], mode=args.mode,
+        authorization_ref=args.authorization_ref,
+        override_confirmed=args.confirm_override)
+    request = store._retirement_request(request)
+
+    def proof_reader():
+        current_caller = _retirement_native_caller(
+            store, args.operator_harness, args.operator_session,
+            root, gitdir, args.operator_worktree)
+        if current_caller != caller:
+            raise ValueError("authenticated Fleet Coordinator native identity changed after planning")
+        return retirement_proofs(root, gitdir, request.target_harness, request.target_session_id)
+
+    plan = store.retirement_plan(root, gitdir, request, proof_reader=proof_reader)
+    if not args.apply:
+        if args.plan_sha256:
+            raise ValueError("--plan-sha256 is used only with --apply")
+        return {"state": "already-retired" if plan.get("state") == "already_retired" else "planned",
+                "plan": plan, "receipt": plan.get("retirement_receipt")}
+    if not args.plan_sha256:
+        raise ValueError("--apply requires the exact reviewed --plan-sha256")
+    receipt = store.apply_retirement(root, gitdir, request, args.plan_sha256,
+                                     proof_reader=proof_reader)
+    return {"state": "retired", "plan": plan, "receipt": receipt}
 
 
 def clear_owned_idle_timers(root, helper):
@@ -3187,6 +3496,8 @@ def session_command(root, gitdir, args):
         return enrollment_initialize(root, gitdir, args)
     store = auxiliary("sessions")
     _config, context_source = load(root, gitdir)
+    if args.command == "enrollment-retire":
+        return enrollment_retire(root, gitdir, args)
     if args.command == "enrollment-status":
         binding = store.status(root, gitdir, args.harness, args.session)
         report = binding_report(binding) or {"enrollment": None}
@@ -3851,6 +4162,7 @@ def main():
         "enrollment-status": "inspect the exact binding, required file and context budget; not model receipt",
         "enrollment-release": "release from the outgoing native owner to an explicitly named successor",
         "enrollment-adopt": "adopt from the named native successor using reviewed handoff inputs",
+        "enrollment-retire": "retire one exact active enrollment with reviewed proof and coordinator authorization",
         "enrollment-check": "read-only runtime, identity, binding and required-read diagnosis; each input reported separately",
         "enrollment-initialize": "initialize this exact unbound session from the worktree's approved default role and context",
     }
@@ -3873,6 +4185,22 @@ def main():
         if name in ("enrollment-release", "enrollment-adopt"):
             cmd.add_argument("--enrollment-id", required=True)
             cmd.add_argument("--evidence", required=True, help="existing authority/handoff evidence reference")
+        if name == "enrollment-retire":
+            cmd.add_argument("--enrollment-id", required=True, help="durable exact enrollment identity")
+            cmd.add_argument("--operator-harness", choices=("claude", "codex"), required=True,
+                             help="native harness of the active Fleet Coordinator caller")
+            cmd.add_argument("--operator-session", required=True,
+                             help="exact active Fleet Coordinator session; native CMUX identity must match")
+            cmd.add_argument("--operator-worktree",
+                             help="explicit Fleet Coordinator worktree when it differs from the target worktree")
+            cmd.add_argument("--mode", choices=("ordinary", "coordinator-override"), default="ordinary",
+                             help="ordinary requires positive evidence; override records scoped authority and findings")
+            cmd.add_argument("--authorization-ref", required=True,
+                             help="reference to the already-approved retirement authority")
+            cmd.add_argument("--confirm-override", action="store_true",
+                             help="explicitly confirm the coordinator override and its recorded authority")
+            cmd.add_argument("--apply", action="store_true", help="apply the exact plan after reviewing it")
+            cmd.add_argument("--plan-sha256", help="exact plan digest printed by the read-only invocation")
         elif name == "session-enroll":
             cmd.add_argument("--evidence")
         if name == "enrollment-release":
