@@ -46,3 +46,17 @@ Inspect the affected filesystem and clean confirmed-safe Docker resources, retir
 Preserve active workloads, data, unpushed work and required proof.
 Send the operator the exact item and risk when cleanup is ambiguous.
 Verify the recovered free space after cleanup.
+
+## Report resources
+
+Run `hailing-frequencies fleet-operations resources list --config /path/to/private-inventory.json` to inventory one locally configured resource kind.
+Provide `kind` and `list_command` in the JSON configuration.
+Use an absolute executable followed by its arguments as an array, and use only a trusted local list adapter.
+The adapter returns a JSON array of rows with a unique `id`, Unix timestamp `started_at`, and optional `owner` and absolute `worktree`.
+An owner supplies the exact `harness` and `session` identifiers.
+
+The report protects resources whose owner is present, even with a missing worktree.
+A current live owner protects the resource even in a partial CMUX snapshot.
+The report identifies an orphan when a complete snapshot confirms the owner ended, or when an ownerless resource records a missing worktree.
+A named owner whose liveness cannot be established stays unresolved.
+The command produces a report and performs no notifications or stops.
