@@ -46,7 +46,7 @@ RUNTIME_SOURCE_NAMES = ("hailing_frequencies.py", "service.py", "temporal_beacon
                         "quota_alert.py", "replacement_custody.py", "guide.md",
                         "agent-notify", "agent-notify-guide.md", "discord_cleanup.py",
                         "discord-cleanup.md", "claude_inbox_wake.py", "opencode_adapter.py",
-                        "fleet_operations.py", "fleet-operations.md")
+                        "fleet_operations.py", "fleet-operations.md", "generation_report.py")
 RUNTIME_SKILL_NAMES = ("skills/temporal-beacon/SKILL.md", "skills/agent-notify/SKILL.md")
 OPENCODE_SESSION = re.compile(r"^ses_[A-Za-z0-9]+$")
 OPENCODE_MESSAGE = re.compile(r"^msg_[A-Za-z0-9]+$")
@@ -1017,7 +1017,7 @@ class Monitor:
         if record["startedAt"] == target["started_at"]:
             target["enrollment_process"] = {key: record[key] for key in RECORD_PROCESS_FIELDS}
 
-    def generation_check(self, session, surface):
+    def generation_check(self, session, surface, *, discord_state=None):
         from claude_inbox_wake import _record_process_tuple, _require_native_caller
 
         target = self.enrolled_target(session, surface)
@@ -1032,6 +1032,25 @@ class Monitor:
                 "Run the generation check from the exact enrolled session and workspace")
         report = {"session": target["session"], "report_only": True, "changed": False,
                   "enrolled_started_at": target["started_at"]}
+        def finish(result, **details):
+            output = {**report, "result": result, **details}
+            if discord_state is not None:
+                from generation_report import collect, held
+
+                if result != "same_process_changed_generation":
+                    output["consumers"] = held(result)
+                else:
+                    output["consumers"] = collect(self, target, confirmed, discord_state)
+                    final, _ = self.cmux.native_process_snapshot(target)
+                    worktree = lambda item: item.get("cwd") or item.get("workingDirectory")
+                    require(final["startedAt"] == confirmed["startedAt"] and
+                            _record_process_tuple(final) == expected_process and
+                            worktree(final) == worktree(confirmed) and
+                            self.enrolled_target(session, surface) == target,
+                            "Exact owner changed while reading consumer evidence")
+                    self.cmux.binding({**target, "started_at": final["startedAt"]})
+            return output
+
         try:
             record, sessions = self.cmux.native_process_snapshot(target)
             if harness == "claude":
@@ -1041,20 +1060,20 @@ class Monitor:
             report["current_started_at"] = record["startedAt"]
             pin = target.get("enrollment_process")
             if pin is None:
-                return {**report, "result": "missing_enrollment_process"}
+                return finish("missing_enrollment_process")
             expected_process = _record_process_tuple(pin)
             if expected_process != _record_process_tuple(record):
-                return {**report, "result": "different_process"}
+                return finish("different_process")
             self.cmux.binding({**target, "started_at": record["startedAt"]})
             confirmed, _ = self.cmux.native_process_snapshot(target)
             require(confirmed["startedAt"] == record["startedAt"] and
                     _record_process_tuple(confirmed) == expected_process,
                     "Native process or hook generation changed during inspection")
+            result = ("same_process" if record["startedAt"] == target["started_at"]
+                      else "same_process_changed_generation")
+            return finish(result)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            return {**report, "result": "held", "detail": str(exc)[:500]}
-        result = ("same_process" if record["startedAt"] == target["started_at"]
-                  else "same_process_changed_generation")
-        return {**report, "result": result}
+            return finish("held", detail=str(exc)[:500])
 
     def replace_enrollment(self, config, args):
         from replacement_custody import clear_predecessor
@@ -2368,6 +2387,9 @@ def parser():
     policy.add_argument("--busy-after", type=float, metavar="SECONDS")
     generation = sub.add_parser("generation-check", help="Report exact native generation continuity without changes")
     generation.add_argument("--session", required=True)
+    generation.add_argument("--consumer-report", action="store_true",
+                            help="Inspect same-process consumer eligibility without changing delivery state")
+    generation.add_argument("--discord-state-dir", type=Path, help="Discord Watch state for the consumer report")
     enroll = sub.add_parser("enroll", help="Explicitly enroll one exact currently bound session")
     enroll.add_argument("--surface", required=True)
     enroll.add_argument("--session", required=True)
@@ -2506,7 +2528,11 @@ def main(argv=None):
         return None
     app = Monitor(args.state_dir, Cmux(args.cmux))
     if args.command == "generation-check":
-        return app.generation_check(args.session, os.environ.get("CMUX_SURFACE_ID"))
+        require(args.consumer_report or args.discord_state_dir is None,
+                "--discord-state-dir requires --consumer-report")
+        discord_state = (args.discord_state_dir or app.directory.parent / "discord-watch"
+                         if args.consumer_report else None)
+        return app.generation_check(args.session, os.environ.get("CMUX_SURFACE_ID"), discord_state=discord_state)
     if args.command == "fleet-operations":
         import fleet_operations
         if args.fleet_action == "doctor":

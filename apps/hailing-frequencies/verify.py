@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory(prefix="hailing-frequencies-compile-") as tempo
     sources = [root / name for name in
                ("hailing_frequencies.py", "install.py", "service.py", "temporal_beacon.py",
                 "quota_alert.py", "discord_cleanup.py", "replacement_custody.py",
-                "claude_inbox_wake.py", "fleet_operations.py", "verify.py")]
+                "claude_inbox_wake.py", "fleet_operations.py", "generation_report.py", "verify.py")]
     sources.append(root.parent / "opencode-adapter" / "opencode_adapter.py")
     for index, source in enumerate(sources):
         py_compile.compile(str(source), cfile=str(Path(temporary) / f"{index}-{source.name}c"), doraise=True)
