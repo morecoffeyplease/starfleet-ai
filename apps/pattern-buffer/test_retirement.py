@@ -509,6 +509,59 @@ class EnrollmentRetirementTests(unittest.TestCase):
         self.assertIn("STOP:", alarm.stdout)
         self.assertNotIn("DEFAULT_MISSION", alarm.stdout)
 
+    def test_valid_retirement_receipt_releases_role_and_invalid_receipt_fails_closed(self):
+        self.cli("init", "--default-role", "orchestrator")
+        owner = self.enroll(TARGET, role="orchestrator")
+        self.target_enrollment = owner
+        self.enroll(COORDINATOR, role="fleet-coordinator")
+        self.write_cmux({"kind": "codex", "session_id": TARGET, "state": "ended"},
+                        {"kind": "codex", "session_id": COORDINATOR, "state": "idle"})
+
+        owner_before = json.loads(self.cli("enrollment-status", "--harness", "codex",
+                                           "--session", TARGET).stdout)
+        active_check = json.loads(self.cli("enrollment-check", "--harness", "codex",
+                                           "--session", OTHER).stdout)
+        active_actions = " ".join(active_check["next_actions"])
+        self.assertIn(owner["enrollment_id"], active_actions)
+        self.assertNotIn("enrollment-initialize", active_actions)
+        active_refused = self.cli("enrollment-initialize", "--harness", "codex", "--session", OTHER,
+                                  caller=("codex", OTHER), success=False)
+        self.assertIn("already held by another enrollment", active_refused.stderr)
+
+        plan = json.loads(self.enrollment_retire(caller=COORDINATOR).stdout)["plan"]
+        applied = json.loads(self.enrollment_retire(apply=plan["plan_sha256"],
+                                                    caller=COORDINATOR).stdout)
+        self.assertEqual(applied["state"], "retired")
+        owner_after = json.loads(self.cli("enrollment-status", "--harness", "codex",
+                                          "--session", TARGET).stdout)
+        self.assertEqual(owner_after["state"], "retired")
+        self.assertEqual(owner_after["enrollment_id"], owner["enrollment_id"])
+        self.assertEqual(owner_after["history"], owner_before["history"])
+
+        retired_check = json.loads(self.cli("enrollment-check", "--harness", "codex",
+                                            "--session", OTHER).stdout)
+        self.assertTrue(any("enrollment-initialize" in action
+                            for action in retired_check["next_actions"]))
+        initialized = json.loads(self.cli("enrollment-initialize", "--harness", "codex",
+                                          "--session", OTHER, caller=("codex", OTHER)).stdout)
+        self.assertEqual(initialized["state"], "initialized")
+        self.assertEqual(initialized["enrollment"]["role"], "orchestrator")
+
+        store = ci.auxiliary("sessions")
+        marker_path = store._marker_path(store._meta_path(self.gitdir), "codex", TARGET)
+        marker = json.loads(marker_path.read_text(encoding="utf-8"))
+        marker["retirement_receipt"]["target"]["session_id"] = OTHER
+        marker_path.write_text(json.dumps(marker), encoding="utf-8")
+        later = "55555555-5555-4555-8555-555555555555"
+        invalid_check = json.loads(self.cli("enrollment-check", "--harness", "codex",
+                                            "--session", later).stdout)
+        invalid_action = " ".join(invalid_check["next_actions"])
+        self.assertIn("seat could not be checked", invalid_action)
+        self.assertIn("retirement receipt targets another binding", invalid_action)
+        invalid_initialize = self.cli("enrollment-initialize", "--harness", "codex",
+                                      "--session", later, caller=("codex", later), success=False)
+        self.assertIn("retirement receipt targets another binding", invalid_initialize.stderr)
+
     def test_ordinary_retirement_refuses_adverse_or_unavailable_native_proof(self):
         self.setUp_bindings()
         self.write_cmux({"kind": "codex", "session_id": TARGET, "state": "working"},

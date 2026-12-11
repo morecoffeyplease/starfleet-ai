@@ -633,6 +633,15 @@ def _pending_record(registry, harness, session_id):
     return None, None
 
 
+def _check_pending_marker(meta, root, enrollment_id, identity, outgoing):
+    marker = _read_marker(meta, identity["harness"], identity["session_id"])
+    if (marker is None or marker.get("root") != str(root)
+            or marker.get("enrollment_id") != enrollment_id
+            or marker.get("state") != "pending" or marker.get("role") != outgoing["role"]
+            or marker.get("predecessor") != outgoing["identity"]):
+        raise ValueError("pending successor marker is missing or inconsistent")
+
+
 def _file_status(root, binding):
     identity = binding["identity"]
     path = _session_path(root, identity["harness"], identity["session_id"])
@@ -805,12 +814,7 @@ def lookup(root, gitdir, harness, session_id):
             return _public(root, gitdir, record["enrollment_id"], record, binding, marker)
         record, outgoing = _pending_record(registry, harness, session_id)
         if record:
-            marker = _read_marker(meta, harness, session_id)
-            if (marker is None or marker.get("root") != str(root)
-                    or marker.get("enrollment_id") != record["enrollment_id"]
-                    or marker.get("state") != "pending" or marker.get("role") != outgoing["role"]
-                    or marker.get("predecessor") != outgoing["identity"]):
-                raise ValueError("pending successor marker is missing or inconsistent")
+            _check_pending_marker(meta, root, record["enrollment_id"], record["pending_successor"], outgoing)
             return _pending_binding(root, gitdir, record["enrollment_id"], record, outgoing)
         if _read_marker(meta, harness, session_id) is not None:
             raise ValueError("required-binding marker references missing enrollment metadata")
@@ -842,12 +846,7 @@ def lookup_readonly(root, gitdir, harness, session_id):
         return _public(root, gitdir, record["enrollment_id"], record, binding, marker)
     record, outgoing = _pending_record(registry, harness, session_id)
     if record:
-        marker = _read_marker(meta, harness, session_id)
-        if (marker is None or marker.get("root") != str(root)
-                or marker.get("enrollment_id") != record["enrollment_id"]
-                or marker.get("state") != "pending" or marker.get("role") != outgoing["role"]
-                or marker.get("predecessor") != outgoing["identity"]):
-            raise ValueError("pending successor marker is missing or inconsistent")
+        _check_pending_marker(meta, root, record["enrollment_id"], record["pending_successor"], outgoing)
         return _pending_binding(root, gitdir, record["enrollment_id"], record, outgoing)
     if _read_marker(meta, harness, session_id) is not None:
         raise ValueError("required-binding marker references missing enrollment metadata")
@@ -859,16 +858,26 @@ def status(root, gitdir, harness, session_id):
     return lookup(root, gitdir, harness, session_id)
 
 
-def _role_holders(registry, role):
-    """Return enrollments whose active or pending-successor seat already uses this role."""
+def _role_holders(root, meta, registry, role):
+    """Return valid live or pending enrollments that hold this role."""
     holders = []
     for record in registry["enrollments"].values():
-        if record.get("retirement") is not None:
-            continue
         if record["bindings"][-1]["role"] != role:
             continue
-        if record["active_identity"] is not None or record.get("pending_successor"):
-            holders.append(record)
+        identity = record["active_identity"] or record.get("pending_successor")
+        if identity is None:
+            continue
+        if record["active_identity"] is not None:
+            binding = _find(record, identity["harness"], identity["session_id"])
+            if binding is None:
+                raise ValueError("active role holder has no exact enrollment binding")
+            marker = _check_marker(meta, root, record["enrollment_id"], binding, record)
+            if record.get("retirement") is not None or marker.get("retirement_receipt") is not None:
+                continue
+        else:
+            outgoing = record["bindings"][-1]
+            _check_pending_marker(meta, root, record["enrollment_id"], identity, outgoing)
+        holders.append(record)
     return holders
 
 
@@ -885,7 +894,7 @@ def role_holders_readonly(root, gitdir, role):
         return []
     _validate_registry(registry, root, gitdir)
     result = []
-    for record in _role_holders(registry, role):
+    for record in _role_holders(root, meta, registry, role):
         identity = record["active_identity"] or record["pending_successor"]
         result.append({"enrollment_id": record["enrollment_id"], "harness": identity["harness"],
                        "session_id": identity["session_id"],
@@ -944,7 +953,7 @@ def enroll(root, gitdir, harness, session_id, source_file, role, validator, *,
             return _public(root, gitdir, record["enrollment_id"], record, current)
         if reviewed_update:
             raise ValueError("reviewed update requires this exact session's active enrollment")
-        if exclusive_role and _role_holders(registry, role):
+        if exclusive_role and _role_holders(root, meta, registry, role):
             raise ValueError(f"the {role} seat in this worktree is already held by another enrollment; "
                              "the owner must release it to this session before adoption")
         if len(registry["enrollments"]) >= MAX_ENROLLMENTS:
