@@ -61,9 +61,10 @@ Local checks, canonical verification, and a retry of a review that returned no v
 Carry the actual review and repair history forward on open PRs.
 
 Stop before any batch that would require a fourth review round or a fourth accepted product-repair round.
+For example, after the initial review and two re-reviews, ask before starting a third product-repair batch that needs another review.
 If a material blocker remains after round three in either count, bring the exact candidate head, remaining failure and evidence, prior attempts, options, and the smallest safe recommendation to the configured human authority in the owning Discord thread.
 Wait for a bounded decision before starting the batch or submitting a fourth review.
-The earlier stop rules for repair-caused regressions and unsuccessful attempts on the same finding still apply.
+The existing stop rules for repair-caused regressions and unsuccessful attempts on the same finding still apply.
 
 ### Handle repair-caused regressions and count attempts
 
@@ -72,8 +73,8 @@ Preserve the evidence and compare an isolatable revert with a simpler design.
 Prefer removing an unsuccessful repair when safe, but do not mechanically revert mixed changes, discard unrelated approved work, or restore a demonstrated serious vulnerability.
 If safe reversion is unclear or the approved outcome would remain broken, ask the user for a bounded next route.
 
-Use the existing accepted product-fix-batch count.
-One accepted batch may contain several findings, and a commit, worker launch, clean review, or unchanged verification rerun does not add a round.
+Use the existing accepted product-repair batch count.
+One accepted batch may contain several findings, and a commit, worker launch, clean review, or unchanged verification rerun does not add a product-repair round.
 Keep the existing counting exclusions for confirmed flakes, rebase-only work, and proof-harness-only changes without a qualifying product fix.
 Product behavior changes cannot be relabelled proof repair to avoid the count.
 
@@ -85,9 +86,9 @@ If the relationship between findings is uncertain, record the uncertainty rather
 
 After two unsuccessful attempts on the same finding, stop before a third, reconsider the premise, and ask the user for bounded continuation, safe reversion, or deferral.
 A first repair-caused regression already requires an immediate stop, so the two-attempt limit does not grant another automatic patch.
-From round three, prepare a fresh zoom-out for the actual upcoming repair batch before accepting or dispatching it.
-Before round four, obtain user approval for a specific next batch or explicit allowance.
-For an existing PR already beyond round three, apply this prospectively before the next unapproved batch; do not reset or retroactively approve its history.
+From the third accepted product-repair round, prepare a fresh zoom-out for the actual upcoming repair batch before accepting or dispatching it.
+Before a fourth accepted product-repair round, obtain user approval for a specific next batch or explicit allowance.
+For an existing PR already beyond three accepted product-repair rounds, apply this prospectively before the next unapproved batch and preserve its actual history and approvals.
 
 After the third unsuccessful repair batch, if deciding evidence still shows a material blocker, stop and ask the configured human authority whether they want one optional skeptical review of the exact next-step proposal.
 State the approved outcome, remaining blocker, attempts and outcomes, added complexity, and smallest safe next route.
@@ -112,7 +113,7 @@ Keep one concise assessment row per finding where practical, with disposition, e
 
 The existing fixture assessment schema requires these fields:
 
-- `batch` and `round` must identify the active batch and round.
+- `batch` and `round` must identify the active accepted product-repair batch and its round.
 - `purpose_quote` must quote the exact current PR purpose.
 - `observed`, `concluded`, `simplest_design`, `design_reason`, and `decision` must be nonempty.
 - `inventory` must be a list, including an explicit empty list when no mechanisms were added.
@@ -125,7 +126,7 @@ The existing fixture assessment schema requires these fields:
 The guard continues to require its existing accepted and dismissed finding-ID coverage and report obligations.
 If the selected decision is `split out`, or `adds_scope` or `adds_mechanism` is true, the fixture guard stops and requires human approval.
 Policy Guard does not import or authenticate that approval.
-This guidance does not change the fixture schema, round counting, or delivery-seat behavior.
+The fixture retains its existing schema and product-repair round count.
 The delivery seat does not automatically detect new batches, count rounds, or enforce repair decisions.
 Its bounded repair-batch check validates declared assessment fields, required approval references, and whether the packet has an accepted repair disposition.
 
