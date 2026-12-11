@@ -9,7 +9,8 @@ import shutil
 import subprocess
 
 from hailing_frequencies import (
-    DISCORD_REPLY_READINESS, _read_diagnostic_json, atomic_json, identity, require, session_identity,
+    DISCORD_REPLY_READINESS, _read_diagnostic_json, _require_native_codex_caller, atomic_json, identity,
+    require, session_identity,
 )
 
 GB = 1_000_000_000
@@ -209,17 +210,31 @@ def resource_inventory(app, config_path):
         verdicts.append({**row, "verdict": verdict, "reason": reason})
     return {"kind": kind, "action": "report", "resources": verdicts}
 
+def notification_coordinator(app, expected=None):
+    owner = coordinator(app, expected)
+    require_coordinator_caller(owner)
+    record, sessions = app.cmux.native_process_snapshot(owner)
+    require(record["startedAt"] == owner["started_at"], "Fleet coordinator session generation changed")
+    if owner["harness"] == "codex":
+        _require_native_codex_caller(record, sessions)
+    else:
+        from claude_inbox_wake import _require_native_caller
+
+        _require_native_caller(record, sessions)
+    return owner
+
+
 def notify_resource(app, config_path, resource_id):
     """Queue one explicit orphan notice and preserve an uncertain send receipt."""
+    owner = notification_coordinator(app)
+    inventory = resource_inventory(app, config_path)
+    resource = next((row for row in inventory["resources"] if row["id"] == resource_id), None)
+    require(resource is not None, "Resource ID was not returned by the list adapter")
+    require(resource["verdict"] == "orphan", "Resource does not have a confirmed orphan verdict")
+    event = [inventory["kind"], resource["id"], float(resource["started_at"])]
+    digest = hashlib.sha256(json.dumps(event, separators=(",", ":")).encode()).hexdigest()
     with app.locked():
-        owner = coordinator(app)
-        require_coordinator_caller(owner)
-        inventory = resource_inventory(app, config_path)
-        resource = next((row for row in inventory["resources"] if row["id"] == resource_id), None)
-        require(resource is not None, "Resource ID was not returned by the list adapter")
-        require(resource["verdict"] == "orphan", "Resource does not have a confirmed orphan verdict")
-        event = [inventory["kind"], resource["id"], float(resource["started_at"])]
-        digest = hashlib.sha256(json.dumps(event, separators=(",", ":")).encode()).hexdigest()
+        notification_coordinator(app, owner)
         receipts = app.directory / "fleet-resource-notifications"
         require(not receipts.is_symlink(), "Refusing symlink notification receipt directory")
         receipts.mkdir(mode=0o700, exist_ok=True)
@@ -231,20 +246,23 @@ def notify_resource(app, config_path, resource_id):
                     "Notification receipt is invalid")
             return {**receipt, "duplicate": True}
 
-        # Bind again after inventory collection, before recording submission intent.
-        coordinator(app, owner)
         receipt = {"identity": event, "resource": resource, "recipient": owner,
                    "at": app.clock(), "delivery": "uncertain", "message_id": None}
+        receipt["next_action"] = "Inspect the exact coordinator inbox before deciding what to do next"
         payload = json.dumps({"kind": inventory["kind"], **resource}, ensure_ascii=True)
         require(len(payload) <= 1500, "Resource evidence is too large for an inbox notice")
         atomic_json(path, receipt)
         message = f"Fleet Operations orphan report. Review the resource evidence before taking action. {payload}"
         try:
             queued = app.cmux.command("agent", "message", owner["surface"], "--", message)
-            require(identity(queued["recipient_surface_id"]) == owner["surface"] and
-                    queued["state"] == "queued", "Exact CMUX inbox submission was not confirmed")
+            require(isinstance(queued, dict) and
+                    str(queued.get("recipient_surface_id", "")).upper() == owner["surface"] and
+                    str(queued.get("recipient_workspace_id", "")).upper() == owner["workspace"] and
+                    queued.get("state") in ("queued", "delivered", "read") and isinstance(queued.get("id"), str),
+                    "Exact CMUX inbox submission was not confirmed")
             receipt.update(delivery="queued", message_id=identity(queued["id"]))
         except BINDING_ERRORS:
-            return {**receipt, "next_action": "Inspect the exact coordinator inbox before retrying"}
+            return receipt
+        del receipt["next_action"]
         atomic_json(path, receipt)
         return receipt

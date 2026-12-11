@@ -64,7 +64,8 @@ The command produces a report and performs no notifications or stops.
 ## Notify the Fleet coordinator
 
 From the exact enrolled Fleet coordinator session, run `hailing-frequencies fleet-operations resources notify --config /path/to/private-inventory.json --id RESOURCE_ID` to explicitly queue one report to that coordinator's CMUX inbox.
-The command reruns the trusted list adapter and requires an orphan verdict for that resource before queuing anything.
+The command verifies that the calling native process matches the enrolled coordinator.
+It reruns the trusted list adapter and requires an orphan verdict for that resource before queuing anything.
 Protected, unresolved and missing rows are refused.
 The notice contains the resource identity and the evidence behind its verdict.
 The command grants no cleanup authority and performs no resource stop.
