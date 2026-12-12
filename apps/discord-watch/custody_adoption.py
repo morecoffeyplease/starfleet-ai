@@ -244,7 +244,7 @@ def _counts(rows, key):
     return result
 
 
-def _dw_snapshot(db, thread_id):
+def _dw_snapshot(db, thread_id, schema_version):
     thread_rows = _rows(db, "threads", "thread_id=?", (thread_id,))
     require(len(thread_rows) == 1, f"Discord Watch thread {thread_id} is not registered")
     group_ids = [row["id"] for row in _rows(db, "delivery_groups", "thread_id=?", (thread_id,))]
@@ -257,7 +257,12 @@ def _dw_snapshot(db, thread_id):
                     if group_ids else [])
     event_rows = _rows(db, "ownership_events", "thread_id=?", (thread_id,), "owner_generation,id")
     recovery_rows = _rows(db, "gateway_recovery_work", "thread_id=?", (thread_id,), "epoch,owner_generation")
-    return {"thread": thread_rows[0], "messages": message_rows, "groups": group_rows,
+    thread = thread_rows[0]
+    if schema_version == 2:
+        # Successful empty polls refresh these clocks without changing custody state.
+        for key in ("updated_at", "last_poll_at", "next_poll_at"):
+            thread.pop(key)
+    return {"thread": thread, "messages": message_rows, "groups": group_rows,
             "members": member_rows, "attempts": attempt_rows, "ownership_events": event_rows,
             "gateway_recovery": recovery_rows}
 
@@ -305,7 +310,9 @@ def _recovered_inbox_messages(monitor, previous, current):
 
 
 def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, from_surface=None,
-                from_workspace=None, inbox_payloads=None):
+                from_workspace=None, inbox_payloads=None, *, schema_version=None):
+    if schema_version is None:
+        schema_version = 2 if thread_ids else 1
     config_path, config_bytes, config, hailing_target, old_target, current_target, worktree = _find_target(
         app, from_surface, from_workspace)
     hailing_db_path = app.hailing_state / "receipts.sqlite3"
@@ -363,7 +370,7 @@ def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, fr
                         "delivery_group_attempts", "ownership_events", "gateway_recovery_work"}
             require(required.issubset(_tables(watch_db)), "Discord Watch state schema is incomplete")
             for thread_id in thread_ids:
-                snapshot = _dw_snapshot(watch_db, thread_id)
+                snapshot = _dw_snapshot(watch_db, thread_id, schema_version)
                 thread = snapshot["thread"]
                 stored_owner = json.loads(thread["owner_json"])
                 require(stored_owner == old_target,
@@ -428,7 +435,7 @@ def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, fr
             old_worktree = str(Path(old_target["worktree_directory"]).expanduser().resolve(strict=True))
         except (OSError, RuntimeError):
             raise ValueError("Stored OpenCode owner worktree is unavailable") from None
-    return {"schema_version": 1, "operation_id": operation_id,
+    return {"schema_version": schema_version, "operation_id": operation_id,
             "operation": "explicit_current_generation_custody_adoption",
             "continuity": "not_established",
             "approval_reference": approval_reference,
@@ -751,7 +758,7 @@ def _apply_discord(app, plan, digest, resource, accepted_owner):
                               "before_digest,after_preserved_digest,event_type FROM ownership_events "
                               "WHERE operation_id=? AND thread_id=?",
                               (plan["operation_id"], resource["thread_id"])).fetchone()
-        current = _dw_snapshot(db, resource["thread_id"])
+        current = _dw_snapshot(db, resource["thread_id"], plan["schema_version"])
         thread = current["thread"]
         expected_new_generation = resource["old_generation"] + 1
         if existing:
@@ -790,7 +797,7 @@ def _apply_discord(app, plan, digest, resource, accepted_owner):
                         resource["before_digest"], resource["after_preserved_digest"],
                         plan["old_owner_tuple"]["worktree"], plan["current_owner_tuple"]["worktree"],
                         "not_established"))
-            after = _dw_snapshot(db, resource["thread_id"])
+            after = _dw_snapshot(db, resource["thread_id"], plan["schema_version"])
             require(_dw_preserved_digest(after, plan["operation_id"]) == resource["after_preserved_digest"],
                     "Discord Watch adoption changed preserved messages, cursors, groups or attempts")
             db.commit()
@@ -861,7 +868,7 @@ def _apply_operation(app, operation_id, plan_digest):
                                     [row["thread_id"] for row in plan["discord_threads"]],
                                     [row["timer_id"] for row in plan["temporal_timers"]],
                                     plan["approval_reference"], plan.get("from_surface"),
-                                    plan.get("from_workspace"))
+                                    plan.get("from_workspace"), schema_version=plan["schema_version"])
             require(_digest(candidate) == digest,
                     "Selected state changed after acceptance; adoption was not started")
         _ensure_operation_holds(app, plan, digest)
@@ -872,7 +879,7 @@ def _apply_operation(app, operation_id, plan_digest):
                                         [row["thread_id"] for row in plan["discord_threads"]],
                                         [row["timer_id"] for row in plan["temporal_timers"]],
                                         plan["approval_reference"], plan.get("from_surface"),
-                                        plan.get("from_workspace"))
+                                        plan.get("from_workspace"), schema_version=plan["schema_version"])
                 require(_digest(candidate) == digest,
                         "Selected state changed before the first adoption commit")
             _apply_hailing(app, plan, digest, accepted_owner)
