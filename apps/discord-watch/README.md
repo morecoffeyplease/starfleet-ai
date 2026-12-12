@@ -4,6 +4,7 @@ Discord Watch receives replies from the configured Discord user through one supe
 One worker process owns the Gateway receiver, fair bounded REST recovery, and the sole native sender independently of per-thread `agent-notify listen` processes.
 Each registered thread retains one exact owner copied from that session's Hailing Frequencies enrollment, including after local closure or remote archiving.
 An OpenCode owner also retains its exact authenticated API and session binding.
+The read-only `scope-decision` command rechecks exact proposal and reply messages without storing their bodies or recording reply receipts.
 
 Read the [setup guide](guide.md) for installation, enrollment, a bounded pilot, and day-to-day commands.
 Print the same guide from any working directory with `discord-watch guide --print`.
@@ -157,7 +158,7 @@ Global path options go before the command:
 discord-watch --state-dir PATH --notify-home PATH --hailing-state PATH --cmux PATH status
 ```
 
-The main commands are `register`, `managed`, `receive`, `close`, `transfer`, `recover`, `custody-adoption`, `status`, `doctor`, `scan`, `serve`, and `supervise`.
+The main commands are `register`, `managed`, `receive`, `scope-decision`, `close`, `transfer`, `recover`, `custody-adoption`, `status`, `doctor`, `scan`, `serve`, and `supervise`.
 `scan` is observe-only unless `--send` is supplied.
 `serve` runs one Gateway, REST, and sender topology, while `supervise` owns a separate supervisor lock and restarts a crashed worker with bounded backoff.
 Both accept `--send` and `--only-thread THREAD`.

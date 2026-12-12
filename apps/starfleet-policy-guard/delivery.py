@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlsplit
 
 import github_records as github
 
@@ -20,6 +21,9 @@ SKILLS = ('design-fidelity-audit', 'fidelity-audit')
 ERRORS = (ValueError, OSError, TypeError, AttributeError, KeyError)
 PATTERN_BUFFER_TIMEOUT_SECONDS = 5
 PATTERN_BUFFER_REPORT_LIMIT_BYTES = 256 * 1024
+SCOPE_DECISIONS = ('keep here', 'new PR', 'roadmap', 'accept risk')
+SCOPE_TEXT_LIMIT = 500
+SCOPE_DISCORD_MESSAGE_LIMIT = 1700
 GUIDANCE_ATTESTATION_STATEMENT = '\n'.join((
     'I have chosen the simplest viable approach that meets the approved outcome and constraints, and kept the solution proportionate to the problem it solves.',
     'I have made no claims based on assumptions, and I checked the required reads, investigation, evidence, verification, approved scope, and authority for this work.',
@@ -301,9 +305,186 @@ def require_required_read_receipts(report, packet, directory):
             'entries': context_entries}
 
 
-def validate_repair_assessment(assessment):
+def discord_message_reference(value, label):
+    if not isinstance(value, str):
+        raise ValueError(label + ' must be an exact Discord message link')
     try:
-        return _validate_repair_assessment(assessment)
+        parsed = urlsplit(value)
+        match = re.fullmatch(r'/channels/([1-9][0-9]{0,24})/([1-9][0-9]{0,24})/([1-9][0-9]{0,24})',
+                             parsed.path)
+        valid = (parsed.scheme == 'https' and parsed.netloc.casefold() == 'discord.com' and
+                 parsed.username is None and parsed.password is None and parsed.query == '' and
+                 parsed.fragment == '' and match is not None)
+    except ValueError:
+        valid = False
+        match = None
+    if not valid:
+        raise ValueError(label + ' must be an exact https://discord.com/channels/GUILD/THREAD/MESSAGE link')
+    guild_id, thread_id, message_id = match.groups()
+    return {'url': value, 'guild_id': guild_id, 'thread_id': thread_id, 'message_id': message_id}
+
+
+def scope_proposal_digest(assessment, issue_ref, pr_url):
+    findings = assessment['findings']
+    payload = {
+        'version': 1,
+        'issue_ref': github.reference(issue_ref, 'issues')['url'],
+        'pr_url': github.reference(pr_url, 'pull')['url'],
+        'findings': [{key: finding[key] for key in (
+            'finding_ref', 'disposition', 'unfinished', 'affected', 'why_it_matters',
+            'severity', 'severity_reason', 'engineering_evidence_ref')}
+            for finding in findings],
+    }
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def scope_proposal_body(assessment, issue_ref, pr_url):
+    if not assessment['findings']:
+        return None
+    lines = [
+        'Scope decision requested for ' + github.reference(pr_url, 'pull')['url'] +
+        ' on issue ' + github.reference(issue_ref, 'issues')['url'] + '.',
+        '',
+    ]
+    for index, finding in enumerate(assessment['findings'], start=1):
+        lines.extend([
+            str(index) + '. Proposed ' + finding['disposition'] + ': ' + finding['unfinished'],
+            'Who is affected: ' + finding['affected'],
+            'Why it matters: ' + finding['why_it_matters'],
+            'Severity: ' + str(finding['severity']) + '/5. ' + finding['severity_reason'],
+            'Engineering record: ' + finding['engineering_evidence_ref'],
+            '',
+        ])
+    lines.extend([
+        'Reply directly to this message with exactly one choice for each numbered item.',
+        'DECISION: APPROVED',
+    ])
+    lines.extend(str(index) + ': ' + ' | '.join(SCOPE_DECISIONS)
+                 for index, _finding in enumerate(assessment['findings'], start=1))
+    body = '\n'.join(lines)
+    if len(body) > SCOPE_DISCORD_MESSAGE_LIMIT:
+        raise ValueError('Scope proposal exceeds Agent Notify\'s 1900-character body budget with wrapper room; shorten the PM wording')
+    return body
+
+
+def scope_decision_body(assessment):
+    lines = ['DECISION: APPROVED']
+    for index, finding in enumerate(assessment['findings'], start=1):
+        decision = finding.get('decision')
+        if decision not in SCOPE_DECISIONS:
+            raise ValueError('Every proposed scope item needs Tyler’s exact decision before covered delivery')
+        lines.append(str(index) + ': ' + decision)
+    return '\n'.join(lines)
+
+
+def scope_decision_record_marker(proposal_sha256, index):
+    return '<!-- starfleet-policy-guard:scope-decision-v1:' + proposal_sha256 + ':' + str(index) + ' -->'
+
+
+def validate_scope_assessment(assessment, issue_ref, pr_url, stage, repair_assessment=None):
+    if not isinstance(assessment, dict) or type(assessment.get('version')) is not int or assessment['version'] != 1:
+        raise ValueError('Version 2 guidance needs a version 1 scope_assessment object')
+    findings = assessment.get('findings')
+    if not isinstance(findings, list):
+        raise ValueError('scope_assessment.findings must be an explicit list; use [] to declare no scope deferrals')
+    proposal_ref = assessment.get('proposal_message_ref')
+    decision_ref = assessment.get('decision_message_ref')
+    if 'proposal_message_ref' not in assessment or 'decision_message_ref' not in assessment:
+        raise ValueError('scope_assessment must explicitly record proposal_message_ref and decision_message_ref, using null while pending')
+    proposal = None if proposal_ref is None else discord_message_reference(
+        proposal_ref, 'scope_assessment.proposal_message_ref')
+    decision = None if decision_ref is None else discord_message_reference(
+        decision_ref, 'scope_assessment.decision_message_ref')
+    if proposal and decision and (proposal['guild_id'], proposal['thread_id']) != \
+            (decision['guild_id'], decision['thread_id']):
+        raise ValueError('Scope proposal and decision links must identify the same Discord thread')
+
+    seen = set()
+    has_decision = False
+    missing_decision = False
+    for index, finding in enumerate(findings):
+        prefix = 'scope_assessment.findings[' + str(index) + ']'
+        if not isinstance(finding, dict):
+            raise ValueError(prefix + ' must be an object')
+        for key in ('finding_ref', 'unfinished', 'affected', 'why_it_matters',
+                    'severity_reason', 'engineering_evidence_ref'):
+            value = finding.get(key)
+            if (not isinstance(value, str) or not value.strip() or len(value) > SCOPE_TEXT_LIMIT or
+                    '\n' in value or '\r' in value):
+                raise ValueError(prefix + '.' + key + ' must be one plain-language line of at most 500 characters')
+        if finding['finding_ref'] in seen:
+            raise ValueError(prefix + '.finding_ref must be unique in the scope proposal')
+        seen.add(finding['finding_ref'])
+        if finding.get('disposition') not in ('defer', 'split out'):
+            raise ValueError(prefix + '.disposition must be defer or split out')
+        if type(finding.get('severity')) is not int or finding['severity'] not in (1, 2, 3, 4, 5):
+            raise ValueError(prefix + '.severity must be a whole number from 1 to 5')
+        if 'decision' not in finding or 'record_ref' not in finding:
+            raise ValueError(prefix + ' must explicitly record decision and record_ref, using null while pending')
+        decision_value = finding.get('decision')
+        record_ref = finding.get('record_ref')
+        if decision_value is None and record_ref is None:
+            missing_decision = True
+            continue
+        has_decision = True
+        if decision_value not in SCOPE_DECISIONS:
+            raise ValueError(prefix + '.decision must be one of: ' + ', '.join(SCOPE_DECISIONS))
+        if not isinstance(record_ref, str) or not record_ref.strip():
+            raise ValueError(prefix + '.record_ref must link the current GitHub issue that records this decision')
+        try:
+            linked_issue = github.reference(record_ref, 'issues')
+            bound_issue = github.reference(issue_ref, 'issues')
+            bound_pr = github.reference(pr_url, 'pull')
+        except github.RecordError as error:
+            raise ValueError(prefix + '.record_ref must be an exact GitHub issue link: ' + str(error)) from error
+        if (linked_issue['host'].casefold(), linked_issue['repo'].casefold()) != \
+                (bound_issue['host'].casefold(), bound_issue['repo'].casefold()) or \
+                linked_issue['repo'].casefold() != bound_pr['repo'].casefold():
+            raise ValueError(prefix + '.record_ref must be in the bound issue and PR repository')
+
+    if missing_decision and has_decision:
+        raise ValueError('Scope decisions must be recorded for every proposed item together')
+    approved = bool(findings) and not missing_decision and has_decision
+    if approved:
+        if not proposal or not decision:
+            raise ValueError('Record exact proposal and decision message links after Tyler replies in Discord')
+        if not findings:
+            raise ValueError('A scope decision cannot approve an empty proposal')
+    elif decision:
+        raise ValueError('A decision message link requires complete decisions and linked disposition records')
+    if not findings and (proposal or decision):
+        raise ValueError('A no-deferral assessment must not include Discord proposal or decision links')
+    if stage == 'scope_assessment' and not findings:
+        raise ValueError('A scope_assessment stage must contain at least one proposed deferral or split')
+
+    repaired = {}
+    if repair_assessment is not None:
+        repaired = {item['finding_ref']: item for item in repair_assessment['findings']
+                    if item['disposition'] in ('defer', 'split out')}
+    declared = {item['finding_ref']: item['disposition'] for item in findings}
+    if repair_assessment is not None and {key: item['disposition'] for key, item in repaired.items()} != declared:
+        raise ValueError('scope_assessment must match every defer or split out in repair_assessment exactly')
+    for finding in findings:
+        related = repaired.get(finding['finding_ref'])
+        if (related is not None and related['disposition'] == 'split out' and
+                finding.get('decision') == 'keep here'):
+            raise ValueError(
+                'Tyler chose keep here for an item declared split out. Keep the work in this PR and remove the split '
+                'from the accepted repair batch before rendering or starting it')
+        if related is not None and finding['engineering_evidence_ref'] != related['deciding_evidence_ref']:
+            raise ValueError('scope_assessment engineering evidence must match its repair assessment finding')
+    if repair_assessment is not None and approved and any(
+            item['disposition'] == 'split out' for item in repaired.values()):
+        if (repair_assessment.get('approval_required') is not True or
+                repair_assessment.get('approval_evidence_ref') != decision_ref):
+            raise ValueError('A split out approval reference must be the exact current Tyler decision message link')
+    return {'approved': approved, 'proposal': proposal, 'decision': decision}
+
+
+def validate_repair_assessment(assessment, *, allow_pending_scope=False):
+    try:
+        return _validate_repair_assessment(assessment, allow_pending_scope=allow_pending_scope)
     except ValueError as error:
         message = str(error).rstrip(' .')
         guide_command = shlex.join([
@@ -315,7 +496,7 @@ def validate_repair_assessment(assessment):
             '"Repair assessment example" section.') from error
 
 
-def _validate_repair_assessment(assessment):
+def _validate_repair_assessment(assessment, *, allow_pending_scope=False):
     if not isinstance(assessment, dict):
         raise ValueError(
             'A new repair-batch attestation needs guidance_attestation.repair_assessment; assess the existing '
@@ -385,7 +566,7 @@ def _validate_repair_assessment(assessment):
                 'batch and link the existing approval record')
     elif approval_ref is not None:
         raise ValueError('repair_assessment.approval_evidence_ref must be null when approval_required is false')
-    if 'split out' in dispositions and not approval_required:
+    if 'split out' in dispositions and not approval_required and not allow_pending_scope:
         raise ValueError('A split out disposition requires its existing human approval; stop and add the approval evidence reference')
     return assessment
 
@@ -398,10 +579,17 @@ def guidance_attestation_sha256(record):
 def guidance_attestation(packet, directory, pr_url, stage=None, *, _allow_legacy_repair=False):
     """Validate the one human-authored stage attestation in an evidence packet."""
     record = packet.get('guidance_attestation')
-    if not isinstance(record, dict) or type(record.get('version')) is not int or record['version'] != 1:
-        raise ValueError('Evidence packet needs a version 1 guidance_attestation object')
-    if record.get('stage') not in ('opening', 'repair_batch', 'successor_validation') or (stage and record['stage'] != stage):
-        raise ValueError('Guidance attestation must identify the requested opening, repair_batch, or successor_validation stage')
+    if (not isinstance(record, dict) or type(record.get('version')) is not int or
+            record['version'] not in (1, 2)):
+        raise ValueError('Evidence packet needs a version 1 or 2 guidance_attestation object')
+    attestation_version = record['version']
+    allowed_stages = ('opening', 'repair_batch', 'successor_validation')
+    if attestation_version == 2:
+        allowed_stages += ('scope_assessment',)
+    if record.get('stage') not in allowed_stages or (stage and record['stage'] != stage):
+        raise ValueError('Guidance attestation must identify a supported stage for its version')
+    if attestation_version == 1 and 'scope_assessment' in record:
+        raise ValueError('scope_assessment requires a version 2 guidance_attestation')
     issue_ref = text(record, 'issue_ref')
     issue = github.reference(issue_ref, 'issues')
     pull = github.reference(pr_url, 'pull')
@@ -410,10 +598,14 @@ def guidance_attestation(packet, directory, pr_url, stage=None, *, _allow_legacy
     if record['stage'] == 'repair_batch':
         text(record, 'accepted_batch_ref')
         text(record, 'repair_history_ref')
-        if _allow_legacy_repair and 'repair_assessment' not in record:
+        if attestation_version == 2:
+            validate_repair_assessment(record.get('repair_assessment'), allow_pending_scope=True)
+        elif _allow_legacy_repair and 'repair_assessment' not in record:
             pass
         else:
             validate_repair_assessment(record.get('repair_assessment'))
+    elif attestation_version == 2 and 'repair_assessment' in record:
+        raise ValueError('repair_assessment is only valid on a repair_batch attestation')
     elif record['stage'] == 'successor_validation':
         if 'accepted_batch_ref' in record:
             raise ValueError('A successor validation cannot accept or create a repair batch')
@@ -432,7 +624,7 @@ def guidance_attestation(packet, directory, pr_url, stage=None, *, _allow_legacy
         for key in ('body_sha256', 'attestation_sha256'):
             if not isinstance(prior.get(key), str) or not re.fullmatch(r'[0-9a-f]{64}', prior[key]):
                 raise ValueError('Inherited publication reference has an invalid ' + key)
-        if prior['stage'] not in ('opening', 'repair_batch', 'successor_validation'):
+        if prior['stage'] not in ('opening', 'repair_batch', 'successor_validation', 'scope_assessment'):
             raise ValueError('Inherited publication reference has an unsupported stage')
         try:
             github.comment_reference(prior['comment_url'], pr_url)
@@ -445,6 +637,17 @@ def guidance_attestation(packet, directory, pr_url, stage=None, *, _allow_legacy
             text(reconciliation, key)
     elif record.get('accepted_batch_ref'):
         raise ValueError('An opening attestation cannot claim an accepted repair batch')
+    if attestation_version == 2:
+        repair_assessment = record.get('repair_assessment')
+        scope = record.get('scope_assessment')
+        scope_state = validate_scope_assessment(scope, issue_ref, pr_url, record['stage'], repair_assessment)
+        if record['stage'] == 'scope_assessment' and 'repair_assessment' in record:
+            raise ValueError('A deferral-only scope_assessment cannot start or accept a repair batch')
+        if repair_assessment is not None and not scope_state['approved']:
+            split = any(item.get('disposition') == 'split out' for item in repair_assessment['findings'])
+            if split and (repair_assessment.get('approval_required') is True or
+                          repair_assessment.get('approval_evidence_ref') is not None):
+                raise ValueError('A pending split out must keep approval_required false and approval_evidence_ref null until Tyler replies')
     if record.get('prerequisites_complete') is not True:
         raise ValueError('Guidance prerequisites are not explicitly complete')
     gaps = record.get('gaps')
@@ -474,12 +677,17 @@ def guidance_attestation(packet, directory, pr_url, stage=None, *, _allow_legacy
 
 
 def render_guidance_attestation(packet, directory, pr_url, stage, report=None, receipt_context=None,
-                                *, _allow_legacy_repair=False):
+                                *, _allow_legacy_repair=False, proposal_only=False):
     """Render the approved stage ordering and return digests for the exact body."""
     record = guidance_attestation(packet, directory, pr_url, stage,
                                   _allow_legacy_repair=_allow_legacy_repair)
-    if stage in ('opening', 'successor_validation') and not opening_report_ready(report):
+    if proposal_only and stage != 'scope_assessment':
+        raise ValueError('--proposal-only is available only for a scope_assessment render')
+    if (stage in ('opening', 'scope_assessment', 'successor_validation') and
+            not opening_report_ready(report) and not (stage == 'scope_assessment' and proposal_only)):
         label = 'Successor validation' if stage == 'successor_validation' else 'Opening attestation'
+        if stage == 'scope_assessment':
+            label = 'Scope assessment'
         raise ValueError(label + ' requires a current clean report with successful canonical verification')
     if receipt_context is not None:
         if (not isinstance(receipt_context, dict) or
@@ -499,10 +707,53 @@ def render_guidance_attestation(packet, directory, pr_url, stage, report=None, r
     def lines(values, empty='None recorded'):
         return '\n'.join('- ' + value for value in values) if values else '- ' + empty
 
+    scope = record.get('scope_assessment')
+    scope_section = None
+    scope_proposal = None
+    if record['version'] == 2:
+        repair_assessment = record.get('repair_assessment')
+        if (stage == 'repair_batch' and repair_assessment is not None and
+                any(item['disposition'] == 'split out' for item in repair_assessment['findings'])):
+            scope_state = validate_scope_assessment(
+                scope, record['issue_ref'], pr_url, stage, repair_assessment)
+            if not scope_state['approved']:
+                raise ValueError(
+                    'A pending split cannot be rendered as an accepted repair batch. Publish the scope assessment, '
+                    'wait for Tyler to choose a matching disposition, update the linked issue, then render the batch')
+        scope_proposal = scope_proposal_body(scope, record['issue_ref'], pr_url)
+        digest = scope_proposal_digest(scope, record['issue_ref'], pr_url) if scope['findings'] else None
+        scope_lines = ['## Product scope impact']
+        if not scope['findings']:
+            scope_lines.append('No work is proposed for deferral or split out.')
+        else:
+            scope_lines.extend([
+                'Proposal SHA-256: ' + digest,
+                'Decision status: ' + ('Approved and recorded' if scope['decision_message_ref'] else
+                                       'Awaiting Tyler\'s reply in the owning Discord thread'),
+            ])
+            if scope['proposal_message_ref']:
+                scope_lines.append('Proposal message: ' + scope['proposal_message_ref'])
+            if scope['decision_message_ref']:
+                scope_lines.append('Decision message: ' + scope['decision_message_ref'])
+            for index, finding in enumerate(scope['findings'], start=1):
+                scope_lines.extend([
+                    str(index) + '. Proposed ' + finding['disposition'] + ': ' + finding['unfinished'],
+                    'Who is affected: ' + finding['affected'],
+                    'Why it matters: ' + finding['why_it_matters'],
+                    'Severity: ' + str(finding['severity']) + '/5. ' + finding['severity_reason'],
+                ])
+                if finding.get('decision'):
+                    scope_lines.append('Tyler decided: ' + finding['decision'])
+                    scope_lines.append('Disposition record: ' + finding['record_ref'])
+            if not scope['decision_message_ref']:
+                scope_lines.append('Next step: post the exact proposal in the owning thread and wait for Tyler to reply directly to it.')
+        scope_section = '\n'.join(scope_lines)
+
     issue_line = 'Issue: ' + record['issue_ref']
     if stage == 'opening':
         sections = [
             '# Proposed PR opening',
+            *( [scope_section] if scope_section else [] ),
             '## Approach',
             record['approach'] + '\n\nReason: ' + record['approach_reason'],
             '## Completed evidence',
@@ -518,6 +769,8 @@ def render_guidance_attestation(packet, directory, pr_url, stage, report=None, r
             '## Prerequisites completed before work',
             'Prerequisites are complete; no gaps are recorded.',
         ]
+        if scope_section:
+            sections.append(scope_section)
         if assessment is not None:
             assessment_lines = []
             for finding in assessment['findings']:
@@ -545,7 +798,7 @@ def render_guidance_attestation(packet, directory, pr_url, stage, report=None, r
             record['approach'] + '\n\nReason: ' + record['approach_reason'],
             'Guidance application: ' + record['guidance_application'],
         ])
-    else:
+    elif stage == 'successor_validation':
         prior = record['prior_publication_ref']
         reconciliation = record['reconciliation']
         sections = [
@@ -564,10 +817,31 @@ def render_guidance_attestation(packet, directory, pr_url, stage, report=None, r
             'Scope and holds review: ' + reconciliation['scope_and_holds'],
             'Current owner work: ' + reconciliation['current_owner_work'],
             '## Current review',
+            *( [scope_section] if scope_section else [] ),
             'Guidance application: ' + record['guidance_application'],
             record['approach'] + '\n\nReason: ' + record['approach_reason'],
             '## Current candidate evidence',
             lines(record['evidence_refs']),
+        ]
+    else:
+        report_lines = (
+            ['Proposal preparation only.',
+             'A current clean report with successful canonical verification is required before publication.']
+            if proposal_only else
+            ['Current candidate: ' + report['snapshot']['head'],
+             'Current report: clean candidate with successful canonical verification.'])
+        sections = [
+            '# Scope assessment',
+            GUIDANCE_ATTESTATION_STATEMENT,
+            issue_line,
+            *report_lines,
+            scope_section,
+            '## Engineering evidence',
+            lines([finding['finding_ref'] + ' - ' + finding['engineering_evidence_ref']
+                   for finding in scope['findings']]),
+            '## Approach',
+            record['approach'] + '\n\nReason: ' + record['approach_reason'],
+            'Guidance application: ' + record['guidance_application'],
         ]
     source_lines = []
     matched_receipts = set()
@@ -602,10 +876,17 @@ def render_guidance_attestation(packet, directory, pr_url, stage, report=None, r
             issue_line,
             GUIDANCE_ATTESTATION_STATEMENT,
         ])
+    elif stage == 'scope_assessment':
+        sections.extend([
+            '## Scope assessment',
+            GUIDANCE_ATTESTATION_STATEMENT,
+        ])
     body = '\n\n'.join(sections).rstrip()
-    rendered = {'stage': stage, 'body': body,
+    rendered = {'stage': stage, 'version': record['version'], 'body': body,
                 'body_sha256': hashlib.sha256(body.encode()).hexdigest(),
                 'attestation_sha256': guidance_attestation_sha256(record)}
+    if scope_proposal is not None:
+        rendered['scope_proposal'] = scope_proposal
     if receipt_context is not None:
         rendered['required_reads'] = receipt_context
     return rendered

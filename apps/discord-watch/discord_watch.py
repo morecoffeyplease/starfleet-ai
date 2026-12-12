@@ -52,6 +52,8 @@ MAX_API_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_RATE_LIMIT_WAIT = 24 * 60 * 60
 MAX_RECEIVE_MESSAGES = 20
 MAX_RECEIVE_BYTES = 256 * 1024
+SCOPE_DECISION_WINDOW = 100
+SCOPE_DECISION_HTTP_TIMEOUT = 3
 GROUP_QUIET_SECONDS = 3
 GROUP_MAX_DELAY = 10
 ROUTINE_REST_INTERVAL = 30
@@ -313,6 +315,66 @@ def read_notify_credentials(notify_home):
     if closed_tag is not None:
         closed_tag = snowflake(closed_tag, "cached Closed tag ID")
     return {"token": token, "user_id": user_id, "closed_tag": closed_tag}
+
+
+def scope_proposal_body(content, configured_user_id):
+    configured_user_id = snowflake(configured_user_id, "configured operator ID")
+    if not content.startswith("-# "):
+        mention = "<@" + configured_user_id + "> "
+        if content.startswith("<@"):
+            require(content.startswith(mention),
+                    "Discord proposal does not mention the configured operator")
+            body = content[len(mention):]
+            require(bool(body), "Discord proposal body is empty")
+            return body
+        return content
+    header, separator, remainder = content.partition("\n")
+    require(bool(separator) and " | " in header[3:] and bool(header[3:].strip()) and "\r" not in header,
+            "Discord proposal does not use the supported Agent Notify wrapper")
+    mention_line, separator, later_lines = remainder.partition("\n")
+    mention = "<@" + configured_user_id + "> "
+    require(mention_line.startswith(mention),
+            "Discord proposal does not mention the configured operator")
+    body = mention_line[len(mention):]
+    if separator:
+        body += "\n" + later_lines
+    require(bool(body), "Discord proposal body is empty")
+    return body
+
+
+def scope_decision_body(content, configured_user_id, decision_count):
+    configured_user_id = snowflake(configured_user_id, "configured operator ID")
+    require(type(decision_count) is int and 1 <= decision_count <= 100,
+            "Expected scope decision item count must be between 1 and 100")
+    require(isinstance(content, str), "Discord decision content is unavailable")
+    mention = "<@" + configured_user_id + "> "
+    if content.startswith("<@"):
+        require(content.startswith(mention),
+                "Discord decision does not mention the configured operator")
+        content = content[len(mention):]
+
+    lines = [line.strip() for line in content.strip().splitlines()]
+    require(all(lines), "Discord decision must not contain blank lines")
+    if lines and lines[0].casefold() == "decision: approved":
+        lines = lines[1:]
+    require(len(lines) == decision_count,
+            "Discord decision must provide exactly one choice for each proposal item")
+    choices = {choice.casefold(): choice for choice in (
+        "keep here", "new PR", "roadmap", "accept risk")}
+    normalized = []
+    for index, line in enumerate(lines, start=1):
+        if decision_count == 1 and ":" not in line:
+            choice = line
+        else:
+            match = re.fullmatch(r"([1-9][0-9]*)\s*:\s*(.+)", line)
+            require(match is not None and int(match.group(1)) == index,
+                    "Discord decision choices must use each exact proposal number")
+            choice = match.group(2).strip()
+        canonical = choices.get(choice.casefold())
+        require(canonical is not None,
+                "Discord decision choice must be keep here, new PR, roadmap, or accept risk")
+        normalized.append(str(index) + ": " + canonical)
+    return "DECISION: APPROVED\n" + "\n".join(normalized)
 
 
 class Watch:
@@ -2403,6 +2465,115 @@ class Watch:
                 "received": [row[0] for row in rows],
                 "delivery_boundary": "stdout_flushed", "comprehension_confirmed": False}
 
+    def _scope_thread_owner(self, thread_id):
+        require(not self.directory.is_symlink() and self.directory.is_dir(),
+                "Discord Watch state is not initialized")
+        path = self.directory / "discord-watch.sqlite3"
+        require(not path.is_symlink() and path.is_file(), "Discord Watch state is not initialized")
+        require(path.stat().st_uid == os.getuid(), "Discord Watch state is not owned by this user")
+        with contextlib.closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro",
+                                                uri=True, timeout=1)) as db:
+            db.execute("PRAGMA query_only=ON")
+            row = db.execute("SELECT thread_id,owner_json,is_open FROM threads WHERE thread_id=?",
+                             (thread_id,)).fetchone()
+        require(row is not None, "Discord thread is not registered to this owner")
+        require(row[0] == thread_id, "Discord thread registration identity changed")
+        try:
+            return json.loads(row[1])
+        except (TypeError, ValueError):
+            raise ValueError("Discord thread owner registration is malformed") from None
+
+    @staticmethod
+    def _scope_message(api, thread_id, message_id, expected_sha256, label,
+                       configured_user_id=None, decision_count=None):
+        remote = api.get(f"/channels/{thread_id}/messages/{message_id}")
+        require(isinstance(remote, dict) and snowflake(remote.get("id"), label + " message ID") == message_id,
+                "Discord " + label + " message is missing or has a different identity")
+        require(snowflake(remote.get("channel_id"), label + " channel ID") == thread_id,
+                "Discord " + label + " message is not in the registered thread")
+        body = remote.get("content")
+        require(isinstance(body, str) and len(body.encode("utf-8")) <= MAX_MESSAGE_BYTES,
+                "Discord " + label + " message content is unavailable or too large")
+        if label == "proposal":
+            body = scope_proposal_body(body, configured_user_id)
+        elif label == "decision":
+            body = scope_decision_body(body, configured_user_id, decision_count)
+        observed = hashlib.sha256(body.encode("utf-8")).hexdigest()
+        require(observed == expected_sha256,
+                "Discord " + label + " message changed; refresh the scope proposal and decision evidence")
+        return remote
+
+    def verify_scope_decision(self, guild_id, thread_id, proposal_id, decision_id,
+                              proposal_sha256, decision_sha256, decision_count=1, session_hint=None):
+        """Read current approval evidence without storing or printing message bodies."""
+        guild_id = snowflake(guild_id, "guild ID")
+        thread_id = snowflake(thread_id, "thread ID")
+        proposal_id = snowflake(proposal_id, "proposal message ID")
+        decision_id = snowflake(decision_id, "decision message ID")
+        require(id_order(decision_id) > id_order(proposal_id),
+                "Discord decision must follow its proposal")
+        require(isinstance(proposal_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", proposal_sha256),
+                "Expected proposal SHA-256 is invalid")
+        require(isinstance(decision_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", decision_sha256),
+                "Expected decision SHA-256 is invalid")
+
+        owner = self._identity_owner(session_hint=session_hint)
+        require(self._scope_thread_owner(thread_id) == owner,
+                "Discord thread is not registered to the exact current owner")
+        credentials, api = self.read_credentials()
+        configured_user_id = snowflake(credentials.get("user_id"), "configured operator ID")
+        if hasattr(api, "timeout"):
+            api.timeout = min(api.timeout, SCOPE_DECISION_HTTP_TIMEOUT)
+        remote_thread = self.remote_thread(api, thread_id)
+        require(snowflake(remote_thread.get("guild_id"), "thread guild ID") == guild_id,
+                "Discord message links do not match the registered guild")
+
+        proposal = self._scope_message(api, thread_id, proposal_id, proposal_sha256, "proposal",
+                                       configured_user_id=configured_user_id)
+        decision = self._scope_message(api, thread_id, decision_id, decision_sha256, "decision",
+                                       configured_user_id=configured_user_id,
+                                       decision_count=decision_count)
+        if proposal.get("edited_timestamp") is not None:
+            require(timestamp_epoch(proposal["edited_timestamp"]) <
+                    timestamp_epoch(decision.get("timestamp")),
+                    "Discord proposal changed after the operator reply; refresh the scope proposal and decision evidence")
+        author = decision.get("author")
+        require(isinstance(author, dict) and
+                snowflake(author.get("id"), "decision author ID") == configured_user_id and
+                author.get("bot") is not True and not decision.get("webhook_id"),
+                "Discord decision must be authored by the configured operator")
+        reference = decision.get("message_reference")
+        require(decision.get("type") == 19 and isinstance(reference, dict) and
+                reference.get("channel_id") == thread_id and reference.get("message_id") == proposal_id,
+                "Discord decision must reply directly to the exact proposal")
+
+        later = api.get(f"/channels/{thread_id}/messages",
+                        {"after": decision_id, "limit": SCOPE_DECISION_WINDOW})
+        require(isinstance(later, list), "Discord current-reply check returned an invalid message list")
+        require(len(later) < SCOPE_DECISION_WINDOW,
+                "Discord has more than the bounded current-reply window; refresh the scope decision evidence")
+        for message in later:
+            require(isinstance(message, dict) and
+                    id_order(message.get("id")) > id_order(decision_id) and
+                    snowflake(message.get("channel_id"), "newer message channel ID") == thread_id and
+                    isinstance(message.get("author"), dict),
+                    "Discord current-reply check returned malformed messages")
+            if (message["author"].get("id") == configured_user_id and
+                    message["author"].get("bot") is not True and not message.get("webhook_id")):
+                reference = message.get("message_reference")
+                if not isinstance(reference, dict) and message.get("type") == 19:
+                    raise ValueError("A newer operator reply has no readable reference; refresh the scope decision evidence")
+                if (isinstance(reference, dict) and reference.get("channel_id") == thread_id and
+                        reference.get("message_id") == proposal_id):
+                    raise ValueError("A newer direct operator reply supersedes this scope decision; refresh the scope decision evidence")
+
+        require(self._identity_owner(session_hint=session_hint) == owner and
+                self._scope_thread_owner(thread_id) == owner,
+                "Discord thread owner changed during the read")
+        return {"status": "current", "thread": thread_id,
+                "proposal_message": proposal_id, "decision_message": decision_id,
+                "proposal_sha256": proposal_sha256, "decision_sha256": decision_sha256}
+
     def _lock_is_held(self, name):
         path = self.directory / name
         if path.is_symlink() or not path.is_file():
@@ -3202,6 +3373,17 @@ def parser():
     receive_selection.add_argument("--message")
     receive_selection.add_argument("--group")
     receive.add_argument("--session", help="Select the exact enrolled OpenCode ses_ owner")
+    scope_decision = sub.add_parser(
+        "scope-decision", help="Verify exact current scope proposal and operator reply without storing message bodies")
+    scope_decision.add_argument("--guild", required=True)
+    scope_decision.add_argument("--thread", required=True)
+    scope_decision.add_argument("--proposal", required=True, help="Exact proposal message ID")
+    scope_decision.add_argument("--decision", required=True, help="Exact operator reply message ID")
+    scope_decision.add_argument("--proposal-sha256", required=True)
+    scope_decision.add_argument("--decision-sha256", required=True)
+    scope_decision.add_argument("--decision-count", type=int, required=True,
+                                help="Exact number of proposal items Tyler answered")
+    scope_decision.add_argument("--session", help="Select the exact enrolled OpenCode ses_ owner")
     close = sub.add_parser("close", help="Close this exact owner's local thread registration")
     close.add_argument("thread")
     close.add_argument("--session", help="Select an exact OpenCode ses_ owner when the surface is ambiguous")
@@ -3272,6 +3454,11 @@ def main(argv=None):
         if not result.get("received"):
             return 3
         return 0
+    elif args.command == "scope-decision":
+        result = app.verify_scope_decision(args.guild, args.thread, args.proposal, args.decision,
+                                           args.proposal_sha256, args.decision_sha256,
+                                           decision_count=args.decision_count,
+                                           session_hint=args.session)
     elif args.command == "close":
         with app.locked():
             result = app.close(args.thread, args.session)

@@ -113,6 +113,30 @@ Unsealed messages can be assigned to the new generation, while a group never com
 An unexplained generation change without a matching ownership-event chain holds the affected groups.
 Uncertain submissions are never retried automatically.
 
+### Verify a current scope decision
+
+Policy Guard uses `discord-watch scope-decision` as a bounded, read-only check for an exact scope proposal and Tyler's direct reply.
+The command requires the exact guild, registered thread, proposal and decision message IDs, and expected SHA-256 digests.
+For a directly posted proposal, it checks the canonical text as-is.
+For an Agent Notify proposal, it accepts the maintained `-# header` line followed by the configured operator mention and exact proposal body.
+It also accepts the maintained Agent Notify `reply --ping` wrapper, which prefixes the reply body with the configured operator mention.
+It removes only those supported wrappers before checking the exact proposal and the normalized decision.
+For one proposal item, Tyler may reply with the exact choice alone, such as `new PR`, or with `DECISION: APPROVED` followed by `1: new PR`.
+For multiple items, the reply must use `DECISION: APPROVED` followed by one exact numbered choice for each item in order.
+Choices are `keep here`, `new PR`, `roadmap`, or `accept risk`, with no copied digest or extra text.
+It reads the registered owner from local state without calling `receive` or changing receipts.
+It reads the thread and both exact messages through Discord's authenticated API, then confirms the reply author is the configured Discord user and the reply points directly to the exact proposal.
+The proposal must not have been edited at or after the decision timestamp, even when the evidence packet is updated to match the edited text.
+It checks up to 100 later messages and refuses when the configured user directly replies to the same proposal again or the bounded window is full.
+An unrelated later note does not invalidate the decision.
+The local registration must retain the exact owner, and the remote messages must remain readable in the expected guild.
+The command accepts an archived thread and a locally closed registration when the owner record and both messages remain available.
+The command returns only the verified IDs and digests, never message content or the token.
+Missing content, changed messages, an inaccessible thread, a wrong author or a superseding reply fail closed.
+Policy Guard generates the expected PM proposal and exact decision contract from its independently validated packet before invoking this command.
+The exact message reads use Discord's [Get Channel Message](https://docs.discord.com/developers/resources/message#get-channel-message) endpoint.
+Do not use `receive` to authenticate a scope decision because that command prints a reply and records a local receipt.
+
 Discord Watch stores the selected delivery transport in each thread's exact owner snapshot.
 After changing a Codex session's Hailing Frequencies transport, run `discord-watch recover THREAD_ID` for each thread owned by that session, then confirm it with `discord-watch managed THREAD_ID`.
 Until recovery updates the thread snapshot, Discord Watch holds new wakes for that thread because the saved and current owner bindings differ.

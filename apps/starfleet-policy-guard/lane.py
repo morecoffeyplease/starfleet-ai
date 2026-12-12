@@ -509,7 +509,7 @@ def guidance_owner_key(owner, label):
     return {'harness': owner['harness'], 'session_id': owner['session_id']}
 
 
-def guidance_publication_owner(publication, state, label):
+def guidance_publication_owner(publication, state, label, *, allow_scope_policy_mismatch=False):
     if (not isinstance(publication, dict) or type(publication.get('version')) is not int or
             publication['version'] != 1):
         raise ValueError(label + ' is missing or malformed')
@@ -530,7 +530,15 @@ def guidance_publication_owner(publication, state, label):
     except (KeyError, TypeError, github.RecordError) as error:
         raise ValueError(label + ' has an invalid comment reference: ' + str(error)) from error
     if publication.get('stage') not in ('opening', 'repair_batch', 'successor_validation'):
-        raise ValueError(label + ' has an unsupported publication stage')
+        if publication.get('stage') != 'scope_assessment':
+            raise ValueError(label + ' has an unsupported publication stage')
+    policy_version = state.get('scope_decision_version')
+    published_policy_version = publication.get('scope_decision_version')
+    if policy_version not in (None, 2) or published_policy_version not in (None, 2):
+        raise ValueError(label + ' has an unsupported scope decision policy version')
+    if (not allow_scope_policy_mismatch and
+            (policy_version == 2) != (published_policy_version == 2)):
+        raise ValueError(label + ' does not match the owner lane scope decision policy version')
     if type(publication.get('comment_id')) is not int or publication['comment_id'] != comment_ref['comment_id']:
         raise ValueError(label + ' comment ID does not match its exact comment URL')
     for key in ('body_sha256', 'attestation_sha256'):
@@ -538,6 +546,110 @@ def guidance_publication_owner(publication, state, label):
                 not re.fullmatch(r'[0-9a-f]{64}', publication[key])):
             raise ValueError(label + ' has an invalid ' + key)
     return guidance_owner_key(publication.get('owner'), label)
+
+
+def seat_scope_decision_policy(state):
+    seat_id = state.get('seat_id') if isinstance(state, dict) else None
+    if not seat_id:
+        return None
+    seat = session_store.load_seat(seat_id)
+    if not seat:
+        raise ValueError('Permanent seat registry is missing; preserve its history and inspect the installation')
+    policy = seat.get('scope_decision_policy')
+    if policy is None:
+        return None
+    legacy_prs = policy.get('legacy_prs') if isinstance(policy, dict) else None
+    if (not isinstance(policy, dict) or type(policy.get('required_version')) is not int or
+            policy['required_version'] != 2 or not isinstance(legacy_prs, list)):
+        raise ValueError('Seat scope decision policy is malformed; preserve it and inspect the installation')
+    normalized = []
+    try:
+        for pr_url in legacy_prs:
+            if not isinstance(pr_url, str):
+                raise ValueError('PR URL is not text')
+            normalized.append(github.reference(pr_url, 'pull')['url'])
+    except (github.RecordError, ValueError):
+        raise ValueError('Seat scope decision compatibility records are malformed; preserve them and inspect the installation') from None
+    if len({url.casefold() for url in normalized}) != len(normalized):
+        raise ValueError('Seat scope decision compatibility records contain duplicate PRs; preserve them and inspect the installation')
+    return {'required_version': 2, 'legacy_prs': normalized}
+
+
+def required_scope_decision_version(state, policy=None):
+    binding_version = state.get('scope_decision_version')
+    publication = state.get('guidance_attestation_ref')
+    published_version = publication.get('scope_decision_version') if isinstance(publication, dict) else None
+    if binding_version not in (None, 2) or published_version not in (None, 2):
+        raise ValueError('PR binding has an unsupported scope decision policy version; preserve state and inspect the installation')
+    if binding_version == 2 or published_version == 2:
+        return 2
+    policy = seat_scope_decision_policy(state) if policy is None else policy
+    if policy is None or not state.get('pr_url'):
+        return None
+    pr_url = github.reference(state['pr_url'], 'pull')['url']
+    if pr_url.casefold() not in {value.casefold() for value in policy['legacy_prs']}:
+        return 2
+    return None
+
+
+def adopt_scope_decisions_v2(identifier):
+    with session_store.locked_seat(identifier):
+        seat = session_store.load_seat(identifier)
+        if not seat:
+            raise ValueError('Permanent Policy Guard seat registry is missing; preserve history and inspect it')
+        try:
+            actual = lane_scope.native_identity()
+        except ValueError as error:
+            raise ValueError('Scope decision adoption requires the exact current native seat owner: ' + str(error)) from None
+        if actual != seat.get('owner'):
+            raise ValueError('Scope decision adoption requires the exact current native seat owner')
+        if actual.get('harness') not in ('claude', 'codex'):
+            raise ValueError('Scope decision adoption supports Claude and Codex seats only')
+
+        active_operational_anchor(seat)
+        runtime = seat.get('runtime')
+        if not isinstance(runtime, dict) or not isinstance(runtime.get('path'), str):
+            raise ValueError('The permanent seat runtime is missing; inspect the installation before adoption')
+        runtime_path = Path(runtime['path'])
+        if not runtime_path.is_absolute() or runtime_path.resolve() != APP.resolve():
+            raise ValueError('Run the exact immutable Policy Guard runtime recorded for this seat before adoption')
+        try:
+            recorded = session_store.recorded_runtime_plan(APP, runtime.get('files'))
+        except (OSError, TypeError, ValueError):
+            raise ValueError('The recorded Policy Guard runtime changed; inspect the installation before adoption') from None
+        if any(recorded.get(key) != runtime.get(key) for key in ('version', 'path', 'files')):
+            raise ValueError('The recorded Policy Guard runtime changed; inspect the installation before adoption')
+
+        upgrade_journal = session_store.seat_dir(identifier) / UPGRADE_JOURNAL
+        retirement_journal = seat_retirement_journal_path(identifier)
+        if (seat.get('install_journal') or seat.get('migration_journal') or seat.get('handoff_journal') or
+                upgrade_journal.exists() or upgrade_journal.is_symlink() or
+                retirement_journal.exists() or retirement_journal.is_symlink()):
+            raise ValueError('The permanent seat has a pending transition; finish or recover it before adoption')
+
+        if seat.get('scope_decision_policy') is None:
+            records = seat.get('prs', {})
+            if not isinstance(records, dict):
+                raise ValueError('Permanent seat PR registry is malformed; preserve it and inspect the installation')
+            legacy_prs = set()
+            try:
+                for pr_url, record in records.items():
+                    canonical = github.reference(pr_url, 'pull')['url']
+                    if not isinstance(record, dict) or not isinstance(record.get('url'), str):
+                        raise ValueError('A registered PR record is malformed')
+                    if github.reference(record['url'], 'pull')['url'].casefold() != canonical.casefold():
+                        raise ValueError('A registered PR record does not match its exact key')
+                    legacy_prs.add(canonical)
+            except (github.RecordError, TypeError, ValueError):
+                raise ValueError('Permanent seat PR registry cannot be snapshotted; preserve it and inspect the installation') from None
+            seat['scope_decision_policy'] = {
+                'required_version': 2,
+                'legacy_prs': sorted(legacy_prs, key=str.casefold),
+            }
+            session_store.save_seat(seat)
+        else:
+            seat_scope_decision_policy({'seat_id': identifier})
+        return seat_status(identifier)
 
 
 def guidance_handoff_path(state, previous_owner, current_owner):
@@ -574,11 +686,14 @@ def successor_predecessor(state, packet):
     current_owner = guidance_owner_key(state.get('lane_owner'), 'Current lane owner')
     current_publication = state.get('guidance_attestation_ref')
     current_publication_owner = guidance_publication_owner(
-        current_publication, state, 'Current or inherited guidance publication')
+        current_publication, state, 'Current or inherited guidance publication',
+        allow_scope_policy_mismatch=True)
     record = packet.get('guidance_attestation') if isinstance(packet, dict) else None
     prior = record.get('prior_publication_ref') if isinstance(record, dict) else None
     same_owner_publication = None
     if current_publication_owner == current_owner:
+        guidance_publication_owner(
+            current_publication, state, 'Current guidance publication')
         if current_publication.get('stage') != 'successor_validation':
             raise ValueError('Successor validation must link an inherited publication from a different native owner')
         expected_prior = current_publication.get('prior_publication_ref')
@@ -588,7 +703,8 @@ def successor_predecessor(state, packet):
         prior = expected_prior
     elif prior != current_publication:
         raise ValueError('Successor packet must link the exact currently inherited publication')
-    prior_owner = guidance_publication_owner(prior, state, 'Inherited guidance publication')
+    prior_owner = guidance_publication_owner(
+        prior, state, 'Inherited guidance publication', allow_scope_policy_mismatch=True)
     guidance_handoff_path(state, prior_owner, current_owner)
     return prior, same_owner_publication
 
@@ -601,6 +717,172 @@ def check_guidance_publication_comment(publication, state, executable, label, *,
     if digest != publication.get('body_sha256'):
         raise ValueError(label + ' comment body changed or no longer matches its exact publication reference')
     return remote
+
+
+def scope_discord_command(assessment, issue_ref, pr_url):
+    if not assessment['findings']:
+        return None
+    if not assessment['proposal_message_ref'] or not assessment['decision_message_ref']:
+        raise ValueError(
+            'A scope deferral is still waiting for Tyler. Post the PM-readable proposal in the registered owning '
+            'Discord thread, ask Tyler to reply directly using the exact format in the installed guide, record both '
+            'message links and each decision, update the linked issue, publish a new attestation, then retry ready or merge.')
+    if any(finding.get('decision') not in delivery.SCOPE_DECISIONS or
+           not isinstance(finding.get('record_ref'), str) for finding in assessment['findings']):
+        raise ValueError('Every proposed scope item needs Tyler\'s decision and a linked disposition issue before delivery')
+    proposal = delivery.discord_message_reference(assessment['proposal_message_ref'], 'scope proposal')
+    decision = delivery.discord_message_reference(assessment['decision_message_ref'], 'scope decision')
+    if (proposal['guild_id'], proposal['thread_id']) != (decision['guild_id'], decision['thread_id']):
+        raise ValueError('Scope proposal and decision must be in the same owning Discord thread')
+    executable = shutil.which('discord-watch')
+    if not executable:
+        raise ValueError('Install or update Discord Watch to verify the current scope decision in the owning thread')
+    path = Path(executable)
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('The installed Discord Watch launcher is unavailable or unsupported; update it before covered delivery')
+    try:
+        launcher = path.read_text(encoding='utf-8')[:2048]
+    except (OSError, UnicodeError):
+        raise ValueError('The installed Discord Watch launcher is unreadable; update it before covered delivery') from None
+    if '# starfleet-discord-watch:v1' not in launcher:
+        raise ValueError('The Discord Watch launcher is not from its supported installer; update it before covered delivery')
+
+    proposal_body = delivery.scope_proposal_body(assessment, issue_ref, pr_url)
+    decision_body = delivery.scope_decision_body(assessment)
+    proposal_sha256 = hashlib.sha256(proposal_body.encode('utf-8')).hexdigest()
+    decision_sha256 = hashlib.sha256(decision_body.encode('utf-8')).hexdigest()
+    argv = [str(path), 'scope-decision', '--guild', proposal['guild_id'],
+            '--thread', proposal['thread_id'], '--proposal', proposal['message_id'],
+            '--decision', decision['message_id'], '--proposal-sha256', proposal_sha256,
+            '--decision-sha256', decision_sha256,
+            '--decision-count', str(len(assessment['findings']))]
+    try:
+        result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                timeout=15, check=False)
+    except subprocess.TimeoutExpired:
+        raise ValueError('Discord current-decision check timed out; refresh the owning thread and retry') from None
+    except OSError:
+        raise ValueError('Discord current-decision check could not start; update Discord Watch and retry') from None
+    if result.returncode != 0:
+        raise ValueError(
+            'Discord could not verify the exact current proposal and Tyler reply in the registered owning thread. '
+            'Check the thread, author, reply link, and current decision, then publish a new attestation before retrying.')
+    try:
+        observed = json.loads(result.stdout)
+    except (ValueError, TypeError):
+        observed = None
+    if (not isinstance(observed, dict) or observed.get('status') != 'current' or
+            observed.get('thread') != proposal['thread_id'] or
+            observed.get('proposal_message') != proposal['message_id'] or
+            observed.get('decision_message') != decision['message_id'] or
+            observed.get('proposal_sha256') != proposal_sha256 or
+            observed.get('decision_sha256') != decision_sha256):
+        raise ValueError('Discord Watch did not verify the exact current proposal and decision; covered delivery is held')
+    return proposal_sha256
+
+
+def require_scope_disposition_records(assessment, issue_ref, pr_url, executable, cwd):
+    if not assessment['findings']:
+        return
+    proposal_sha256 = delivery.scope_proposal_digest(assessment, issue_ref, pr_url)
+    current_issue = github.reference(issue_ref, 'issues')
+    snapshots = {}
+    for index, finding in enumerate(assessment['findings'], start=1):
+        decision = finding['decision']
+        ref = github.reference(finding['record_ref'], 'issues')
+        if decision in ('keep here', 'accept risk') and ref['url'].casefold() != current_issue['url'].casefold():
+            raise ValueError('A keep-here or accept-risk decision must be recorded on the current PR issue')
+        if ref['url'] not in snapshots:
+            try:
+                snapshot = github.request(ref, executable=executable, timeout=3)
+            except (github.RecordError, OSError, subprocess.SubprocessError, ValueError):
+                raise ValueError('Could not read linked scope disposition issue ' + ref['url'] +
+                                 '; confirm it exists and is readable by the authenticated GitHub session') from None
+            if 'pull_request' in snapshot or snapshot.get('state') not in ('open', 'closed'):
+                raise ValueError('Linked scope disposition record is not a GitHub issue: ' + ref['url'])
+            snapshots[ref['url']] = snapshot
+        snapshot = snapshots[ref['url']]
+        if decision in ('keep here', 'new PR', 'roadmap') and snapshot.get('state') != 'open':
+            raise ValueError('Linked scope disposition issue must remain open for planned work: ' + ref['url'])
+        lines = snapshot['body'].splitlines()
+        marker = delivery.scope_decision_record_marker(proposal_sha256, index)
+        positions = [line_index for line_index, line in enumerate(lines) if line.strip() == marker]
+        if len(positions) != 1:
+            raise ValueError('Linked issue ' + ref['url'] + ' does not record Tyler\'s current scope decision for item ' +
+                             str(index) + '; add the decision block from the installed guide and retry')
+        block_end = next((line_index for line_index in range(positions[0] + 1, len(lines))
+                          if lines[line_index].strip().startswith(
+                              '<!-- starfleet-policy-guard:scope-decision-v1:')),
+                         len(lines))
+        block = lines[positions[0] + 1:min(block_end, positions[0] + 8)]
+        expected = ['Finding: ' + finding['finding_ref'], 'Disposition: ' + decision]
+        if block[:2] != expected:
+            raise ValueError('Linked issue ' + ref['url'] + ' does not match the current finding and Tyler decision for item ' +
+                             str(index) + '; update the decision block and retry')
+        if decision in ('new PR', 'roadmap'):
+            for label in ('Known:', 'Unknown:', 'Next action or acceptance criteria:'):
+                if not any(row.startswith(label) and row[len(label):].strip() for row in block[2:]):
+                    raise ValueError('Linked issue ' + ref['url'] + ' needs nonempty Known, Unknown, and Next action or acceptance criteria fields')
+        if decision == 'accept risk' and not any(
+                row.startswith('Risk accepted:') and row[len('Risk accepted:'):].strip() for row in block[2:]):
+            raise ValueError('Linked issue ' + ref['url'] + ' needs a plain-language Risk accepted line')
+        if decision == 'roadmap':
+            owner, number = backlog_project_config(cwd)
+            try:
+                member = github.project_v2_contains_issue(ref, owner, number, executable)
+            except (github.RecordError, OSError, subprocess.SubprocessError, ValueError):
+                raise ValueError(
+                    'Could not verify roadmap membership for ' + ref['url'] + ' in GitHub Project V2 ' +
+                    owner + '#' + str(number) + '. Check BACKLOG_CONFIG selects the exact project owner and number, '
+                    'confirm the authenticated gh session can read that GitHub User or Organization project and the '
+                    'issue repository, then ask the Fleet Coordinator to verify placement through Backlog.') from None
+            if not member:
+                raise ValueError(
+                    'Linked issue ' + ref['url'] + ' is not a member of configured GitHub Project V2 ' +
+                    owner + '#' + str(number) + '. Ask the Fleet Coordinator to verify placement through Backlog, '
+                    'then retry covered delivery.')
+
+
+def backlog_project_config(cwd):
+    root = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
+    configured_path = os.environ.get('BACKLOG_CONFIG')
+    path = Path(configured_path).expanduser() if configured_path else Path('backlog.config.json')
+    if not path.is_absolute():
+        path = root / path
+    try:
+        config = json.loads(path.read_text())
+    except (OSError, UnicodeError, ValueError, TypeError):
+        raise ValueError(
+            'A roadmap decision needs a readable Backlog config. Set BACKLOG_CONFIG or add backlog.config.json '
+            'to the worktree with the exact project.owner and project.number. Other decisions do not need this config.') from None
+    project = config.get('project') if isinstance(config, dict) else None
+    owner = project.get('owner') if isinstance(project, dict) else None
+    raw_number = project.get('number') if isinstance(project, dict) else None
+    valid_number = (type(raw_number) is int or
+                    isinstance(raw_number, str) and re.fullmatch(r'[1-9][0-9]*', raw_number))
+    number = int(raw_number) if valid_number else None
+    if (not isinstance(owner, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+', owner) or
+            number is None or number < 1):
+        raise ValueError(
+            'A roadmap decision needs a Backlog config with a GitHub Project V2 owner login and positive project number. '
+            'Set BACKLOG_CONFIG or add backlog.config.json to the worktree. Other decisions do not need this config.')
+    return owner, number
+
+
+def require_scope_decision(state, cwd, record, executable):
+    scope = record.get('scope_assessment')
+    if not isinstance(scope, dict):
+        raise ValueError('Version 2 guidance is missing its explicit scope assessment; render a new attestation')
+    unfinished = [finding for finding in scope['findings']
+                  if finding.get('decision') == 'keep here']
+    if unfinished:
+        raise ValueError(
+            'Tyler chose keep here, so this PR still has unfinished work. Finish the item, update the current '
+            'assessment and report, publish a new attestation, then retry ready or merge.')
+    if not scope['findings']:
+        return
+    scope_discord_command(scope, record['issue_ref'], state['pr_url'])
+    require_scope_disposition_records(scope, record['issue_ref'], state['pr_url'], executable, cwd)
 
 
 def packet_successor_acceptance(state, receipt, packet):
@@ -638,10 +920,100 @@ def require_packet_successor_acceptance(state, cwd):
     return acceptance
 
 
+def inherited_scope_snapshot(state, current_record, executable):
+    publication = state.get('guidance_attestation_ref')
+    if not isinstance(publication, dict) or publication.get('scope_decision_version') != 2:
+        return None
+    stored = publication.get('scope_assessment')
+    if isinstance(stored, dict):
+        issue_ref = stored.get('issue_ref')
+        assessment = stored.get('assessment')
+        if not isinstance(issue_ref, str) or not isinstance(assessment, dict):
+            raise ValueError('Inherited version 2 scope assessment is malformed; preserve the published PR record')
+    else:
+        receipts = list(state.get('history', []))
+        if isinstance(state.get('receipt'), dict):
+            receipts.append(state['receipt'])
+        recovered = None
+        for receipt in receipts:
+            packet_path = receipt.get('packet_path') if isinstance(receipt, dict) else None
+            if not isinstance(packet_path, str):
+                continue
+            try:
+                packet = json.loads(Path(packet_path).read_text())
+            except (OSError, UnicodeError, ValueError, TypeError):
+                continue
+            record = packet.get('guidance_attestation') if isinstance(packet, dict) else None
+            if (isinstance(record, dict) and record.get('version') == 2 and
+                    delivery.guidance_attestation_sha256(record) == publication.get('attestation_sha256') and
+                    isinstance(record.get('scope_assessment'), dict)):
+                recovered = {'issue_ref': record.get('issue_ref'),
+                             'assessment': record['scope_assessment']}
+                break
+        if recovered is not None:
+            issue_ref = recovered['issue_ref']
+            assessment = recovered['assessment']
+        else:
+            remote = check_guidance_publication_comment(
+                publication, state, executable, 'Inherited guidance publication')
+            match = re.search(r'(?m)^Proposal SHA-256: ([0-9a-f]{64})$', remote['body'])
+            if match is None and 'No work is proposed for deferral or split out.' in remote['body']:
+                return None
+            current_scope = current_record.get('scope_assessment') if isinstance(current_record, dict) else None
+            if (match is None or not isinstance(current_scope, dict) or
+                    not current_scope.get('findings') or
+                    delivery.scope_proposal_digest(current_scope, current_record['issue_ref'], state['pr_url']) != match[1]):
+                raise ValueError(
+                    'The inherited version 2 scope proposal is not preserved in the current handoff packet. '
+                    'Carry each inherited item into the current scope assessment and record a current Tyler decision, '
+                    'then retry the handoff acceptance.')
+            return None
+    if not assessment.get('findings'):
+        return None
+    remote = check_guidance_publication_comment(
+        publication, state, executable, 'Inherited guidance publication')
+    match = re.search(r'(?m)^Proposal SHA-256: ([0-9a-f]{64})$', remote['body'])
+    if (match is None or delivery.scope_proposal_digest(assessment, issue_ref, state['pr_url']) != match[1]):
+        raise ValueError('Inherited version 2 scope data no longer matches its exact published PR comment')
+    return {'issue_ref': issue_ref, 'assessment': assessment}
+
+
+def require_handoff_scope_reconciliation(state, cwd, record, executable):
+    inherited = inherited_scope_snapshot(state, record, executable)
+    if inherited is None:
+        return
+    current_scope = record.get('scope_assessment')
+    if not isinstance(current_scope, dict):
+        raise ValueError('The current handoff packet needs a version 2 scope assessment to reconcile inherited work')
+    current_refs = {finding['finding_ref'] for finding in current_scope['findings']}
+    omitted = [finding for finding in inherited['assessment']['findings']
+               if finding['finding_ref'] not in current_refs]
+    if omitted:
+        require_scope_decision(state, cwd, {
+            'issue_ref': inherited['issue_ref'],
+            'scope_assessment': inherited['assessment'],
+        }, executable)
+
+
 def require_guidance_attestation(state, cwd, *, local_inspection=False):
     receipt = state.get('receipt')
     if isinstance(receipt, dict) and receipt.get('handoff_acceptance') is True:
         require_packet_successor_acceptance(state, cwd)
+        if required_scope_decision_version(state) == 2:
+            receipt = state['receipt']
+            packet_path = receipt.get('packet_path')
+            if not isinstance(packet_path, str):
+                raise ValueError('Version 2 handoff acceptance requires its current evidence packet')
+            packet = json.loads(Path(packet_path).read_text())
+            record = packet.get('guidance_attestation') if isinstance(packet, dict) else None
+            if not isinstance(record, dict) or record.get('version') != 2:
+                raise ValueError('Version 2 handoff acceptance requires a current version 2 scope assessment')
+            stage = record.get('stage')
+            delivery.guidance_attestation(packet, Path(packet_path).parent, state['pr_url'], stage)
+            if not local_inspection:
+                executable = captured_gh(state)
+                require_scope_decision(state, cwd, record, executable)
+                require_handoff_scope_reconciliation(state, cwd, record, executable)
         return
     published = state.get('guidance_attestation_ref')
     if (not isinstance(published, dict) or type(published.get('version')) is not int or
@@ -660,6 +1032,11 @@ def require_guidance_attestation(state, cwd, *, local_inspection=False):
     if not isinstance(packet_path, str):
         raise ValueError('Guidance attestation requires the current report packet path; record the report before covered delivery')
     packet, path = attestation_packet(packet_path, state)
+    attestation_record = packet.get('guidance_attestation') if isinstance(packet, dict) else None
+    scope_policy_version = required_scope_decision_version(state)
+    if scope_policy_version == 2 and (
+            not isinstance(attestation_record, dict) or attestation_record.get('version') != 2):
+        raise ValueError('This PR requires scope decision policy version 2; publish a current version 2 attestation')
     report = receipt.get('report') if isinstance(receipt.get('report'), dict) else None
     prior = None
     if published.get('stage') == 'successor_validation':
@@ -697,14 +1074,20 @@ def require_guidance_attestation(state, cwd, *, local_inspection=False):
         raise ValueError('Published guidance comment ID does not match its per-PR reference')
     if remote['body'] != rendered['body']:
         raise ValueError('Published guidance comment was edited or no longer matches the current attestation; republish a reviewed exact body')
+    if scope_policy_version == 2:
+        require_scope_decision(state, cwd, attestation_record, executable)
 
 
 def attestation_render(args):
     state = attestation_owner_state(read(args.cwd), args.cwd)
     packet, path = attestation_packet(args.evidence, state)
     stage = args.stage.replace('-', '_')
+    attestation_record = packet.get('guidance_attestation') if isinstance(packet, dict) else None
+    if (required_scope_decision_version(state) == 2 and
+            (not isinstance(attestation_record, dict) or attestation_record.get('version') != 2)):
+        raise ValueError('This PR requires scope decision policy version 2; update the packet before rendering')
     report = None
-    if stage in ('opening', 'successor_validation'):
+    if stage in ('opening', 'scope_assessment', 'successor_validation') and not args.proposal_only:
         report = delivery.report(args.cwd, state['base_ref'], state['pr_url'], path)
         if report['snapshot']['base_ref'] != state['base_ref']:
             label = 'Successor validation' if stage == 'successor_validation' else 'Opening attestation'
@@ -715,7 +1098,8 @@ def attestation_render(args):
     receipt_report = delivery.required_reads_status(state['root'], owner['harness'], owner['session_id'])
     receipt_context = delivery.require_required_read_receipts(receipt_report, packet, path.parent)
     rendered = delivery.render_guidance_attestation(packet, path.parent, state['pr_url'],
-                                                    stage, report=report, receipt_context=receipt_context)
+                                                    stage, report=report, receipt_context=receipt_context,
+                                                    proposal_only=args.proposal_only)
     if args.format == 'json':
         print(json.dumps(rendered, indent=2))
     else:
@@ -737,6 +1121,11 @@ def attestation_start_check(args):
     with locked(args.cwd) as state:
         attestation_owner_state(state, args.cwd)
         stage = args.stage.replace('-', '_')
+        scope_policy_version = state.get('scope_decision_version')
+        if scope_policy_version not in (None, 2):
+            raise ValueError('Owner lane has an unsupported scope decision policy version; preserve state and inspect the installation')
+        seat_policy = seat_scope_decision_policy(state)
+        required_version = required_scope_decision_version(state, seat_policy)
         if 'attestation_required' in state and state.get('attestation_required') is not True:
             raise ValueError('Malformed attestation adoption state; there is no disable or fallback mode')
         if stage == 'successor_validation':
@@ -746,10 +1135,28 @@ def attestation_start_check(args):
                 raise ValueError('Successor validation is available only after the owner has adopted attestation requirements')
         elif state.get('attestation_required') is True and args.enable:
             raise ValueError('This owner lane is already adopted; omit --enable when binding another PR')
-        if stage != 'successor_validation' and 'attestation_required' not in state and not args.enable:
+        if (stage != 'successor_validation' and 'attestation_required' not in state and
+                not args.enable and seat_policy is None):
             raise ValueError('This legacy target is unchanged; first owner-coordinated adoption requires --enable')
         packet, path = attestation_packet(args.evidence, state)
+        attestation_record = packet.get('guidance_attestation') if isinstance(packet, dict) else None
+        if required_version == 2 and (
+                not isinstance(attestation_record, dict) or attestation_record.get('version') != 2):
+            raise ValueError('This PR requires scope decision policy version 2; publish a current version 2 attestation')
         delivery.guidance_attestation(packet, path.parent, state['pr_url'], stage)
+        split_out_batch = (
+            stage == 'repair_batch' and isinstance(attestation_record, dict) and
+            attestation_record.get('version') == 2 and
+            any(item.get('disposition') == 'split out'
+                for item in attestation_record['repair_assessment']['findings']))
+        if split_out_batch:
+            scope_state = delivery.validate_scope_assessment(
+                attestation_record['scope_assessment'], attestation_record['issue_ref'],
+                state['pr_url'], stage, attestation_record['repair_assessment'])
+            if not scope_state['approved']:
+                raise ValueError(
+                    'A split out item is still waiting for Tyler. Complete the Discord decision and linked issue '
+                    'record before starting this accepted repair batch.')
         prior_publication = None
         same_owner_publication = None
         if stage == 'successor_validation':
@@ -758,7 +1165,7 @@ def attestation_start_check(args):
         receipt_report = delivery.required_reads_status(state['root'], owner['harness'], owner['session_id'])
         receipt_context = delivery.require_required_read_receipts(receipt_report, packet, path.parent)
         report = None
-        if stage in ('opening', 'successor_validation'):
+        if stage in ('opening', 'scope_assessment', 'successor_validation'):
             report = delivery_runs.check(state.get('receipt'), args.cwd, state['pr_url'])
             if report['snapshot']['base_ref'] != state['base_ref']:
                 label = 'Successor validation' if stage == 'successor_validation' else 'Opening attestation'
@@ -769,6 +1176,11 @@ def attestation_start_check(args):
         rendered = delivery.render_guidance_attestation(packet, path.parent, state['pr_url'],
                                                         stage, report=report, receipt_context=receipt_context)
         executable = captured_gh(state)
+        if split_out_batch:
+            scope = attestation_record['scope_assessment']
+            scope_discord_command(scope, attestation_record['issue_ref'], state['pr_url'])
+            require_scope_disposition_records(scope, attestation_record['issue_ref'],
+                                              state['pr_url'], executable, args.cwd)
         pr_ref, remote_pr_record = remote_pr(args.cwd, state['pr_url'], state['base_ref'],
                                              state.get('head_branch'), executable=executable)
         if report is not None:
@@ -809,6 +1221,12 @@ def attestation_start_check(args):
             'body_sha256': rendered['body_sha256'],
             'attestation_sha256': rendered['attestation_sha256'],
         }
+        if rendered['version'] == 2:
+            publication['scope_decision_version'] = 2
+            publication['scope_assessment'] = {
+                'issue_ref': attestation_record['issue_ref'],
+                'assessment': copy.deepcopy(attestation_record['scope_assessment']),
+            }
         if prior_publication is not None:
             publication['prior_publication_ref'] = copy.deepcopy(prior_publication)
         if 'required_reads' in rendered:
@@ -816,6 +1234,8 @@ def attestation_start_check(args):
         if 'attestation_required' not in state:
             state['attestation_required'] = True
             adopted_now = True
+        if rendered['version'] == 2:
+            state['scope_decision_version'] = 2
         state['guidance_attestation_ref'] = publication
     print(json.dumps({'status': 'published_attestation_current', 'adopted': adopted_now,
                       'publication': publication}, indent=2))
@@ -830,9 +1250,11 @@ def require(state, cwd, event=None, *, local_inspection=False):
         raise ValueError(enrollment_help(cwd))
     if state['source_versions'] != source_versions(state.get('lane_owner', {}).get('harness')):
         raise ValueError('Pinned delivery adapter source changed; restore the reviewed source')
-    if 'attestation_required' in state:
+    seat_policy = seat_scope_decision_policy(state)
+    if ('attestation_required' in state or required_scope_decision_version(state, seat_policy) == 2):
         if state.get('attestation_required') is not True:
-            raise ValueError('Malformed attestation adoption state; there is no disable or fallback mode')
+            if 'attestation_required' in state:
+                raise ValueError('Malformed attestation adoption state; there is no disable or fallback mode')
         if state.get('lane_owner', {}).get('harness') not in ('claude', 'codex'):
             raise ValueError('Published guidance attestation checks are qualified only for the supported Claude and Codex delivery paths')
         require_guidance_attestation(state, cwd, local_inspection=local_inspection)
@@ -4782,6 +5204,7 @@ def seat_status(identifier):
             'path':str(runtime_path),'files':runtime_files},'checkouts':checkouts,
         'retired_attachments': retired,
         'seat_retirement': retirement_status,
+        'scope_decision_policy': seat_scope_decision_policy({'seat_id': identifier}),
         'pr_records':len(seat.get('prs',{})),'pending_transition':pending_transition,
         'notice':'Read-only permanent-seat inspection. It remains available without product Git directories and does not prove native hook loading or delivery interception.'}
 
@@ -6319,6 +6742,10 @@ def build_parser():
     status_help = 'Inspect attachment, owner, source and report state, with one read-only setup recommendation'
     p = sub.add_parser('status', help=status_help, description=status_help)
     p.add_argument('--session-id', help='Select activation observations for this actual session; does not identify the acting owner')
+    sub.add_parser(
+        'adopt-scope-decisions-v2',
+        help='Adopt version 2 scope decisions for new PRs on the exact current native owner seat',
+        description='Adopt version 2 scope decisions for new PRs on one permanent seat. Existing registered PRs retain their recorded compatibility.')
     coverage_help = 'Read-only attachment and observed-path coverage, with one setup recommendation; no discovery or probes'
     p = sub.add_parser('coverage', help=coverage_help, description=coverage_help)
     p.add_argument('--summary', action='store_true', help='Concise text and next action; default remains detailed JSON')
@@ -6334,11 +6761,13 @@ def build_parser():
     p.add_argument('--policy', type=Path, default=delivery.POLICY)
     p.add_argument('--format', choices=('json', 'text'), default='text')
     p = sub.add_parser(
-        'attestation-render', help='render a current opening, repair-batch, or successor-validation attestation without writes',
-        epilog='Example: lane.py --cwd /worktree attestation-render --evidence /private/delivery-evidence.json --stage repair-batch')
+        'attestation-render', help='render an attestation or prepare a scope proposal without writes',
+        epilog='Example: lane.py --cwd /worktree attestation-render --evidence /private/delivery-evidence.json --stage scope-assessment --proposal-only')
     p.add_argument('--evidence', type=Path, required=True)
-    p.add_argument('--stage', choices=('opening', 'repair-batch', 'successor-validation'), required=True)
+    p.add_argument('--stage', choices=('opening', 'repair-batch', 'successor-validation', 'scope-assessment'), required=True)
     p.add_argument('--format', choices=('markdown', 'json'), default='markdown')
+    p.add_argument('--proposal-only', action='store_true',
+                   help='Render a scope proposal before the final clean report; the result cannot be published')
     sub.add_parser(
         'attestation-rereads',
         help='print required-read packet entries; add source_ref values before use',
@@ -6348,7 +6777,7 @@ def build_parser():
         'attestation-start-check', help='validate one exact published attestation comment and bind it to this PR',
         epilog='Example: lane.py --cwd /worktree attestation-start-check --evidence /private/delivery-evidence.json --stage repair-batch --comment-url https://github.com/OWNER/REPO/pull/123#issuecomment-ID')
     p.add_argument('--evidence', type=Path, required=True)
-    p.add_argument('--stage', choices=('opening', 'repair-batch', 'successor-validation'), required=True)
+    p.add_argument('--stage', choices=('opening', 'repair-batch', 'successor-validation', 'scope-assessment'), required=True)
     p.add_argument('--comment-url', required=True)
     p.add_argument('--enable', action='store_true', help='Explicitly adopt attestation-required behavior for this owner lane')
     p = sub.add_parser('init-evidence', help='Create a PR-bound evidence starter outside Git worktrees; never run checks')
@@ -6461,6 +6890,10 @@ def dispatch(args):
             return attestation_rereads(args)
         elif args.action == 'attestation-start-check':
             return attestation_start_check(args)
+        elif args.action == 'adopt-scope-decisions-v2':
+            identifier = selected_seat_id(args)
+            print(json.dumps(adopt_scope_decisions_v2(identifier), indent=2))
+            return 0
         elif args.action == 'gh':
             return gh(args)
         elif args.action == 'guide':
