@@ -4491,6 +4491,7 @@ def test_cpu_attribution(temp):
 def test_builtin_preflight(temp):
     worktree = temp / "preflight-worktree"
     worktree.mkdir()
+    worktree = worktree.resolve()
     subprocess.run(["git", "init", "--quiet"], cwd=worktree, check=True)
 
     def commit(message):
@@ -4553,7 +4554,7 @@ def test_builtin_preflight(temp):
           "an idempotent retry lost its original reservation after the head moved")
     check(not marker.exists(), "submission executed the shell script")
 
-    def finish(request_id):
+    def finish(request_id, *, stderr=None):
         def grant():
             for _ in range(200):
                 with contextlib.closing(warp_drive.connect(state)) as db:
@@ -4564,7 +4565,8 @@ def test_builtin_preflight(temp):
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
             granted = executor.submit(grant)
-            warp_drive.run_helper(state, request_id, owner, timeout=12)
+            with contextlib.redirect_stderr(stderr) if stderr is not None else contextlib.nullcontext():
+                warp_drive.run_helper(state, request_id, owner, timeout=12)
             check(granted.result() == request_id, "fixture did not grant the expected reservation")
         inspected = parse_json(run_cli(state, "inspect", request_id))
         return inspected["reservation"], {event["kind"]: event["data"] for event in inspected["events"]}
@@ -4577,6 +4579,28 @@ def test_builtin_preflight(temp):
               "launch refusal was not recorded before spawning")
         check("completion_wake_pending" in events and not marker.exists(),
               "launch refusal ran the command or missed its normal wake")
+
+    executable.write_text("#!/bin/sh\ntouch executed\n")
+    executable.chmod(0o700)
+    inaccessible = parse_json(submit("inaccessible", "./phase", options=checked))["request_id"]
+    original_is_file = Path.is_file
+
+    def denied(path):
+        if path == executable:
+            raise PermissionError("search permission revoked")
+        return original_is_file(path)
+
+    class BrokenDiagnostic(io.StringIO):
+        def write(self, text):
+            raise BrokenPipeError("diagnostic stream closed")
+
+    with patch.object(Path, "is_file", denied):
+        row, events = finish(inaccessible, stderr=BrokenDiagnostic())
+    check(row["state"] == "finished" and row["exit_code"] == 126 and not row["lease_active"],
+          "filesystem error or broken stderr stranded the request")
+    check("search permission revoked" in events["launch_preflight_failed"]["detail"] and
+          "command_started" not in events and "completion_wake_pending" in events,
+          "filesystem error did not produce the ordinary completion record")
     valid = parse_json(submit("valid", "/bin/sh", script.name,
                               options=(*checked, "--expect-head", new_head)))["request_id"]
     row, events = finish(valid)

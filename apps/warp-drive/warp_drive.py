@@ -389,7 +389,7 @@ def check_new_submission(db, key, content):
     if preflight and not db.execute("SELECT 1 FROM reservations WHERE request_key=?", (key,)).fetchone():
         try:
             check_preflight(preflight, content["worktree_path"], content["command"])
-        except WarpError as exc:
+        except (OSError, WarpError) as exc:
             raise WarpError(f"Preflight refused request {key!r}: {exc}") from exc
 
 
@@ -2168,14 +2168,15 @@ def run_helper(state_dir, request_id, owner, timeout=None, product_umask=0o077):
                         if row["preflight_json"] is not None:
                             try:
                                 check_preflight(json.loads(row["preflight_json"]), cwd, command)
-                            except WarpError as exc:
+                            except (OSError, WarpError) as exc:
                                 detail = str(exc)[:500]
-                                print(f"Launch preflight refused request {request_id}: {detail}",
-                                      file=sys.stderr, flush=True)
                                 accounting = child_accounting_unavailable(
                                     "launch preflight refused the request before spawning a child")
                                 retry_sqlite_busy(lambda: record_completion(
                                     db, request_id, claim, 126, accounting, preflight_error=detail))
+                                with contextlib.suppress(OSError):
+                                    print(f"Launch preflight refused request {request_id}: {detail}",
+                                          file=sys.stderr, flush=True)
                                 continue
                         try:
                             child = subprocess.Popen(command, cwd=cwd, close_fds=True,
