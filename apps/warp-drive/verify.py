@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Isolated CLI acceptance for warp-drive; never uses default state or native sends."""
 
+import concurrent.futures
 import contextlib
 import ctypes
 import getpass
@@ -4487,6 +4488,113 @@ def test_cpu_attribution(temp):
         check(warp_drive.attribution_status(db, at + 271)["state"] == "stale", "old split was not expired")
 
 
+def test_builtin_preflight(temp):
+    worktree = temp / "preflight-worktree"
+    worktree.mkdir()
+    subprocess.run(["git", "init", "--quiet"], cwd=worktree, check=True)
+
+    def commit(message):
+        subprocess.run(["git", "-c", "user.name=Warp Verify", "-c", "user.email=warp@example.test",
+                        "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", message],
+                       cwd=worktree, check=True)
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worktree, text=True).strip()
+
+    head = commit("initial")
+    state = temp / "preflight-state"
+    owner = {"harness": "codex", "session": uuid_text(), "surface": uuid_text()}
+
+    def submit(key, *argv, options=(), ok=True):
+        return run_cli(state, "submit", "--key", key, *owner_args(owner),
+                       "--size", "light", "--family", "verify-preflight", "--workers", "1",
+                       "--expected-runtime", "10", "--worktree", worktree,
+                       *options, "--", *argv, ok=ok)
+
+    checked = ("--check-paths",)
+    pinned = ("--expect-head", head)
+    missing_run = run_cli(state, "run", "--key", "missing-run", *owner_args(owner),
+                          "--size", "light", "--family", "verify-preflight", "--workers", "1",
+                          "--expected-runtime", "10", "--worktree", worktree, *checked,
+                          "--", "./absent", ok=False)
+    check("Executable is missing" in missing_run.stderr, "run bypassed the submission check")
+    batch = temp / "preflight-batch.json"
+    valid_item = {**owner, "key": "batch-valid", "size": "light", "family": "verify-preflight",
+                  "workers": 1, "expected_runtime": 10, "worktree": str(worktree),
+                  "command": [sys.executable, "-c", "pass"], "check_paths": True, "expect_head": head}
+    invalid_item = {**valid_item, "key": "batch-invalid", "command": ["./absent"]}
+    batch.write_text(json.dumps([valid_item, invalid_item]))
+    enroll_fixture_owners(state, [owner])
+    check("Executable is missing" in run_cli(state, "batch", "--file", batch, ok=False).stderr,
+          "batch bypassed the submission check")
+    script = worktree / "script.sh"
+    marker = worktree / "executed"
+    script.write_text("if then\n")
+    check("Executable is missing" in submit("missing", "./absent", options=checked, ok=False).stderr,
+          "missing executable did not fail preflight")
+    check("Shell syntax check failed" in submit("malformed", "/bin/sh", script.name,
+                                                options=checked, ok=False).stderr,
+          "invalid shell script did not produce a parse refusal")
+    check("Git HEAD mismatch" in submit("wrong-head", "/bin/true",
+                                        options=("--expect-head", "0" * len(head)), ok=False).stderr,
+          "wrong head did not fail preflight")
+    with contextlib.closing(warp_drive.connect(state)) as db:
+        check(db.execute("SELECT COUNT(*) FROM reservations").fetchone()[0] == 0,
+              "preflight refusals acquired a queue place")
+
+    script.write_text("touch executed\n")
+    executable = worktree / "phase"
+    executable.write_text("#!/bin/sh\ntouch executed\n")
+    executable.chmod(0o700)
+    missing = parse_json(submit("disappears", "./phase", options=checked))["request_id"]
+    drifted = parse_json(submit("drifts", "/bin/sh", script.name, options=(*checked, *pinned)))["request_id"]
+    executable.unlink()
+    new_head = commit("next")
+    duplicate = parse_json(submit("drifts", "/bin/sh", script.name, options=(*checked, *pinned)))
+    check(duplicate["request_id"] == drifted and not duplicate["created"],
+          "an idempotent retry lost its original reservation after the head moved")
+    check(not marker.exists(), "submission executed the shell script")
+
+    def finish(request_id):
+        def grant():
+            for _ in range(200):
+                with contextlib.closing(warp_drive.connect(state)) as db:
+                    if warp_drive.current_request(db, request_id)["helper_id"]:
+                        break
+                time.sleep(0.02)
+            return run_fixture_pass(state, 0.05)["granted"]
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            granted = executor.submit(grant)
+            warp_drive.run_helper(state, request_id, owner, timeout=12)
+            check(granted.result() == request_id, "fixture did not grant the expected reservation")
+        inspected = parse_json(run_cli(state, "inspect", request_id))
+        return inspected["reservation"], {event["kind"]: event["data"] for event in inspected["events"]}
+
+    for request_id, detail in ((missing, "Executable is missing"), (drifted, "Git HEAD mismatch")):
+        row, events = finish(request_id)
+        check(row["state"] == "finished" and row["exit_code"] == 126 and not row["lease_active"],
+              "launch refusal did not finish and release the claim")
+        check(detail in events["launch_preflight_failed"]["detail"] and "command_started" not in events,
+              "launch refusal was not recorded before spawning")
+        check("completion_wake_pending" in events and not marker.exists(),
+              "launch refusal ran the command or missed its normal wake")
+    valid = parse_json(submit("valid", "/bin/sh", script.name,
+                              options=(*checked, "--expect-head", new_head)))["request_id"]
+    row, events = finish(valid)
+    check(row["exit_code"] == 0 and "command_started" in events and marker.exists(),
+          "matching head and valid script did not run normally")
+
+    batch.write_text(json.dumps([{**valid_item, "expect_head": new_head}]))
+    batch_request = parse_json(run_cli(state, "batch", "--file", batch))["requests"][0]["request_id"]
+    row, events = finish(batch_request)
+    check(row["preflight"] == {"check_paths": True, "expect_head": new_head} and row["exit_code"] == 0,
+          "batch did not store and enforce the same options as submit")
+
+    legacy = parse_json(submit("legacy", "./absent"))["request_id"]
+    row, events = finish(legacy)
+    check("preflight" not in row and row["exit_code"] == 127 and "launch_spawn_failed" in events,
+          "the unchecked submission no longer follows the legacy launch path")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="warp-drive-verify-") as directory:
         temp = Path(directory)
@@ -4507,6 +4615,7 @@ def main():
             test_scheduler_refreshes_policy_version(temp)
             test_explicit_cpu_estimates(temp)
             test_attempt_metadata(temp)
+            test_builtin_preflight(temp)
             test_local_cpu_profiles(temp)
             test_owner_args_cli(temp)
             test_owner_args_anonymous_codex_feed(temp)

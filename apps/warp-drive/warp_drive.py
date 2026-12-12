@@ -30,6 +30,7 @@ DEFAULT_STATE = Path.home() / ".local/state/starfleet-ai/warp-drive"
 DEFAULT_HAILING_STATE = Path.home() / ".local/state/starfleet-ai/hailing-frequencies"
 HELPER_HEARTBEAT_SECONDS = 10
 HELPER_STALE_SECONDS = 30
+PREFLIGHT_TIMEOUT_SECONDS = 2
 STARFLEET_DIAGNOSTIC_LIMIT = 256 * 1024
 SCHEDULER_INTERVAL_SECONDS = 2
 ATTRIBUTION_INTERVAL_SECONDS = 30
@@ -236,7 +237,7 @@ def connect(state_dir):
             db.execute("ALTER TABLE reservations ADD COLUMN requested_cpu_cores REAL")
         if "cpu_basis" not in columns:
             db.execute("ALTER TABLE reservations ADD COLUMN cpu_basis TEXT")
-        for name in ("intent", "retry_of", "retry_reason", "cancel_reason"):
+        for name in ("intent", "retry_of", "retry_reason", "cancel_reason", "preflight_json"):
             if name not in columns:
                 db.execute(f"ALTER TABLE reservations ADD COLUMN {name} TEXT")
     defaults = {
@@ -276,6 +277,9 @@ def event(db, kind, reservation_id=None, **data):
 def request_dict(row):
     result = dict(row)
     result["command"] = json.loads(result.pop("command_json"))
+    preflight = result.pop("preflight_json", None)
+    if preflight is not None:
+        result["preflight"] = json.loads(preflight)
     result["owner"] = {"harness": result.pop("owner_harness"),
                        "session": result.pop("owner_session"),
                        "surface": result.pop("owner_surface")}
@@ -334,6 +338,61 @@ def cpu_profile_name(value):
     return value
 
 
+def preflight_probe(command, cwd, failure):
+    # Omit user-controlled Git and shell startup settings.
+    try:
+        result = subprocess.run(
+            command, cwd=cwd, env={"PATH": os.defpath, "LC_ALL": "C"},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            encoding="utf-8", errors="replace", timeout=PREFLIGHT_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise WarpError(f"{failure}: {exc}") from exc
+    if result.returncode:
+        detail = result.stderr.strip()[:400]
+        raise WarpError(f"{failure}: {detail}" if detail else failure)
+    return result.stdout.strip()
+
+
+def check_preflight(preflight, cwd, command):
+    worktree = Path(cwd)
+    require(worktree.is_dir(), f"Worktree directory is unavailable: {cwd}")
+    if preflight.get("check_paths"):
+        executable = command[0]
+        if (executable in ("/bin/sh", "/bin/bash") and
+                len(command) > 1 and not command[1].startswith("-")):
+            script = worktree / command[1]
+            require(script.is_file() and os.access(script, os.R_OK),
+                    f"Shell script is missing or unreadable: {command[1]!r}")
+            preflight_probe([executable, "-n", str(script)], cwd,
+                            f"Shell syntax check failed for {command[1]!r}")
+        else:
+            require("/" in command[0],
+                    "--check-paths requires an explicit executable path or a supported shell script")
+            path = worktree / command[0]
+            require(path.is_file() and os.access(path, os.X_OK),
+                    f"Executable is missing or lacks execute permission: {command[0]!r}")
+    expected = preflight.get("expect_head")
+    if expected is not None:
+        # Prevent Git from finding a parent checkout after this worktree disappears.
+        git = ["/usr/bin/git", "rev-parse"]
+        top_level = preflight_probe([*git, "--show-toplevel"], cwd,
+                                    "Cannot locate the requested Git worktree")
+        require(Path(top_level).resolve() == worktree, f"Expected a Git worktree root at {cwd}")
+        actual = preflight_probe([*git, "--verify", "HEAD"], cwd, "Cannot resolve the worktree's Git HEAD")
+        require(actual == expected, f"Git HEAD mismatch: expected {expected}, found {actual}")
+
+
+def check_new_submission(db, key, content):
+    preflight = content.get("preflight")
+    # Reservation keys are retained. Idempotent reuse keeps the original request.
+    if preflight and not db.execute("SELECT 1 FROM reservations WHERE request_key=?", (key,)).fetchone():
+        try:
+            check_preflight(preflight, content["worktree_path"], content["command"])
+        except WarpError as exc:
+            raise WarpError(f"Preflight refused request {key!r}: {exc}") from exc
+
+
 def request_content(args, owner, command):
     worktree_path = str(Path(args.worktree or os.getcwd()).expanduser().resolve())
     repo = str(Path(args.repo).expanduser().resolve()) if args.repo else current_repo(worktree_path)
@@ -384,6 +443,17 @@ def request_content(args, owner, command):
             "--expected-runtime must be positive and no more than seven days")
     require(isinstance(command, list) and command and all(isinstance(part, str) for part in command),
             "Provide a command after --")
+    check_paths = getattr(args, "check_paths", False)
+    require(type(check_paths) is bool, "check_paths must be a boolean")
+    expect_head = getattr(args, "expect_head", None)
+    preflight = {"check_paths": True} if check_paths else {}
+    if expect_head is not None:
+        require(isinstance(expect_head, str) and re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", expect_head),
+                "--expect-head requires a full Git commit ID")
+        preflight["expect_head"] = expect_head.lower()
+    if preflight:
+        require(all("\0" not in arg for arg in command), "Preflight command arguments must not contain NUL")
+        values["preflight"] = preflight
     return values
 
 
@@ -436,20 +506,22 @@ def submit_one(db, request_key, content, owner, hailing_snapshot):
         (id,request_key,content_sha256,sequence,worktree_id,repo,worktree_path,
          owner_harness,owner_session,owner_surface,size,family,workers,requested_cpu_cores,
          cpu_basis,expected_runtime,
-         command_json,intent,retry_of,retry_reason,state,created_at,eligible_at,wait_reason)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'waiting',?,?,?)""",
+         command_json,intent,retry_of,retry_reason,preflight_json,state,created_at,eligible_at,wait_reason)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'waiting',?,?,?)""",
         (identifier, request_key, digest, sequence, worktree_id, content["repo"],
          content["worktree_path"], owner["harness"], owner["session"], owner["surface"],
          content["size"], content["family"], content["workers"],
          content.get("requested_cpu_cores"), content.get("cpu_basis"), content["expected_runtime"],
          json_text(content["command"]), content.get("intent"), content.get("retry_of"),
-         content.get("retry_reason"), created, start_at, "awaiting attached helper"))
+         content.get("retry_reason"), json_text(content["preflight"]) if "preflight" in content else None,
+         created, start_at, "awaiting attached helper"))
     event(db, "submitted", identifier, request_key=request_key, sequence=sequence,
           worktree_id=worktree_id, repo=content["repo"], path=content["worktree_path"],
           size=content["size"], family=content["family"], workers=content["workers"],
           expected_runtime=content["expected_runtime"], command=content["command"],
           policy_version=policy.POLICY_VERSION,
-          **{key: content[key] for key in ("intent", "retry_of", "retry_reason", "cpu_profile") if key in content})
+          **{key: content[key] for key in
+             ("intent", "retry_of", "retry_reason", "cpu_profile", "preflight") if key in content})
     if content.get("requested_cpu_cores") is not None:
         event(db, "cpu_estimate_declared", identifier,
               requested_cpu_cores=content["requested_cpu_cores"],
@@ -1556,7 +1628,7 @@ def poll_child_with_accounting(child):
     return code, child_accounting_from_wait4(usage)
 
 
-def record_completion(db, request_id, claim, exit_code, accounting=None):
+def record_completion(db, request_id, claim, exit_code, accounting=None, *, preflight_error=None):
     if accounting is None:
         accounting = child_accounting_unavailable("completion was recorded without a waited child usage sample")
     at = now()
@@ -1571,6 +1643,8 @@ def record_completion(db, request_id, claim, exit_code, accounting=None):
         cur = db.execute("UPDATE reservations SET state='finished',outcome=?,exit_code=?,ended_at=?,lease_active=0,wake_status='pending',wake_detail=NULL WHERE id=? AND state='reserved' AND reservation_claim=? AND launch_intent_at IS NOT NULL",
                          (outcome, int(exit_code), at, row["id"], claim))
         require(cur.rowcount == 1, "Reservation changed before completion could be recorded")
+        if preflight_error is not None:
+            event(db, "launch_preflight_failed", request_id, claim=claim, detail=preflight_error)
         event(db, "finished", request_id, claim=claim, outcome=outcome, exit_code=int(exit_code),
               duration_seconds=max(0, at - (row["started_at"] or at)), **accounting)
         event(db, "completion_wake_pending", request_id, current_owner={
@@ -2091,6 +2165,18 @@ def run_helper(state_dir, request_id, owner, timeout=None, product_umask=0o077):
                     except WarpError:
                         command = None
                     if command is not None:
+                        if row["preflight_json"] is not None:
+                            try:
+                                check_preflight(json.loads(row["preflight_json"]), cwd, command)
+                            except WarpError as exc:
+                                detail = str(exc)[:500]
+                                print(f"Launch preflight refused request {request_id}: {detail}",
+                                      file=sys.stderr, flush=True)
+                                accounting = child_accounting_unavailable(
+                                    "launch preflight refused the request before spawning a child")
+                                retry_sqlite_busy(lambda: record_completion(
+                                    db, request_id, claim, 126, accounting, preflight_error=detail))
+                                continue
                         try:
                             child = subprocess.Popen(command, cwd=cwd, close_fds=True,
                                                      umask=product_umask)
@@ -2166,6 +2252,7 @@ def cli_submit(args, state_dir, detach=False, product_umask=0o077):
     content = request_content(args, owner, command)
     hailing_snapshot = read_hailing_enrollment_snapshot()
     with contextlib.closing(connect(state_dir)) as db:
+        check_new_submission(db, args.key, content)
         with immediate_transaction(db):
             request_id, created = submit_one(db, args.key, content, owner, hailing_snapshot)
     print(json.dumps({"request_id": request_id, "request_key": args.key,
@@ -2321,6 +2408,8 @@ def command_batch(args, state_dir):
         entry.cpu_cores = item.get("cpu_cores")
         entry.cpu_basis = item.get("cpu_basis")
         entry.cpu_profile = item.get("cpu_profile")
+        entry.check_paths = item.get("check_paths", False)
+        entry.expect_head = item.get("expect_head")
         entry.expected_runtime = item["expected_runtime"]
         content = request_content(entry, owner, item["command"])
         prepared.append((item["key"], content, owner))
@@ -2328,6 +2417,8 @@ def command_batch(args, state_dir):
     hailing_snapshot = read_hailing_enrollment_snapshot()
     results = []
     with contextlib.closing(connect(state_dir)) as db:
+        for key, content, _owner in prepared:
+            check_new_submission(db, key, content)
         with immediate_transaction(db):
             # Validate all existing keys before committing any new member.
             for key, content, owner in prepared:
@@ -2883,6 +2974,10 @@ def _add_request_args(parser):
     parser.add_argument("--intent", choices=("required", "diagnostic"),
                         help="optional purpose for first-attempt reporting")
     parser.add_argument("--retry-of", help="terminal reservation ID being retried")
+    parser.add_argument("--check-paths", action="store_true",
+                        help="check an explicit executable path or supported shell script before queueing and launch")
+    parser.add_argument("--expect-head", metavar="SHA",
+                        help="require the full Git HEAD commit ID before queueing and launch")
     parser.add_argument("--retry-reason", help="optional reason for this retry")
     parser.add_argument("--expected-runtime", type=float, required=True,
                         help="expected duration of this command phase in seconds")
@@ -2936,6 +3031,7 @@ def _main(argv, product_umask):
         content = request_content(args, owner, list(command))
         hailing_snapshot = read_hailing_enrollment_snapshot()
         with contextlib.closing(connect(state_dir)) as db:
+            check_new_submission(db, args.key, content)
             with immediate_transaction(db):
                 request_id, created = submit_one(db, args.key, content, owner, hailing_snapshot)
         print(json.dumps({"request_id": request_id, "request_key": args.key, "created": created}, indent=2))
