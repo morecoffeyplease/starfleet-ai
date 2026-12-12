@@ -169,6 +169,8 @@ Another enrollment on the destination or an incomplete inventory holds the opera
 The preview reads state and the current exact native binding without creating locks, writing state, polling Discord, or sending input.
 It prints only owner tuples, resource IDs, state summaries, and digests, never reply bodies, attachment URLs, or timer continuation text.
 Review the `continuity: not_established` limitation and preservation summaries before preparing the immutable plan.
+For new Discord custody plans, routine poll timestamps may advance without invalidating the plan.
+Changes to ownership, reply history, or substantive thread state still invalidate it.
 Repeat the exact resource flags, operation ID, approval reference, and plan digest from the preview when preparing:
 
 ```sh

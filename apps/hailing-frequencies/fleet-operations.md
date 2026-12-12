@@ -60,3 +60,17 @@ A current live owner protects the resource even in a partial CMUX snapshot.
 The report identifies an orphan when a complete snapshot confirms the owner ended, or when an ownerless resource records a missing worktree.
 A named owner whose liveness cannot be established stays unresolved.
 The command produces a report and performs no notifications or stops.
+
+## Notify the Fleet coordinator
+
+From the exact enrolled Fleet coordinator session, run `hailing-frequencies fleet-operations resources notify --config /path/to/private-inventory.json --id RESOURCE_ID` to explicitly queue one report to that coordinator's CMUX inbox.
+The command verifies that the calling native process matches the enrolled coordinator.
+It reruns the trusted list adapter and requires an orphan verdict for that resource before queuing anything.
+Protected, unresolved and missing rows are refused.
+The notice contains the resource identity and the evidence behind its verdict.
+The command grants no cleanup authority and performs no resource stop.
+
+A private receipt under `fleet-resource-notifications` prevents another submission for the same kind, resource ID and start time.
+An uncertain receipt means the message may have arrived and is never replayed automatically.
+Inspect the coordinator inbox for the exact receipt before deciding what to do next.
+A queued result confirms inbox submission, and the coordinator's receipt confirms delivery.

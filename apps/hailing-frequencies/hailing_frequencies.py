@@ -2380,6 +2380,9 @@ def parser():
     resource_actions = resources.add_subparsers(dest="resource_action", required=True)
     resource_list = resource_actions.add_parser("list")
     resource_list.add_argument("--config", required=True, type=Path)
+    resource_notify = resource_actions.add_parser("notify", help="Queue one report to the exact Fleet coordinator")
+    resource_notify.add_argument("--config", required=True, type=Path)
+    resource_notify.add_argument("--id", required=True, dest="resource_id")
     init = sub.add_parser("init", help="Create private observe-only configuration")
     init.add_argument("--remind-after", type=float, default=300, help="Seconds (default 300)")
     init.add_argument("--escalate-after", type=float, default=900)
@@ -2542,6 +2545,8 @@ def main(argv=None):
         if args.fleet_action == "doctor":
             return fleet_operations.doctor(app)
         if args.fleet_action == "resources":
+            if args.resource_action == "notify":
+                return fleet_operations.notify_resource(app, args.config, args.resource_id)
             return fleet_operations.resource_inventory(app, args.config)
         return fleet_operations.configure(app, args.path,
                                           fleet_operations.DEFAULT_THRESHOLD_GB if args.threshold_gb is None

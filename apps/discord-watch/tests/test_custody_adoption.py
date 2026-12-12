@@ -112,7 +112,8 @@ class CustodyAdoptionTests(unittest.TestCase):
                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (THREAD, owner_json, "140", "120", 1, self.now - 500, self.now - 30,
                         self.now - 20, self.now + 5, "160", "180", None,
-                        json.dumps({"id": THREAD, "type": 11}), 1, "active", self.now - 25, 0))
+                        json.dumps({"id": THREAD, "type": 11}, separators=(",", ":")),
+                        1, "active", self.now - 25, 0))
             db.execute("INSERT INTO messages(thread_id,message_id,author_id,author_name,body,attachments_json,"
                        "created_at,state,wake_attempts,last_wake_at,submitted_at,received_at,last_error_json,"
                        "groupable,ingested_at,owner_generation,group_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -214,6 +215,51 @@ class CustodyAdoptionTests(unittest.TestCase):
             db.commit()
         with self.assertRaisesRegex(ValueError, "Exact custody adoption plan digest is required"):
             adoption.run(self.app, self._namespace("prepare", plan_digest=preview["plan_digest"]))
+
+    def test_routine_empty_polls_preserve_the_reviewed_custody_plan(self):
+        with contextlib.closing(self.app.database(create=False)) as db:
+            db.execute("UPDATE threads SET catchup_before=NULL,catchup_max=NULL WHERE thread_id=?", (THREAD,))
+            db.commit()
+        api = mock.create_autospec(dw.Discord, instance=True)
+        api.deferred_until.return_value = 0
+        api.get.side_effect = lambda path, query=None: [] if query else {"id": THREAD, "type": 11}
+        credentials = {"closed_tag": None, "user_id": "500"}
+        operation = ["--operation-id", OPERATION]
+        scope = ["--approval-reference", "fixture-poll-approval", "--thread", THREAD]
+
+        with mock.patch.object(dw, "Watch", return_value=self.app):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                dw.main(["custody-adoption", "preview", *operation, *scope])
+            preview = json.loads(output.getvalue())
+            digest = ["--plan-digest", preview["plan_digest"]]
+            for action in ("prepare", "apply"):
+                self.now += dw.ROUTINE_REST_INTERVAL + 1
+                with contextlib.closing(self.app.database(create=False)) as db:
+                    thread = self.app._thread(db, THREAD, require_open=False)
+                    polled = self.app._poll_thread(db, thread, api, credentials, self.now, routine=True)
+                self.assertEqual(polled["status"], "polled")
+                self.assertEqual(polled["messages_seen"], 0)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    action_args = scope if action == "prepare" else []
+                    dw.main(["custody-adoption", action, *operation, *digest, *action_args])
+                    if action == "prepare":
+                        dw.main(["custody-adoption", "accept", *operation, *digest])
+        with contextlib.closing(self.app.database(create=False)) as db:
+            thread = self.app._thread(db, THREAD, require_open=False)
+            self.assertEqual(thread["cursor"], "140")
+            self.assertEqual(thread["owner_generation"], 2)
+            self.assertEqual(thread["last_poll_at"], self.now)
+            self.assertEqual(thread["next_poll_at"], self.now + dw.ROUTINE_REST_INTERVAL)
+
+    def test_prepared_version_one_thread_plan_can_still_complete(self):
+        reference = "legacy-fixture-approval"
+        plan = adoption._build_plan(self.app, OPERATION, [THREAD], [], reference, schema_version=1)
+        digest = adoption._digest(plan)
+        adoption._record_operation(self.app, plan, digest, reference, [])
+        adoption.run(self.app, self._namespace("accept", plan_digest=digest))
+        result = adoption.run(self.app, self._namespace("apply", plan_digest=digest))
+        self.assertEqual(result["state"], "complete")
 
     def test_post_accept_snapshot_change_refuses_before_holding_resources(self):
         preview, _prepared, _accepted = self._prepare_and_accept()

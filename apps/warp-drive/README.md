@@ -133,6 +133,8 @@ Started commands remain the agent's responsibility.
 New `submit`, `run`, and batch reservations require an exact harness, session, and surface match in the existing local Hailing enrollment.
 The check reads one local snapshot and accepts enrolled idle or busy recipients, including an explicitly delegated parent, without checking prompt readiness or starting a service.
 An identical stable-key retry remains available after enrollment is lost, while changed content or a different owner under the same key remains rejected.
+Optional `--check-paths` and `--expect-head SHA` validate the requested executable or supported script and Git revision before queueing and again before launch.
+See the [agent guide](guide.md) for supported command forms and failure handling.
 Correct a rejected tuple to the observed enrolled recipient, or follow `hailing-frequencies guide --print` to enroll the actual intended owner; do not enroll a guessed identity.
 Any later ownership handoff still requires an explicit `warp-drive transfer`.
 
