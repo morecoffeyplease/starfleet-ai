@@ -385,9 +385,10 @@ def validate_scope_assessment(assessment, issue_ref, pr_url, stage, repair_asses
         legacy_records)
     approved = bool(findings) and not missing_decision and has_decision and (
         bool(conversation_ref and decision_record) or legacy_recorded)
-    if not findings and (conversation_ref or decision_record or assessment.get('proposal_message_ref') or
-                         assessment.get('decision_message_ref')):
-        raise ValueError('A no-deferral assessment must not include a conversation or decision record')
+    if not findings and bool(conversation_ref) != bool(decision_record):
+        raise ValueError('A no-deferral assessment must include both conversation_ref and decision_record, or neither')
+    if not findings and (assessment.get('proposal_message_ref') or assessment.get('decision_message_ref')):
+        raise ValueError('A no-deferral assessment must not include legacy scope message references')
     if stage == 'scope_assessment' and not findings:
         raise ValueError('A scope_assessment stage must contain at least one proposed deferral or split')
 
@@ -658,6 +659,13 @@ def render_guidance_attestation(packet, directory, pr_url, stage, report=None, r
         scope_lines = ['## Product scope impact']
         if not scope['findings']:
             scope_lines.append('No work is proposed for deferral or split out.')
+            if scope_state['conversation_ref'] and scope_state['decision_record']:
+                scope_lines.extend([
+                    '',
+                    '### Past decision history',
+                    '- Conversation: ' + scope_state['conversation_ref'],
+                    '- Decision record: ' + scope_state['decision_record'],
+                ])
         else:
             scope_lines.extend([
                 'Decision status: ' + ('Manual decision recorded' if scope_state['approved'] else

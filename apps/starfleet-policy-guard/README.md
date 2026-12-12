@@ -40,6 +40,7 @@ The exact current seat owner can separately run `adopt-scope-decisions-v2` from 
 PRs already recorded on that seat keep their current checks until each PR publishes its own version 2 attestation.
 An adopted version 2 PR keeps its scope assessment in the existing publication.
 Use an empty `findings` list for a no-deferral path, which needs no Discord conversation.
+After completing work the operator chose to keep here, a final assessment may retain `conversation_ref` and `decision_record`, which the PR comment renders as past decision history.
 For a deferral or split, ask the operator with a PM-readable proposal and record each decision, a conversation reference, and one short statement naming any follow-up or accepted risk.
 The agent updates the existing issue or roadmap through the normal workflow as directed.
 Policy Guard blocks covered ready and merge actions while a declared item lacks its manual record.

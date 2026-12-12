@@ -259,6 +259,7 @@ The policy cannot be downgraded, and updating the installed source alone does no
 
 Use an empty `findings` list to declare that no work is proposed for deferral or split out.
 This no-deferral path needs no Discord conversation or Discord credentials.
+After completing work the operator chose to keep here, a final assessment may retain `conversation_ref` and `decision_record`, which the renderer labels as past decision history.
 For a deferral-only decision, use `stage: "scope_assessment"` without a repair batch or implementation dispatch.
 That stage requires a current clean candidate report before it can be published.
 Use `attestation-render --proposal-only` to prepare the PM-readable proposal before the final report exists.

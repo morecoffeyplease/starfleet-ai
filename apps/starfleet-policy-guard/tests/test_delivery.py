@@ -1089,6 +1089,43 @@ class DeliveryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'declared split out'):
             delivery.guidance_attestation({'guidance_attestation': record}, self.root, self.url, 'repair_batch')
 
+    def test_final_no_deferral_renders_completed_scope_decision_history(self):
+        record = self.guidance_attestation('opening')
+        record.update(version=2, stage='opening')
+        record['scope_assessment'] = {
+            'version': 1,
+            'conversation_ref': 'https://discord.com/channels/101/202',
+            'decision_record': 'Operator chose keep here; the work is complete in this PR.',
+            'findings': [],
+        }
+        packet = {'guidance_attestation': record}
+        report = {'snapshot': {'clean': True, 'head': 'a' * 40},
+                  'items': [{'id': 'local-verification', 'status': 'satisfied'}]}
+        rendered = delivery.render_guidance_attestation(
+            packet, self.root, self.url, 'opening', report=report)
+        self.assertIn('No work is proposed for deferral or split out.', rendered['body'])
+        self.assertIn('### Past decision history', rendered['body'])
+        self.assertIn('- Conversation: https://discord.com/channels/101/202', rendered['body'])
+        self.assertIn('- Decision record: Operator chose keep here; the work is complete in this PR.',
+                      rendered['body'])
+
+        record['scope_assessment']['conversation_ref'] = None
+        record['scope_assessment']['decision_record'] = None
+        clean = delivery.render_guidance_attestation(
+            packet, self.root, self.url, 'opening', report=report)
+        self.assertIn('No work is proposed for deferral or split out.', clean['body'])
+        self.assertNotIn('### Past decision history', clean['body'])
+        self.assertNotIn('Conversation:', clean['body'])
+
+        record['stage'] = 'scope_assessment'
+        with self.assertRaisesRegex(ValueError, 'scope_assessment stage must contain at least one'):
+            delivery.guidance_attestation(packet, self.root, self.url, 'scope_assessment')
+
+        record['stage'] = 'opening'
+        record['scope_assessment']['conversation_ref'] = 'https://discord.com/channels/101/202'
+        with self.assertRaisesRegex(ValueError, 'both conversation_ref and decision_record, or neither'):
+            delivery.guidance_attestation(packet, self.root, self.url, 'opening')
+
     def test_earlier_attestation_versions_and_scope_records_remain_readable(self):
         version_one = self.guidance_attestation('opening')
         self.assertTrue(delivery.guidance_attestation(
