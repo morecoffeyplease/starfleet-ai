@@ -4518,14 +4518,17 @@ def test_builtin_preflight(temp):
                           "--", "./absent", ok=False)
     check("Executable is missing" in missing_run.stderr, "run bypassed the submission check")
     batch = temp / "preflight-batch.json"
+    batch_executable = worktree / "batch-phase"
+    batch_executable.write_text("#!/bin/sh\nexit 0\n")
+    batch_executable.chmod(0o700)
     valid_item = {**owner, "key": "batch-valid", "size": "light", "family": "verify-preflight",
                   "workers": 1, "expected_runtime": 10, "worktree": str(worktree),
-                  "command": [sys.executable, "-c", "pass"], "check_paths": True, "expect_head": head}
+                  "command": ["./batch-phase"], "check_paths": True}
     invalid_item = {**valid_item, "key": "batch-invalid", "command": ["./absent"]}
     batch.write_text(json.dumps([valid_item, invalid_item]))
-    enroll_fixture_owners(state, [owner])
-    check("Executable is missing" in run_cli(state, "batch", "--file", batch, ok=False).stderr,
-          "batch bypassed the submission check")
+    batch_refusal = run_cli(state, "batch", "--file", batch, ok=False)
+    check("Executable is missing" in batch_refusal.stderr and "batch-invalid" in batch_refusal.stderr,
+          f"batch did not refuse the invalid item: {batch_refusal.stderr}")
     script = worktree / "script.sh"
     marker = worktree / "executed"
     script.write_text("if then\n")
