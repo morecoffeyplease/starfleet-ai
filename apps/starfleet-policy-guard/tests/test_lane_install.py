@@ -68,15 +68,7 @@ class LaneInstallTest(unittest.TestCase):
                           ' with open(os.environ["FAKE_LANE_API"],"a") as f:\n'
                           '  f.write(json.dumps({"endpoint":"graphql" if "graphql" in sys.argv else sys.argv[-1]})+"\\n")\n'
                           ' data=json.loads(Path(os.environ["FAKE_LANE_REMOTE"]).read_text())\n'
-                          ' if "graphql" in sys.argv:\n'
-                          '  request=json.loads(sys.stdin.read())\n'
-                          '  variables=request.get("variables", {})\n'
-                          '  if variables.get("owner") != data.get("graphql_owner") or variables.get("number") != data.get("graphql_number"): sys.exit(1)\n'
-                          '  cursor=variables.get("after")\n'
-                          '  pages=data.get("graphql_pages", [])\n'
-                          '  index=0 if cursor is None else int(cursor.rsplit("-",1)[-1])\n'
-                          '  print(json.dumps(pages[index]))\n'
-                          ' elif "/pulls?" in sys.argv[-1]:\n'
+                          ' if "/pulls?" in sys.argv[-1]:\n'
                           '  branch=parse_qs(urlsplit(sys.argv[-1]).query).get("head",[""])[0].split(":",1)[-1]\n'
                           '  rows=data["records"].values() if "records" in data else [data]\n'
                           '  print(json.dumps([row for row in rows if row.get("state")=="open" and row.get("head",{}).get("ref")==branch]))\n'
@@ -89,8 +81,6 @@ class LaneInstallTest(unittest.TestCase):
                           '  if data.get("comment_error"): sys.exit(1)\n'
                           '  time.sleep(float(data.get("comment_delay", 0)))\n'
                           '  print(json.dumps(data["comments"][sys.argv[-1].split("/")[-1]]))\n'
-                          ' elif "/issues/" in sys.argv[-1] and "scope_issues" in data:\n'
-                          '  print(json.dumps(data["scope_issues"][sys.argv[-1].split("/")[-1]]))\n'
                           ' else: print(json.dumps(data["records"][sys.argv[-1].split("/")[-1]] if "records" in data else data))\n'
                           'else:\n'
                           ' with open(os.environ["FAKE_LANE_FORWARDED"],"a") as f:\n'
@@ -147,18 +137,13 @@ class LaneInstallTest(unittest.TestCase):
         return dict(owner_env, PATH=str(folder) + os.pathsep + owner_env['PATH'],
                     FAKE_SCOPE_DISCORD_CALLS=str(calls))
 
-    def roadmap_config(self, owner='fixture-org', number=7):
-        config = json.loads((APP.parent / 'backlog' / 'config.example.json').read_text())
-        config['project'] = {'owner': owner, 'number': number}
-        path = self.base / 'backlog.config.json'
-        path.write_text(json.dumps(config))
-        return path
-
-    def set_project_pages(self, pages, *, owner='fixture-org', number=7):
-        self.remote['graphql_owner'] = owner
-        self.remote['graphql_number'] = number
-        self.remote['graphql_pages'] = pages
-        self.remote_path.write_text(json.dumps(self.remote))
+    def scope_api_reads(self):
+        if not self.api_calls.exists():
+            return []
+        rows = map(json.loads, self.api_calls.read_text().splitlines())
+        return [row['endpoint'] for row in rows
+                if row['endpoint'] == 'graphql' or
+                ('/issues/' in row['endpoint'] and '/issues/comments/' not in row['endpoint'])]
 
     def publish_scope_assessment(self, source, owner_env, scope, comment_id):
         packet = json.loads(self.packet.read_text())
@@ -190,7 +175,7 @@ class LaneInstallTest(unittest.TestCase):
         for key in ('accepted_batch_ref', 'repair_history_ref', 'repair_assessment'):
             record.pop(key, None)
         record['scope_assessment'] = {
-            'version': 1, 'proposal_message_ref': None, 'decision_message_ref': None, 'findings': [],
+            'version': 1, 'conversation_ref': None, 'decision_record': None, 'findings': [],
         }
         self.packet.write_text(json.dumps(packet))
         self.call_source(source, 'record', '--evidence', self.packet, env=owner_env)
@@ -2054,8 +2039,8 @@ class LaneInstallTest(unittest.TestCase):
 
         pending_scope = {
             'version': 1,
-            'proposal_message_ref': None,
-            'decision_message_ref': None,
+            'conversation_ref': None,
+            'decision_record': None,
             'findings': [{
                 'finding_ref': 'https://fixture.invalid/starfleet/guard/issues/37#finding-9',
                 'disposition': 'split out',
@@ -2066,7 +2051,6 @@ class LaneInstallTest(unittest.TestCase):
                 'severity_reason': 'It blocks one group while other migrations still work.',
                 'engineering_evidence_ref': self.url + '#issuecomment-91',
                 'decision': None,
-                'record_ref': None,
             }],
         }
         v2_record = copy.deepcopy(inherited_record)
@@ -2083,7 +2067,7 @@ class LaneInstallTest(unittest.TestCase):
             with self.subTest(pending_scope_packet_action=action):
                 pending_delivery = self.invoke_owner(owner_b, 'pr', action, self.url, '--starfleet-probe')
                 self.assertEqual(pending_delivery.returncode, 2, pending_delivery.stderr)
-                self.assertIn('A scope deferral is still waiting for Tyler', pending_delivery.stderr)
+                self.assertIn('declared scope item is still pending', pending_delivery.stderr)
 
         wrong_owner = self.invoke_owner(owner_a, 'pr', 'ready', self.url, '--starfleet-probe')
         self.assertEqual(wrong_owner.returncode, 2)
@@ -2093,8 +2077,9 @@ class LaneInstallTest(unittest.TestCase):
         self.assertIn('Required read changed', stale.stderr)
         self.assertFalse(self.forwarded.exists())
 
-    def test_pending_published_scope_cannot_be_omitted_from_packet_successor(self):
-        source, owner_a, _publication, _body = self.adopted_guidance_fixture('successor-pending-scope-omission')
+    def test_handoff_does_not_recheck_scope_items_omitted_by_successor_assessment(self):
+        source, owner_a, _publication, _body = self.adopted_guidance_fixture(
+            'successor-scope-omission-accepted-risk')
         issue_ref = 'https://fixture.invalid/starfleet/guard/issues/37'
         finding = {
             'finding_ref': issue_ref + '#finding-9',
@@ -2106,16 +2091,12 @@ class LaneInstallTest(unittest.TestCase):
             'severity_reason': 'It blocks one user group while the main online path still works.',
             'engineering_evidence_ref': self.url + '#issuecomment-88',
             'decision': None,
-            'record_ref': None,
         }
-        scope = {'version': 1, 'proposal_message_ref': None, 'decision_message_ref': None,
+        scope = {'version': 1, 'conversation_ref': None, 'decision_record': None,
                  'findings': [finding]}
         predecessor, _rendered, started = self.publish_scope_assessment(
             source, owner_a, scope, 2101)
         self.assertEqual(json.loads(started.stdout)['status'], 'published_attestation_current')
-        self.assertEqual(lane_runtime.read(self.repo)['guidance_attestation_ref']['scope_assessment'], {
-            'issue_ref': issue_ref, 'assessment': scope,
-        })
 
         owner_b = dict(owner_a, CODEX_THREAD_ID='codex-pending-scope-successor')
         self.call_source(source, 'rebind-owner', '--from-harness', 'codex',
@@ -2134,7 +2115,7 @@ class LaneInstallTest(unittest.TestCase):
         for key in ('accepted_batch_ref', 'repair_history_ref', 'repair_assessment'):
             record.pop(key, None)
         record['scope_assessment'] = {
-            'version': 1, 'proposal_message_ref': None, 'decision_message_ref': None, 'findings': [],
+            'version': 1, 'conversation_ref': None, 'decision_record': None, 'findings': [],
         }
         successor['handoff_acceptance'] = {
             'version': 1,
@@ -2149,89 +2130,15 @@ class LaneInstallTest(unittest.TestCase):
         self.call_source(source, 'record', '--evidence', self.packet,
                          '--policy', policy_path, env=owner_b)
 
-        for action in ('ready', 'merge'):
-            with self.subTest(action=action):
-                result = self.invoke_owner(owner_b, 'pr', action, self.url)
-                self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn('A scope deferral is still waiting for Tyler', result.stderr)
-        self.assertFalse(self.forwarded.exists())
-
-    def test_omitted_approved_inherited_scope_is_rechecked_and_preserves_handoff(self):
-        source, owner_a, _publication, _body = self.adopted_guidance_fixture('successor-approved-scope-omission')
-        issue_ref = 'https://fixture.invalid/starfleet/guard/issues/37'
-        followup_ref = 'https://fixture.invalid/starfleet/guard/issues/42'
-        finding = {
-            'finding_ref': issue_ref + '#finding-10',
-            'disposition': 'defer',
-            'unfinished': 'Offline export stays unfinished.',
-            'affected': 'People working without a network connection cannot export their results.',
-            'why_it_matters': 'They cannot complete the export task while disconnected.',
-            'severity': 3,
-            'severity_reason': 'It blocks one user group while the main online path still works.',
-            'engineering_evidence_ref': self.url + '#issuecomment-89',
-            'decision': 'new PR',
-            'record_ref': followup_ref,
-        }
-        scope = {
-            'version': 1,
-            'proposal_message_ref': 'https://discord.com/channels/900/901/3101',
-            'decision_message_ref': 'https://discord.com/channels/900/901/3102',
-            'findings': [finding],
-        }
-        proposal_sha = delivery.scope_proposal_digest(scope, issue_ref, self.url)
-        self.remote['scope_issues'] = {'42': {
-            'html_url': followup_ref, 'state': 'open', 'body': '\n'.join((
-                'Existing follow-up issue body.',
-                delivery.scope_decision_record_marker(proposal_sha, 1),
-                'Finding: ' + finding['finding_ref'],
-                'Disposition: new PR',
-                'Known: The online export path works.',
-                'Unknown: Offline format requirements need confirmation.',
-                'Next action or acceptance criteria: Confirm the format and add an offline export path.',
-            )),
-        }}
-        self.remote_path.write_text(json.dumps(self.remote))
-        predecessor, _rendered, started = self.publish_scope_assessment(source, owner_a, scope, 2102)
-        self.assertEqual(json.loads(started.stdout)['status'], 'published_attestation_current')
-
-        owner_b = dict(owner_a, CODEX_THREAD_ID='codex-approved-scope-successor')
-        self.call_source(source, 'rebind-owner', '--from-harness', 'codex',
-                         '--from-session', 'codex-fixture-thread', '--confirm-handoff', env=owner_b)
-        policy = json.loads((source / 'config/delivery-checklist.json').read_text())
-        policy['packet_successor_acceptance_repositories'] = ['fixture.invalid/starfleet/guard']
-        policy_path = self.base / 'approved-scope-policy.json'
-        policy_path.write_text(json.dumps(policy))
-        required = self.required_reads_report('current')
-        required['session_id'] = 'codex-approved-scope-successor'
-        self.set_pattern_buffer_report(required)
-
-        successor = copy.deepcopy(predecessor)
-        record = successor['guidance_attestation']
-        record.update(version=2, stage='opening')
-        for key in ('accepted_batch_ref', 'repair_history_ref', 'repair_assessment'):
-            record.pop(key, None)
-        record['scope_assessment'] = {
-            'version': 1, 'proposal_message_ref': None, 'decision_message_ref': None, 'findings': [],
-        }
-        successor['handoff_acceptance'] = {
-            'version': 1,
-            'owner': {'harness': 'codex', 'session_id': 'codex-approved-scope-successor'},
-            'from_owner': {'harness': 'codex', 'session_id': 'codex-fixture-thread'},
-            'candidate': self.head,
-            'summary': 'Accepted the current handoff.',
-            'repair_history_ref': 'Existing repair history.',
-            'scope_and_holds_ref': 'Existing scope and holds.',
-        }
-        self.packet.write_text(json.dumps(successor))
-        self.call_source(source, 'record', '--evidence', self.packet,
-                         '--policy', policy_path, env=owner_b)
         decision_owner = self.scope_discord_env(owner_b)
-
+        self.api_calls.write_text('')
         for action in ('ready', 'merge'):
             with self.subTest(action=action):
-                result = self.invoke_owner(decision_owner, 'pr', action, self.url)
+                result = self.invoke_owner(decision_owner, 'pr', action, self.url, '--starfleet-probe')
                 self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(self.forwarded.read_text().splitlines()), 2)
+        self.assertFalse((self.base / 'scope-discord-calls.jsonl').exists())
+        self.assertEqual(self.scope_api_reads(), [])
+        self.assertFalse(self.forwarded.exists())
 
     def test_successor_validation_reuses_exact_publications_across_two_handoffs(self):
         source, owner_a, first_publication, historical_body = self.adopted_guidance_fixture('successor-validation')
@@ -2859,448 +2766,91 @@ class LaneInstallTest(unittest.TestCase):
         status_after_no_list = json.loads(self.call_source(source, 'status', env=owner_env).stdout)
         self.assertNotIn('guidance_attestation_receipts', status_after_no_list)
 
-    def test_version_two_scope_decision_holds_both_actions_until_exact_current_evidence(self):
-        source, owner_env, _legacy_publication, _historical_body = self.adopted_guidance_fixture(
-            'version-two-scope-decisions')
-        packet = json.loads(self.packet.read_text())
-        record = packet['guidance_attestation']
-        repair_template = copy.deepcopy(record['repair_assessment'])
-
-        legacy_defer = copy.deepcopy(record['repair_assessment']['findings'][0])
-        legacy_defer.update(
-            finding_ref='https://fixture.invalid/starfleet/guard/issues/37#finding-4',
-            premise='The remaining edge case does not block the approved PR outcome.',
-            deciding_observation='The online export path succeeds in the synthetic report.',
-            deciding_evidence_ref=self.url + '#issuecomment-87',
-            disposition='defer',
-        )
-        record['repair_assessment']['findings'].append(legacy_defer)
-        self.packet.write_text(json.dumps(packet))
-        self.call_source(source, 'record', '--evidence', self.packet, env=owner_env)
-        legacy_render = json.loads(self.call_source(
-            source, 'attestation-render', '--evidence', self.packet,
-            '--stage', 'repair-batch', '--format', 'json', env=owner_env).stdout)
-        legacy_comment = self.url + '#issuecomment-1002'
-        self.remote['comments']['1002'] = {
-            'id': 1002, 'html_url': legacy_comment,
-            'issue_url': 'https://api.fixture.invalid/repos/starfleet/guard/issues/901',
-            'body': legacy_render['body'],
-        }
-        self.remote_path.write_text(json.dumps(self.remote))
-        legacy_start = self.call_source(
-            source, 'attestation-start-check', '--evidence', self.packet,
-            '--stage', 'repair-batch', '--comment-url', legacy_comment, env=owner_env)
-        self.assertEqual(json.loads(legacy_start.stdout)['status'], 'published_attestation_current')
-        for action in ('ready', 'merge'):
-            with self.subTest(legacy_action=action):
-                legacy_delivery = self.invoke_owner(owner_env, 'pr', action, self.url)
-                self.assertEqual(legacy_delivery.returncode, 0, legacy_delivery.stderr)
-        self.assertFalse((self.base / 'scope-discord-calls.jsonl').exists())
-
-        existing_v1_url = self.url.replace('/901', '/903')
-        legacy_checkout = self.base / 'scope policy in-flight legacy'
-        legacy_branch = 'feature/scope-policy-inflight'
-        self.assertEqual(self.git('worktree', 'add', '-b', legacy_branch, legacy_checkout).returncode, 0)
-        remote_data = json.loads(self.remote_path.read_text())
-        prior_pr = copy.deepcopy(remote_data.get('records', {}).get('901', remote_data))
-        legacy_pr = copy.deepcopy(self.remote)
-        legacy_pr.update(html_url=existing_v1_url, state='open', draft=False)
-        legacy_pr['head']['ref'] = legacy_branch
-        legacy_pr['head']['sha'] = self.head
-        legacy_pr['base']['sha'] = self.head
-        remote_data['records'] = {'901': prior_pr, '903': legacy_pr}
-        self.remote = remote_data
-        self.remote_path.write_text(json.dumps(remote_data))
-        owner_root = lane_runtime.read(self.repo)['lane_owner']['seat_root']
-        legacy_plan = json.loads(self.call_source(
-            source, '--session-root', owner_root, 'plan', '--lane', '--host', 'fixture.invalid',
-            '--owner-harness', 'codex', '--owner-session', 'codex-fixture-thread',
-            '--pr-url', existing_v1_url, '--base-ref', 'main', env=owner_env,
-            cwd=legacy_checkout).stdout)
-        self.call_source(
-            source, '--session-root', owner_root, 'install', '--lane', '--host', 'fixture.invalid',
-            '--owner-harness', 'codex', '--owner-session', 'codex-fixture-thread',
-            '--pr-url', existing_v1_url, '--base-ref', 'main', '--plan-sha256', legacy_plan['plan_sha256'],
-            env=owner_env, cwd=legacy_checkout)
-        legacy_state = lane_runtime.read(legacy_checkout)
-        legacy_packet = self.base / 'in-flight-version-one.json'
-        legacy_packet.write_text(json.dumps({
-            'pr_url': existing_v1_url, 'base_ref': 'refs/remotes/origin/main',
-            'design-fidelity': {'applicable': False, 'revision': self.head,
-                                'reason': 'No designs in this fixture'},
-        }))
-        self.call_source(source, 'record', '--evidence', legacy_packet, env=owner_env,
-                         cwd=legacy_checkout)
-        legacy_ready_before_adoption = subprocess.run(
-            [str(self.adapter), 'pr', 'ready', existing_v1_url], cwd=legacy_checkout,
-            env=owner_env, capture_output=True, text=True)
-        self.assertEqual(legacy_ready_before_adoption.returncode, 0,
-                         legacy_ready_before_adoption.stderr)
-
-        record.update(version=2, stage='opening')
-        record.pop('accepted_batch_ref')
-        record.pop('repair_history_ref')
-        record.pop('repair_assessment')
-        record['scope_assessment'] = {
-            'version': 1, 'proposal_message_ref': None, 'decision_message_ref': None, 'findings': [],
-        }
-        self.packet.write_text(json.dumps(packet))
-        self.call_source(source, 'record', '--evidence', self.packet, env=owner_env)
-        clean_render = json.loads(self.call_source(
-            source, 'attestation-render', '--evidence', self.packet,
-            '--stage', 'opening', '--format', 'json', env=owner_env).stdout)
-        self.assertNotIn('scope_proposal', clean_render)
-        clean_comment = self.url + '#issuecomment-1003'
-        self.remote['comments']['1003'] = {
-            'id': 1003, 'html_url': clean_comment,
-            'issue_url': 'https://api.fixture.invalid/repos/starfleet/guard/issues/901',
-            'body': clean_render['body'],
-        }
-        self.remote_path.write_text(json.dumps(self.remote))
-        clean_start = self.call_source(
-            source, 'attestation-start-check', '--evidence', self.packet,
-            '--stage', 'opening', '--comment-url', clean_comment, env=owner_env)
+    def test_scope_assessment_requires_manual_record_without_scope_live_lookups(self):
+        source, owner, _publication, _body = self.adopted_guidance_fixture('manual-scope-assessment')
+        _clean_packet, clean_start = self.publish_clean_v2_opening(source, owner, 2200)
         self.assertEqual(json.loads(clean_start.stdout)['status'], 'published_attestation_current')
-        adopted = lane_runtime.read(self.repo)
-        self.assertEqual(adopted['scope_decision_version'], 2)
-        self.assertEqual(adopted['guidance_attestation_ref']['scope_decision_version'], 2)
-        self.assertNotIn('scope_decision_policy', lane_runtime.session_store.load_seat(adopted['seat_id']))
 
-        seat = lane_runtime.session_store.load_seat(adopted['seat_id'])
-        runtime_cli = Path(seat['runtime']['path']) / 'lane.py'
-        adoption = subprocess.run(
-            [sys.executable, str(runtime_cli), '--seat-id', adopted['seat_id'], 'adopt-scope-decisions-v2'],
-            cwd=self.repo, env=owner_env, capture_output=True, text=True)
-        self.assertEqual(adoption.returncode, 0, adoption.stderr)
-        seat_policy = json.loads(adoption.stdout)['scope_decision_policy']
-        self.assertEqual(seat_policy['required_version'], 2)
-        self.assertEqual(set(seat_policy['legacy_prs']), {existing_v1_url, self.url})
-        interrupted_adoption = copy.deepcopy(adopted)
-        interrupted_adoption.pop('scope_decision_version')
-        self.assertEqual(lane_runtime.required_scope_decision_version(interrupted_adoption), 2)
-        other_pr_binding = copy.deepcopy(adopted)
-        other_pr_url = 'https://fixture.invalid/starfleet/guard/pull/902'
-        lane_runtime.lane_scope.select_binding(other_pr_binding, {
-            'branch': adopted['branch'], 'head_branch': adopted['head_branch'],
-            'pr_url': other_pr_url, 'base_ref': adopted['base_ref'],
-        })
-        self.assertEqual(other_pr_binding['pr_bindings'][self.url]['scope_decision_version'], 2)
-        self.assertNotIn('scope_decision_version', other_pr_binding)
-        self.assertNotIn('scope_decision_version', other_pr_binding['pr_bindings'][other_pr_url])
-        self.assertEqual(lane_runtime.required_scope_decision_version(other_pr_binding), 2)
-        legacy_v1_binding = copy.deepcopy(adopted)
-        lane_runtime.lane_scope.select_binding(legacy_v1_binding, {
-            'branch': 'feature/legacy-in-flight', 'head_branch': 'feature/legacy-in-flight',
-            'pr_url': existing_v1_url, 'base_ref': adopted['base_ref'],
-        })
-        self.assertIsNone(legacy_v1_binding.get('scope_decision_version'))
-        self.assertIsNone(lane_runtime.required_scope_decision_version(legacy_v1_binding))
+        decision_owner = self.scope_discord_env(owner)
+        self.api_calls.write_text('')
         for action in ('ready', 'merge'):
-            with self.subTest(legacy_inflight_action=action):
-                legacy_delivery = subprocess.run(
-                    [str(self.adapter), 'pr', action, existing_v1_url], cwd=legacy_checkout,
-                    env=owner_env, capture_output=True, text=True)
-                self.assertEqual(legacy_delivery.returncode, 0, legacy_delivery.stderr)
-        for action in ('ready', 'merge'):
-            with self.subTest(clean_action=action):
-                clean_delivery = self.invoke_owner(owner_env, 'pr', action, self.url)
-                self.assertEqual(clean_delivery.returncode, 0, clean_delivery.stderr)
+            with self.subTest(no_deferral_action=action):
+                result = self.invoke_owner(decision_owner, 'pr', action, self.url, '--starfleet-probe')
+                self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.base / 'scope-discord-calls.jsonl').exists())
+        self.assertEqual(self.scope_api_reads(), [])
+        self.assertFalse(self.forwarded.exists())
 
-        second = self.base / 'scope policy later attachment'
-        second_branch = 'feature/scope-policy-later'
-        self.assertEqual(self.git('worktree', 'add', '-b', second_branch, second).returncode, 0)
-        second_pr = copy.deepcopy(self.remote)
-        second_pr.update(html_url=other_pr_url, state='open', draft=False)
-        second_pr['head']['ref'] = second_branch
-        second_pr['head']['sha'] = self.head
-        second_pr['base']['sha'] = self.head
-        remote_data = json.loads(self.remote_path.read_text())
-        prior_pr = copy.deepcopy(remote_data.get('records', {}).get('901', remote_data))
-        remote_data['records'] = {'901': prior_pr, '902': second_pr}
-        self.remote = remote_data
-        self.remote_path.write_text(json.dumps(remote_data))
-        owner_root = adopted['lane_owner']['seat_root']
-        second_plan_result = self.call_source(
-            source, '--session-root', owner_root, 'plan', '--lane', '--host', 'fixture.invalid',
-            '--owner-harness', 'codex', '--owner-session', 'codex-fixture-thread',
-            '--pr-url', other_pr_url, '--base-ref', 'main', env=owner_env, cwd=second)
-        second_plan = json.loads(second_plan_result.stdout)
-        self.call_source(
-            source, '--session-root', owner_root, 'install', '--lane', '--host', 'fixture.invalid',
-            '--owner-harness', 'codex', '--owner-session', 'codex-fixture-thread',
-            '--pr-url', other_pr_url, '--base-ref', 'main', '--plan-sha256', second_plan['plan_sha256'],
-            env=owner_env, cwd=second)
-        second_state = lane_runtime.read(second)
-        self.assertNotIn('scope_decision_version', second_state)
-        self.assertNotIn('attestation_required', second_state)
-        self.assertEqual(lane_runtime.required_scope_decision_version(second_state), 2)
-
-        v1_packet = self.base / 'later-pr-version-one.json'
-        v1_packet.write_text(json.dumps({
-            'pr_url': other_pr_url, 'base_ref': second_state['base_ref'],
-            'guidance_attestation': {'version': 1},
-        }))
-        v1_start = self.call_source(
-            source, 'attestation-start-check', '--evidence', v1_packet, '--stage', 'opening',
-            '--comment-url', other_pr_url + '#issuecomment-2001', env=owner_env, cwd=second, ok=False)
-        self.assertEqual(v1_start.returncode, 2)
-        self.assertIn('requires scope decision policy version 2', v1_start.stderr)
-        self.assertNotIn('--enable', v1_start.stderr)
-        later_ready = subprocess.run([str(self.adapter), 'pr', 'ready', other_pr_url], cwd=second,
-                                     env=owner_env, capture_output=True, text=True)
-        self.assertEqual(later_ready.returncode, 2, later_ready.stderr)
-        self.assertIn('requires a published guidance attestation', later_ready.stderr)
-
-        calls = self.base / 'scope-discord-calls.jsonl'
-        discord_bin = self.base / 'scope-discord-bin'
-        discord_bin.mkdir()
-        watcher = discord_bin / 'discord-watch'
-        watcher.write_text(
-            '#!' + sys.executable + '\n# starfleet-discord-watch:v1\n'
-            'import json,os,sys\n'
-            'with open(os.environ["FAKE_SCOPE_DISCORD_CALLS"],"a") as stream:\n'
-            ' stream.write(json.dumps(sys.argv[1:]) + "\\n")\n'
-            'args = sys.argv[2:]\n'
-            'values = {args[index]: args[index + 1] for index in range(0, len(args), 2)}\n'
-            'status = os.environ.get("FAKE_SCOPE_DISCORD_STATUS", "current")\n'
-            'print(json.dumps({"status": status, "thread": values["--thread"],\n'
-            ' "proposal_message": values["--proposal"], "decision_message": values["--decision"],\n'
-            ' "proposal_sha256": values["--proposal-sha256"],\n'
-            ' "decision_sha256": values["--decision-sha256"]}))\n')
-        watcher.chmod(0o755)
-        decision_env = dict(owner_env, PATH=str(discord_bin) + os.pathsep + owner_env['PATH'],
-                            FAKE_SCOPE_DISCORD_CALLS=str(calls))
-
-        finding_ref = 'https://fixture.invalid/starfleet/guard/issues/37#finding-2'
-        scope_finding = {
-            'finding_ref': finding_ref,
+        finding = {
+            'finding_ref': 'https://fixture.invalid/starfleet/guard/issues/37#finding-12',
             'disposition': 'defer',
             'unfinished': 'Offline export stays unfinished.',
             'affected': 'People working without a network connection cannot export their results.',
             'why_it_matters': 'They cannot complete the export task while disconnected.',
             'severity': 3,
-            'severity_reason': 'It blocks one user group while the main online path still works.',
+            'severity_reason': 'The main online path remains available.',
             'engineering_evidence_ref': self.url + '#issuecomment-88',
             'decision': None,
-            'record_ref': None,
         }
-        split_finding = {
-            'finding_ref': 'https://fixture.invalid/starfleet/guard/issues/37#finding-3',
-            'disposition': 'split out',
-            'unfinished': 'Single sign-on setup stays outside this PR.',
-            'affected': 'Teams using a company identity provider cannot sign in with single sign-on.',
-            'why_it_matters': 'Those teams need a separate supported sign-in path before adopting the product.',
-            'severity': 2,
-            'severity_reason': 'It affects one customer group but does not block the current password sign-in path.',
-            'engineering_evidence_ref': self.url + '#issuecomment-89',
-            'decision': None,
-            'record_ref': None,
+        pending_scope = {
+            'version': 1, 'conversation_ref': None, 'decision_record': None,
+            'findings': [finding],
         }
-        record.update(version=2, stage='scope_assessment')
-        record['scope_assessment'] = {
-            'version': 1, 'proposal_message_ref': None, 'decision_message_ref': None,
-            'findings': [scope_finding, split_finding],
-        }
-        self.packet.write_text(json.dumps(packet))
-        self.call_source(source, 'record', '--evidence', self.packet, env=owner_env)
-        proposal_draft = json.loads(self.call_source(
-            source, 'attestation-render', '--evidence', self.packet,
-            '--stage', 'scope-assessment', '--proposal-only', '--format', 'json',
-            env=owner_env).stdout)
-        self.assertIn('Proposal preparation only.', proposal_draft['body'])
-        self.assertNotIn('Current report: clean candidate', proposal_draft['body'])
-        pending_render = json.loads(self.call_source(
-            source, 'attestation-render', '--evidence', self.packet,
-            '--stage', 'scope-assessment', '--format', 'json', env=owner_env).stdout)
-        proposal_body = pending_render['scope_proposal']
-        self.assertIn('Who is affected: People working without a network connection', proposal_body)
-        self.assertIn('Severity: 3/5.', proposal_body)
-        self.assertIn('2. Proposed split out: Single sign-on setup stays outside this PR.', proposal_body)
-        self.assertNotIn('private message', pending_render['body'].casefold())
-
-        batch_packet = copy.deepcopy(packet)
-        batch_record = batch_packet['guidance_attestation']
-        batch_record.update(
-            stage='repair_batch',
-            accepted_batch_ref='https://fixture.invalid/starfleet/guard/issues/37#accepted-batch-2',
-            repair_history_ref=self.url + '#issuecomment-90')
-        fix_item = copy.deepcopy(repair_template['findings'][0])
-        defer_item = copy.deepcopy(fix_item)
-        defer_item.update(finding_ref=scope_finding['finding_ref'],
-                          disposition='defer',
-                          deciding_evidence_ref=scope_finding['engineering_evidence_ref'])
-        split_item = copy.deepcopy(fix_item)
-        split_item.update(finding_ref=split_finding['finding_ref'],
-                          disposition='split out',
-                          deciding_evidence_ref=split_finding['engineering_evidence_ref'])
-        batch_assessment = copy.deepcopy(repair_template)
-        batch_assessment['findings'] = [fix_item, defer_item, split_item]
-        batch_assessment['approval_required'] = False
-        batch_assessment['approval_evidence_ref'] = None
-        batch_record['repair_assessment'] = batch_assessment
-        batch_path = self.base / 'pending-split-repair-batch.json'
-        batch_path.write_text(json.dumps(batch_packet))
-        pending_batch_render = self.call_source(
-            source, 'attestation-render', '--evidence', batch_path,
-            '--stage', 'repair-batch', '--format', 'json', env=owner_env, ok=False)
-        self.assertEqual(pending_batch_render.returncode, 2)
-        self.assertIn('pending split cannot be rendered as an accepted repair batch',
-                      pending_batch_render.stderr)
-        pending_split_start = self.call_source(
-            source, 'attestation-start-check', '--evidence', batch_path,
-            '--stage', 'repair-batch', '--comment-url', self.url + '#issuecomment-1006',
-            env=owner_env, ok=False)
-        self.assertEqual(pending_split_start.returncode, 2)
-        self.assertIn('split out item is still waiting for Tyler', pending_split_start.stderr)
-
-        pending_comment = self.url + '#issuecomment-1004'
-        self.remote['comments']['1004'] = {
-            'id': 1004, 'html_url': pending_comment,
-            'issue_url': 'https://api.fixture.invalid/repos/starfleet/guard/issues/901',
-            'body': pending_render['body'],
-        }
-        self.remote_path.write_text(json.dumps(self.remote))
-        pending_start = self.call_source(
-            source, 'attestation-start-check', '--evidence', self.packet,
-            '--stage', 'scope-assessment', '--comment-url', pending_comment, env=owner_env)
+        _pending_packet, pending_render, pending_start = self.publish_scope_assessment(
+            source, owner, pending_scope, 2201)
         self.assertEqual(json.loads(pending_start.stdout)['status'], 'published_attestation_current')
-        forwarded_before = self.forwarded.read_bytes() if self.forwarded.exists() else b''
-        for action in ('ready', 'merge'):
-            with self.subTest(action=action):
-                pending = self.invoke_owner(decision_env, 'pr', action, self.url)
-                self.assertEqual(pending.returncode, 2, pending.stderr)
-                self.assertIn('A scope deferral is still waiting for Tyler', pending.stderr)
-                self.assertEqual(self.forwarded.read_bytes() if self.forwarded.exists() else b'', forwarded_before)
-        self.assertFalse(calls.exists())
+        self.assertIn('What would you like to do with this work', pending_render['scope_proposal'])
+        self.assertNotIn('DECISION: APPROVED', pending_render['scope_proposal'])
+        self.assertNotIn('sha256', pending_render['scope_proposal'].casefold())
 
-        proposal_sha = delivery.scope_proposal_digest(record['scope_assessment'], record['issue_ref'], self.url)
-        scope_finding['decision'] = 'keep here'
-        scope_finding['record_ref'] = record['issue_ref']
-        split_finding['decision'] = 'new PR'
-        split_finding['record_ref'] = 'https://fixture.invalid/starfleet/guard/issues/42'
-        record['scope_assessment']['proposal_message_ref'] = (
-            'https://discord.com/channels/900/901/111')
-        record['scope_assessment']['decision_message_ref'] = (
-            'https://discord.com/channels/900/901/222')
-        self.packet.write_text(json.dumps(packet))
-        approved_render = json.loads(self.call_source(
-            source, 'attestation-render', '--evidence', self.packet,
-            '--stage', 'scope-assessment', '--format', 'json', env=owner_env).stdout)
-        approved_comment = self.url + '#issuecomment-1005'
-        self.remote['comments']['1005'] = {
-            'id': 1005, 'html_url': approved_comment,
-            'issue_url': 'https://api.fixture.invalid/repos/starfleet/guard/issues/901',
-            'body': approved_render['body'],
-        }
-        issue_body = '\n'.join((
-            'Existing product issue body.',
-            delivery.scope_decision_record_marker(proposal_sha, 1),
-            'Finding: ' + finding_ref,
-            'Disposition: keep here',
-        ))
-        self.remote['scope_issues'] = {'37': {
-            'html_url': 'https://fixture.invalid/starfleet/guard/issues/37',
-            'state': 'open', 'body': issue_body,
-        }, '42': {
-            'html_url': 'https://fixture.invalid/starfleet/guard/issues/42',
-            'state': 'open',
-            'body': '\n'.join((
-                'Existing follow-up issue body.',
-                delivery.scope_decision_record_marker(proposal_sha, 2),
-                'Finding: ' + split_finding['finding_ref'],
-                'Disposition: new PR',
-                'Known: The current sign-in flow supports passwords.',
-                'Unknown: Identity-provider requirements need confirmation.',
-                'Next action or acceptance criteria: Confirm provider requirements and define the new PR scope.',
-            )),
-        }}
-        self.remote_path.write_text(json.dumps(self.remote))
-        self.call_source(source, 'record', '--evidence', self.packet, env=owner_env)
-        approved_start = self.call_source(
-            source, 'attestation-start-check', '--evidence', self.packet,
-            '--stage', 'scope-assessment', '--comment-url', approved_comment, env=owner_env)
+        self.api_calls.write_text('')
+        for action in ('ready', 'merge'):
+            with self.subTest(pending_action=action):
+                result = self.invoke_owner(decision_owner, 'pr', action, self.url, '--starfleet-probe')
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('declared scope item is still pending', result.stderr)
+        self.assertFalse((self.base / 'scope-discord-calls.jsonl').exists())
+        self.assertEqual(self.scope_api_reads(), [])
+        self.assertFalse(self.forwarded.exists())
+
+        _replacement_packet, replacement_start = self.publish_clean_v2_opening(source, owner, 2202)
+        self.assertEqual(json.loads(replacement_start.stdout)['status'], 'published_attestation_current')
+        self.api_calls.write_text('')
+        for action in ('ready', 'merge'):
+            with self.subTest(omitted_replacement_action=action):
+                result = self.invoke_owner(decision_owner, 'pr', action, self.url, '--starfleet-probe')
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.base / 'scope-discord-calls.jsonl').exists())
+        self.assertEqual(self.scope_api_reads(), [])
+
+        approved_scope = copy.deepcopy(pending_scope)
+        approved_scope['conversation_ref'] = 'https://discord.com/channels/900/901'
+        approved_scope['decision_record'] = (
+            'Operator chose roadmap; follow-up: https://fixture.invalid/starfleet/guard/issues/42; '
+            'offline export remains unavailable until delivery.')
+        approved_scope['findings'][0]['decision'] = 'roadmap'
+        _approved_packet, approved_render, approved_start = self.publish_scope_assessment(
+            source, owner, approved_scope, 2203)
         self.assertEqual(json.loads(approved_start.stdout)['status'], 'published_attestation_current')
+        self.assertIn('Manual decision record: Operator chose roadmap', approved_render['body'])
 
-        forwarded_before_keep = self.forwarded.read_bytes()
+        self.api_calls.write_text('')
         for action in ('ready', 'merge'):
-            with self.subTest(unfinished_keep_here_action=action):
-                unfinished = self.invoke_owner(decision_env, 'pr', action, self.url)
-                self.assertEqual(unfinished.returncode, 2, unfinished.stderr)
-                self.assertIn('Tyler chose keep here, so this PR still has unfinished work', unfinished.stderr)
-                self.assertEqual(self.forwarded.read_bytes(), forwarded_before_keep)
+            with self.subTest(attested_action=action):
+                result = self.invoke_owner(decision_owner, 'pr', action, self.url, '--starfleet-probe')
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.base / 'scope-discord-calls.jsonl').exists())
+        self.assertEqual(self.scope_api_reads(), [])
+        self.assertFalse(self.forwarded.exists())
 
-        record['scope_assessment']['findings'] = [split_finding]
-        record['scope_assessment']['proposal_message_ref'] = 'https://discord.com/channels/900/901/333'
-        record['scope_assessment']['decision_message_ref'] = 'https://discord.com/channels/900/901/444'
-        updated_proposal_sha = delivery.scope_proposal_digest(
-            record['scope_assessment'], record['issue_ref'], self.url)
-        self.remote['scope_issues']['42']['body'] = '\n'.join((
-            'Existing follow-up issue body.',
-            delivery.scope_decision_record_marker(updated_proposal_sha, 1),
-            'Finding: ' + split_finding['finding_ref'],
-            'Disposition: new PR',
-            'Known: The current sign-in flow supports passwords.',
-            'Unknown: Identity-provider requirements need confirmation.',
-            'Next action or acceptance criteria: Confirm provider requirements and define the new PR scope.',
-        ))
-        self.packet.write_text(json.dumps(packet))
-        self.call_source(source, 'record', '--evidence', self.packet, env=owner_env)
-        completed_scope_render = json.loads(self.call_source(
-            source, 'attestation-render', '--evidence', self.packet,
-            '--stage', 'scope-assessment', '--format', 'json', env=owner_env).stdout)
-        completed_scope_comment = self.url + '#issuecomment-1007'
-        self.remote['comments']['1007'] = {
-            'id': 1007, 'html_url': completed_scope_comment,
-            'issue_url': 'https://api.fixture.invalid/repos/starfleet/guard/issues/901',
-            'body': completed_scope_render['body'],
-        }
-        self.remote_path.write_text(json.dumps(self.remote))
-        completed_scope_start = self.call_source(
-            source, 'attestation-start-check', '--evidence', self.packet,
-            '--stage', 'scope-assessment', '--comment-url', completed_scope_comment, env=owner_env)
-        self.assertEqual(json.loads(completed_scope_start.stdout)['status'], 'published_attestation_current')
-
-        self.assertFalse(calls.exists())
-        for action in ('ready', 'merge'):
-            with self.subTest(action=action):
-                stale_env = dict(decision_env, FAKE_SCOPE_DISCORD_STATUS='stale')
-                stale = self.invoke_owner(stale_env, 'pr', action, self.url)
-                self.assertEqual(stale.returncode, 2, stale.stderr)
-                self.assertIn('did not verify the exact current proposal and decision', stale.stderr)
-        self.assertEqual(self.forwarded.read_bytes() if self.forwarded.exists() else b'', forwarded_before)
-
-        successful_before = len(self.forwarded.read_text().splitlines()) if self.forwarded.exists() else 0
-        for action in ('ready', 'merge'):
-            with self.subTest(action=action):
-                current = self.invoke_owner(decision_env, 'pr', action, self.url)
-                self.assertEqual(current.returncode, 0, current.stderr)
-        forwarded_after = list(map(json.loads, self.forwarded.read_text().splitlines()))
-        self.assertEqual(len(forwarded_after), successful_before + 2)
-        verified_calls = list(map(json.loads, calls.read_text().splitlines()))
-        self.assertEqual(len(verified_calls), 4)
-        self.assertTrue(all(call[0] == 'scope-decision' for call in verified_calls))
-        self.assertTrue(all('--decision-count' in call and
-                            call[call.index('--decision-count') + 1] == '1'
-                            for call in verified_calls))
-        issue_reads = [row['endpoint'] for row in map(json.loads, self.api_calls.read_text().splitlines())
-                       if row['endpoint'] in ('repos/starfleet/guard/issues/37',
-                                              'repos/starfleet/guard/issues/42')]
-        self.assertEqual(issue_reads.count('repos/starfleet/guard/issues/37'), 0)
-        self.assertEqual(issue_reads.count('repos/starfleet/guard/issues/42'), 2)
-        for action in ('ready', 'merge'):
-            self.assertEqual(forwarded_after[-2:][('ready', 'merge').index(action)]['argv'],
-                             ['pr', action, self.url])
-
-    def test_split_batch_refuses_keep_here_and_accepts_matching_choices(self):
-        source, owner, _publication, _body = self.adopted_guidance_fixture('split-choice-contract')
-        packet, _clean_start = self.publish_clean_v2_opening(source, owner)
+    def test_split_batch_waits_for_manual_record_and_preserves_keep_here_outcome_check(self):
+        source, owner, _publication, _body = self.adopted_guidance_fixture('manual-split-choice')
         decision_owner = self.scope_discord_env(owner)
         issue_ref = 'https://fixture.invalid/starfleet/guard/issues/37'
-        finding_ref = issue_ref + '#finding-11'
+        finding_ref = issue_ref + '#finding-split'
+        engineering_evidence = self.url + '#issuecomment-89'
         fix_item = {
-            'finding_ref': issue_ref + '#fix-11',
-            'prior_attempts': [],
+            'finding_ref': issue_ref + '#finding-fix', 'prior_attempts': [],
             'premise': 'The accepted repair covers the current product path.',
             'deciding_observation': 'The synthetic check reproduces the approved failure.',
             'deciding_evidence_ref': self.url + '#issuecomment-88',
@@ -3308,203 +2858,92 @@ class LaneInstallTest(unittest.TestCase):
             'applicable_rules': [{'reference': 'https://fixture.invalid/guide#triage-findings',
                                   'why_applicable': 'The current product path is part of approved scope.'}],
         }
-        choices = ('keep here', 'new PR', 'roadmap', 'accept risk')
-        for index, choice in enumerate(choices):
-            issue_number = '37' if choice in ('keep here', 'accept risk') else '43' if choice == 'roadmap' else '42'
-            record_ref = 'https://fixture.invalid/starfleet/guard/issues/' + issue_number
-            proposal_ref = 'https://discord.com/channels/900/901/' + str(3201 + index * 2)
-            decision_ref = 'https://discord.com/channels/900/901/' + str(3202 + index * 2)
-            finding = {
-                'finding_ref': finding_ref,
-                'disposition': 'split out',
-                'unfinished': 'Single sign-on setup stays outside this PR.',
-                'affected': 'Teams using a company identity provider cannot sign in with single sign-on.',
-                'why_it_matters': 'Those teams need a separate supported sign-in path before adopting the product.',
-                'severity': 2,
-                'severity_reason': 'It affects one customer group while password sign-in still works.',
-                'engineering_evidence_ref': self.url + '#issuecomment-89',
-                'decision': choice,
-                'record_ref': record_ref,
-            }
-            scope = {
-                'version': 1,
-                'proposal_message_ref': proposal_ref,
-                'decision_message_ref': decision_ref,
-                'findings': [finding],
-            }
-            split_item = {
-                'finding_ref': finding_ref,
-                'prior_attempts': [],
-                'premise': 'The declared split needs a separate delivery.',
-                'deciding_observation': 'The accepted batch names this item as split out.',
-                'deciding_evidence_ref': finding['engineering_evidence_ref'],
-                'disposition': 'split out',
-                'applicable_rules': [{'reference': 'https://fixture.invalid/guide#triage-findings',
-                                      'why_applicable': 'The batch must match Tyler\'s scope choice.'}],
-            }
-            repair = {
-                'findings': [fix_item, split_item],
-                'approval_required': True,
-                'approval_evidence_ref': decision_ref,
-            }
-            current = copy.deepcopy(packet)
-            record = current['guidance_attestation']
-            record.update(
-                stage='repair_batch',
-                accepted_batch_ref=self.url + '#accepted-batch-2',
-                repair_history_ref=self.url + '#issuecomment-90',
-                repair_assessment=repair,
-                scope_assessment=scope,
-            )
-            batch_path = self.base / ('split-choice-' + str(index) + '.json')
-            batch_path.write_text(json.dumps(current))
-            self.call_source(source, 'record', '--evidence', batch_path, env=owner)
-            rendered = self.call_source(
-                source, 'attestation-render', '--evidence', batch_path,
-                '--stage', 'repair-batch', '--format', 'json', env=owner, ok=False)
-            if choice == 'keep here':
-                self.assertEqual(rendered.returncode, 2)
-                self.assertIn('Tyler chose keep here for an item declared split out', rendered.stderr)
-                refused = self.call_source(
-                    source, 'attestation-start-check', '--evidence', batch_path,
-                    '--stage', 'repair-batch', '--comment-url', self.url + '#issuecomment-3210',
-                    env=owner, ok=False)
-                self.assertEqual(refused.returncode, 2)
-                self.assertIn('Tyler chose keep here for an item declared split out', refused.stderr)
-                continue
-
-            self.assertEqual(rendered.returncode, 0, rendered.stderr)
-            rendered_body = json.loads(rendered.stdout)['body']
-            comment_id = 3300 + index
-            comment_url = self.url + '#issuecomment-' + str(comment_id)
-            proposal_sha = delivery.scope_proposal_digest(scope, issue_ref, self.url)
-            issue_body = [
-                'Existing disposition issue body.',
-                delivery.scope_decision_record_marker(proposal_sha, 1),
-                'Finding: ' + finding_ref,
-                'Disposition: ' + choice,
-            ]
-            if choice in ('new PR', 'roadmap'):
-                issue_body.extend([
-                    'Known: Password sign-in works.',
-                    'Unknown: Identity-provider requirements need confirmation.',
-                    'Next action or acceptance criteria: Confirm provider requirements and add a supported sign-in path.',
-                ])
-            if choice == 'accept risk':
-                issue_body.append('Risk accepted: Single sign-on remains unavailable for now.')
-            self.remote['scope_issues'] = {issue_number: {
-                'html_url': record_ref, 'state': 'open', 'body': '\n'.join(issue_body),
-            }}
-            self.remote['comments'][str(comment_id)] = {
-                'id': comment_id, 'html_url': comment_url,
-                'issue_url': 'https://api.fixture.invalid/repos/starfleet/guard/issues/901',
-                'body': rendered_body,
-            }
-            action_env = dict(decision_owner)
-            if choice == 'roadmap':
-                config_path = self.roadmap_config()
-                action_env['BACKLOG_CONFIG'] = str(config_path)
-                self.set_project_pages([{
-                    'data': {'owner': {'__typename': 'Organization', 'login': 'fixture-org',
-                                       'projectV2': {'id': 'PVT_fixture', 'number': 7,
-                                                     'items': {'nodes': [{'content': {
-                                                         '__typename': 'Issue', 'number': 43,
-                                                         'repository': {'nameWithOwner': 'starfleet/guard'},
-                                                     }}], 'pageInfo': {'hasNextPage': False, 'endCursor': None}}}}}},
-                ])
-            else:
-                action_env.pop('BACKLOG_CONFIG', None)
-                self.remote.pop('graphql_pages', None)
-            self.remote_path.write_text(json.dumps(self.remote))
-            started = self.call_source(
-                source, 'attestation-start-check', '--evidence', batch_path,
-                '--stage', 'repair-batch', '--comment-url', comment_url,
-                env=action_env, ok=False)
-            self.assertEqual(started.returncode, 0, started.stderr)
-            self.assertEqual(json.loads(started.stdout)['status'], 'published_attestation_current')
-
-    def test_roadmap_decision_requires_exact_project_membership_on_covered_actions(self):
-        source, owner, _publication, _body = self.adopted_guidance_fixture('roadmap-scope-membership')
-        self.publish_clean_v2_opening(source, owner)
-        issue_ref = 'https://fixture.invalid/starfleet/guard/issues/37'
-        linked_issue = 'https://fixture.invalid/starfleet/guard/issues/42'
+        split_item = {
+            'finding_ref': finding_ref, 'prior_attempts': [],
+            'premise': 'The declared split needs a separate delivery.',
+            'deciding_observation': 'The accepted batch names this item as split out.',
+            'deciding_evidence_ref': engineering_evidence,
+            'disposition': 'split out',
+            'applicable_rules': [{'reference': 'https://fixture.invalid/guide#triage-findings',
+                                  'why_applicable': 'The accepted scope decision must match the split.'}],
+        }
         finding = {
-            'finding_ref': issue_ref + '#finding-roadmap',
-            'disposition': 'defer',
-            'unfinished': 'Offline export stays unfinished.',
-            'affected': 'People working without a network connection cannot export their results.',
-            'why_it_matters': 'They cannot complete the export task while disconnected.',
-            'severity': 3,
-            'severity_reason': 'It blocks one user group while the main online path still works.',
-            'engineering_evidence_ref': self.url + '#issuecomment-88',
-            'decision': 'roadmap',
-            'record_ref': linked_issue,
+            'finding_ref': finding_ref, 'disposition': 'split out',
+            'unfinished': 'Single sign-on setup stays outside this PR.',
+            'affected': 'Teams using a company identity provider cannot sign in with single sign-on.',
+            'why_it_matters': 'Those teams need a separate supported sign-in path.',
+            'severity': 2,
+            'severity_reason': 'Password sign-in still works for other teams.',
+            'engineering_evidence_ref': engineering_evidence,
+            'decision': None,
         }
-        scope = {
-            'version': 1,
-            'proposal_message_ref': 'https://discord.com/channels/900/901/3401',
-            'decision_message_ref': 'https://discord.com/channels/900/901/3402',
-            'findings': [finding],
+        record = json.loads(self.packet.read_text())['guidance_attestation']
+        record.update(
+            version=2, stage='repair_batch',
+            accepted_batch_ref=self.url + '#accepted-batch-3',
+            repair_history_ref=self.url + '#issuecomment-90',
+            scope_assessment={'version': 1, 'conversation_ref': None,
+                              'decision_record': None, 'findings': [finding]},
+            repair_assessment={'findings': [fix_item, split_item],
+                               'approval_required': False, 'approval_evidence_ref': None},
+        )
+        packet = json.loads(self.packet.read_text())
+        packet['guidance_attestation'] = record
+        self.packet.write_text(json.dumps(packet))
+        self.call_source(source, 'record', '--evidence', self.packet, env=owner)
+
+        pending_render = self.call_source(
+            source, 'attestation-render', '--evidence', self.packet,
+            '--stage', 'repair-batch', '--format', 'json', env=owner, ok=False)
+        self.assertEqual(pending_render.returncode, 2)
+        self.assertIn('pending split cannot be rendered as an accepted repair batch', pending_render.stderr)
+        pending_start = self.call_source(
+            source, 'attestation-start-check', '--evidence', self.packet,
+            '--stage', 'repair-batch', '--comment-url', self.url + '#issuecomment-3299',
+            env=owner, ok=False)
+        self.assertEqual(pending_start.returncode, 2)
+        self.assertIn('manual operator decision record', pending_start.stderr)
+
+        record['scope_assessment']['conversation_ref'] = 'https://discord.com/channels/900/901'
+        record['scope_assessment']['decision_record'] = 'Operator chose keep here for this split.'
+        record['scope_assessment']['findings'][0]['decision'] = 'keep here'
+        self.packet.write_text(json.dumps(packet))
+        keep_here = self.call_source(
+            source, 'attestation-render', '--evidence', self.packet,
+            '--stage', 'repair-batch', '--format', 'json', env=owner, ok=False)
+        self.assertEqual(keep_here.returncode, 2)
+        self.assertIn('operator chose keep here for an item declared split out', keep_here.stderr.casefold())
+
+        record['scope_assessment']['decision_record'] = (
+            'Operator chose new PR; follow-up: https://fixture.invalid/starfleet/guard/issues/42.')
+        record['scope_assessment']['findings'][0]['decision'] = 'new PR'
+        record['repair_assessment']['approval_required'] = True
+        record['repair_assessment']['approval_evidence_ref'] = record['scope_assessment']['conversation_ref']
+        self.packet.write_text(json.dumps(packet))
+        self.call_source(source, 'record', '--evidence', self.packet, env=owner)
+        rendered = json.loads(self.call_source(
+            source, 'attestation-render', '--evidence', self.packet,
+            '--stage', 'repair-batch', '--format', 'json', env=owner).stdout)
+        comment_url = self.url + '#issuecomment-3300'
+        self.remote['comments']['3300'] = {
+            'id': 3300, 'html_url': comment_url,
+            'issue_url': 'https://api.fixture.invalid/repos/starfleet/guard/issues/901',
+            'body': rendered['body'],
         }
-        proposal_sha = delivery.scope_proposal_digest(scope, issue_ref, self.url)
-        self.remote['scope_issues'] = {'42': {
-            'html_url': linked_issue, 'state': 'open', 'body': '\n'.join((
-                'Existing roadmap issue body.',
-                delivery.scope_decision_record_marker(proposal_sha, 1),
-                'Finding: ' + finding['finding_ref'],
-                'Disposition: roadmap',
-                'Known: The online export path works.',
-                'Unknown: Offline format requirements need confirmation.',
-                'Next action or acceptance criteria: Confirm the format and add an offline export path.',
-            )),
-        }}
         self.remote_path.write_text(json.dumps(self.remote))
-        self.publish_scope_assessment(source, owner, scope, 2201)
-        decision_owner = self.scope_discord_env(owner)
-        decision_owner.pop('BACKLOG_CONFIG', None)
+        started = self.call_source(
+            source, 'attestation-start-check', '--evidence', self.packet,
+            '--stage', 'repair-batch', '--comment-url', comment_url, env=owner)
+        self.assertEqual(json.loads(started.stdout)['status'], 'published_attestation_current')
 
-        for action in ('ready', 'merge'):
-            with self.subTest(action=action, state='missing-config'):
-                result = self.invoke_owner(decision_owner, 'pr', action, self.url)
-                self.assertEqual(result.returncode, 2)
-                self.assertIn('roadmap decision needs a readable Backlog config', result.stderr)
-        self.assertFalse(self.forwarded.exists())
-
-        config_path = self.roadmap_config()
-        decision_owner['BACKLOG_CONFIG'] = str(config_path)
-        page = lambda nodes, more=False, cursor=None, login='fixture-org': {
-            'data': {'owner': {'__typename': 'Organization', 'login': login,
-                               'projectV2': {'id': 'PVT_fixture', 'number': 7,
-                                             'items': {'nodes': nodes,
-                                                       'pageInfo': {'hasNextPage': more, 'endCursor': cursor}}}}}}
-        self.set_project_pages([page([])])
-        for action in ('ready', 'merge'):
-            with self.subTest(action=action, state='issue-not-on-project'):
-                result = self.invoke_owner(decision_owner, 'pr', action, self.url)
-                self.assertEqual(result.returncode, 2)
-                self.assertIn('is not a member of configured GitHub Project V2 fixture-org#7', result.stderr)
-        self.assertFalse(self.forwarded.exists())
-
-        self.set_project_pages([page([], login='some-other-owner')])
-        wrong_owner = self.invoke_owner(decision_owner, 'pr', 'ready', self.url)
-        self.assertEqual(wrong_owner.returncode, 2)
-        self.assertIn('exact project owner', wrong_owner.stderr)
-        self.assertIn('GitHub Project V2 fixture-org#7', wrong_owner.stderr)
-
-        unrelated = {'content': {'__typename': 'Issue', 'number': 42,
-                                 'repository': {'nameWithOwner': 'another/repository'}}}
-        member = {'content': {'__typename': 'Issue', 'number': 42,
-                              'repository': {'nameWithOwner': 'starfleet/guard'}}}
-        self.set_project_pages([page([unrelated], more=True, cursor='page-1'), page([member])])
         self.api_calls.write_text('')
         for action in ('ready', 'merge'):
-            with self.subTest(action=action, state='member-on-later-page'):
-                result = self.invoke_owner(decision_owner, 'pr', action, self.url)
+            with self.subTest(accepted_split_action=action):
+                result = self.invoke_owner(decision_owner, 'pr', action, self.url, '--starfleet-probe')
                 self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(self.forwarded.read_text().splitlines()), 2)
-        graphql_reads = [json.loads(line)['endpoint'] for line in self.api_calls.read_text().splitlines()
-                         if json.loads(line)['endpoint'] == 'graphql']
-        self.assertEqual(len(graphql_reads), 4)
+        self.assertFalse((self.base / 'scope-discord-calls.jsonl').exists())
+        self.assertEqual(self.scope_api_reads(), [])
+        self.assertFalse(self.forwarded.exists())
 
     def test_legacy_repair_publication_is_preserved_only_as_exact_current_reference(self):
         source, owner_env, current_publication, _historical_body = self.adopted_guidance_fixture(

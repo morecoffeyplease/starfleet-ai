@@ -719,170 +719,24 @@ def check_guidance_publication_comment(publication, state, executable, label, *,
     return remote
 
 
-def scope_discord_command(assessment, issue_ref, pr_url):
-    if not assessment['findings']:
-        return None
-    if not assessment['proposal_message_ref'] or not assessment['decision_message_ref']:
-        raise ValueError(
-            'A scope deferral is still waiting for Tyler. Post the PM-readable proposal in the registered owning '
-            'Discord thread, ask Tyler to reply directly using the exact format in the installed guide, record both '
-            'message links and each decision, update the linked issue, publish a new attestation, then retry ready or merge.')
-    if any(finding.get('decision') not in delivery.SCOPE_DECISIONS or
-           not isinstance(finding.get('record_ref'), str) for finding in assessment['findings']):
-        raise ValueError('Every proposed scope item needs Tyler\'s decision and a linked disposition issue before delivery')
-    proposal = delivery.discord_message_reference(assessment['proposal_message_ref'], 'scope proposal')
-    decision = delivery.discord_message_reference(assessment['decision_message_ref'], 'scope decision')
-    if (proposal['guild_id'], proposal['thread_id']) != (decision['guild_id'], decision['thread_id']):
-        raise ValueError('Scope proposal and decision must be in the same owning Discord thread')
-    executable = shutil.which('discord-watch')
-    if not executable:
-        raise ValueError('Install or update Discord Watch to verify the current scope decision in the owning thread')
-    path = Path(executable)
-    if path.is_symlink() or not path.is_file():
-        raise ValueError('The installed Discord Watch launcher is unavailable or unsupported; update it before covered delivery')
-    try:
-        launcher = path.read_text(encoding='utf-8')[:2048]
-    except (OSError, UnicodeError):
-        raise ValueError('The installed Discord Watch launcher is unreadable; update it before covered delivery') from None
-    if '# starfleet-discord-watch:v1' not in launcher:
-        raise ValueError('The Discord Watch launcher is not from its supported installer; update it before covered delivery')
-
-    proposal_body = delivery.scope_proposal_body(assessment, issue_ref, pr_url)
-    decision_body = delivery.scope_decision_body(assessment)
-    proposal_sha256 = hashlib.sha256(proposal_body.encode('utf-8')).hexdigest()
-    decision_sha256 = hashlib.sha256(decision_body.encode('utf-8')).hexdigest()
-    argv = [str(path), 'scope-decision', '--guild', proposal['guild_id'],
-            '--thread', proposal['thread_id'], '--proposal', proposal['message_id'],
-            '--decision', decision['message_id'], '--proposal-sha256', proposal_sha256,
-            '--decision-sha256', decision_sha256,
-            '--decision-count', str(len(assessment['findings']))]
-    try:
-        result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                timeout=15, check=False)
-    except subprocess.TimeoutExpired:
-        raise ValueError('Discord current-decision check timed out; refresh the owning thread and retry') from None
-    except OSError:
-        raise ValueError('Discord current-decision check could not start; update Discord Watch and retry') from None
-    if result.returncode != 0:
-        raise ValueError(
-            'Discord could not verify the exact current proposal and Tyler reply in the registered owning thread. '
-            'Check the thread, author, reply link, and current decision, then publish a new attestation before retrying.')
-    try:
-        observed = json.loads(result.stdout)
-    except (ValueError, TypeError):
-        observed = None
-    if (not isinstance(observed, dict) or observed.get('status') != 'current' or
-            observed.get('thread') != proposal['thread_id'] or
-            observed.get('proposal_message') != proposal['message_id'] or
-            observed.get('decision_message') != decision['message_id'] or
-            observed.get('proposal_sha256') != proposal_sha256 or
-            observed.get('decision_sha256') != decision_sha256):
-        raise ValueError('Discord Watch did not verify the exact current proposal and decision; covered delivery is held')
-    return proposal_sha256
-
-
-def require_scope_disposition_records(assessment, issue_ref, pr_url, executable, cwd):
-    if not assessment['findings']:
-        return
-    proposal_sha256 = delivery.scope_proposal_digest(assessment, issue_ref, pr_url)
-    current_issue = github.reference(issue_ref, 'issues')
-    snapshots = {}
-    for index, finding in enumerate(assessment['findings'], start=1):
-        decision = finding['decision']
-        ref = github.reference(finding['record_ref'], 'issues')
-        if decision in ('keep here', 'accept risk') and ref['url'].casefold() != current_issue['url'].casefold():
-            raise ValueError('A keep-here or accept-risk decision must be recorded on the current PR issue')
-        if ref['url'] not in snapshots:
-            try:
-                snapshot = github.request(ref, executable=executable, timeout=3)
-            except (github.RecordError, OSError, subprocess.SubprocessError, ValueError):
-                raise ValueError('Could not read linked scope disposition issue ' + ref['url'] +
-                                 '; confirm it exists and is readable by the authenticated GitHub session') from None
-            if 'pull_request' in snapshot or snapshot.get('state') not in ('open', 'closed'):
-                raise ValueError('Linked scope disposition record is not a GitHub issue: ' + ref['url'])
-            snapshots[ref['url']] = snapshot
-        snapshot = snapshots[ref['url']]
-        if decision in ('keep here', 'new PR', 'roadmap') and snapshot.get('state') != 'open':
-            raise ValueError('Linked scope disposition issue must remain open for planned work: ' + ref['url'])
-        lines = snapshot['body'].splitlines()
-        marker = delivery.scope_decision_record_marker(proposal_sha256, index)
-        positions = [line_index for line_index, line in enumerate(lines) if line.strip() == marker]
-        if len(positions) != 1:
-            raise ValueError('Linked issue ' + ref['url'] + ' does not record Tyler\'s current scope decision for item ' +
-                             str(index) + '; add the decision block from the installed guide and retry')
-        block_end = next((line_index for line_index in range(positions[0] + 1, len(lines))
-                          if lines[line_index].strip().startswith(
-                              '<!-- starfleet-policy-guard:scope-decision-v1:')),
-                         len(lines))
-        block = lines[positions[0] + 1:min(block_end, positions[0] + 8)]
-        expected = ['Finding: ' + finding['finding_ref'], 'Disposition: ' + decision]
-        if block[:2] != expected:
-            raise ValueError('Linked issue ' + ref['url'] + ' does not match the current finding and Tyler decision for item ' +
-                             str(index) + '; update the decision block and retry')
-        if decision in ('new PR', 'roadmap'):
-            for label in ('Known:', 'Unknown:', 'Next action or acceptance criteria:'):
-                if not any(row.startswith(label) and row[len(label):].strip() for row in block[2:]):
-                    raise ValueError('Linked issue ' + ref['url'] + ' needs nonempty Known, Unknown, and Next action or acceptance criteria fields')
-        if decision == 'accept risk' and not any(
-                row.startswith('Risk accepted:') and row[len('Risk accepted:'):].strip() for row in block[2:]):
-            raise ValueError('Linked issue ' + ref['url'] + ' needs a plain-language Risk accepted line')
-        if decision == 'roadmap':
-            owner, number = backlog_project_config(cwd)
-            try:
-                member = github.project_v2_contains_issue(ref, owner, number, executable)
-            except (github.RecordError, OSError, subprocess.SubprocessError, ValueError):
-                raise ValueError(
-                    'Could not verify roadmap membership for ' + ref['url'] + ' in GitHub Project V2 ' +
-                    owner + '#' + str(number) + '. Check BACKLOG_CONFIG selects the exact project owner and number, '
-                    'confirm the authenticated gh session can read that GitHub User or Organization project and the '
-                    'issue repository, then ask the Fleet Coordinator to verify placement through Backlog.') from None
-            if not member:
-                raise ValueError(
-                    'Linked issue ' + ref['url'] + ' is not a member of configured GitHub Project V2 ' +
-                    owner + '#' + str(number) + '. Ask the Fleet Coordinator to verify placement through Backlog, '
-                    'then retry covered delivery.')
-
-
-def backlog_project_config(cwd):
-    root = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
-    configured_path = os.environ.get('BACKLOG_CONFIG')
-    path = Path(configured_path).expanduser() if configured_path else Path('backlog.config.json')
-    if not path.is_absolute():
-        path = root / path
-    try:
-        config = json.loads(path.read_text())
-    except (OSError, UnicodeError, ValueError, TypeError):
-        raise ValueError(
-            'A roadmap decision needs a readable Backlog config. Set BACKLOG_CONFIG or add backlog.config.json '
-            'to the worktree with the exact project.owner and project.number. Other decisions do not need this config.') from None
-    project = config.get('project') if isinstance(config, dict) else None
-    owner = project.get('owner') if isinstance(project, dict) else None
-    raw_number = project.get('number') if isinstance(project, dict) else None
-    valid_number = (type(raw_number) is int or
-                    isinstance(raw_number, str) and re.fullmatch(r'[1-9][0-9]*', raw_number))
-    number = int(raw_number) if valid_number else None
-    if (not isinstance(owner, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+', owner) or
-            number is None or number < 1):
-        raise ValueError(
-            'A roadmap decision needs a Backlog config with a GitHub Project V2 owner login and positive project number. '
-            'Set BACKLOG_CONFIG or add backlog.config.json to the worktree. Other decisions do not need this config.')
-    return owner, number
-
-
-def require_scope_decision(state, cwd, record, executable):
+def require_scope_decision(state, record):
     scope = record.get('scope_assessment')
     if not isinstance(scope, dict):
         raise ValueError('Version 2 guidance is missing its explicit scope assessment; render a new attestation')
-    unfinished = [finding for finding in scope['findings']
-                  if finding.get('decision') == 'keep here']
-    if unfinished:
-        raise ValueError(
-            'Tyler chose keep here, so this PR still has unfinished work. Finish the item, update the current '
-            'assessment and report, publish a new attestation, then retry ready or merge.')
+    scope_state = delivery.validate_scope_assessment(
+        scope, record['issue_ref'], state['pr_url'], record['stage'], record.get('repair_assessment'))
     if not scope['findings']:
         return
-    scope_discord_command(scope, record['issue_ref'], state['pr_url'])
-    require_scope_disposition_records(scope, record['issue_ref'], state['pr_url'], executable, cwd)
+    if not scope_state['approved']:
+        raise ValueError(
+            'A declared scope item is still pending. Ask the operator about the PM-readable impact in the owning '
+            'conversation, then record one short manual statement with the conversation reference and any follow-up '
+            'or accepted risk before ready or merge.')
+    unfinished = [finding for finding in scope['findings'] if finding.get('decision') == 'keep here']
+    if unfinished:
+        raise ValueError(
+            'The operator chose keep here, so this PR still has unfinished work. Finish the item, update the current '
+            'assessment and report, publish a new attestation, then retry ready or merge.')
 
 
 def packet_successor_acceptance(state, receipt, packet):
@@ -920,81 +774,6 @@ def require_packet_successor_acceptance(state, cwd):
     return acceptance
 
 
-def inherited_scope_snapshot(state, current_record, executable):
-    publication = state.get('guidance_attestation_ref')
-    if not isinstance(publication, dict) or publication.get('scope_decision_version') != 2:
-        return None
-    stored = publication.get('scope_assessment')
-    if isinstance(stored, dict):
-        issue_ref = stored.get('issue_ref')
-        assessment = stored.get('assessment')
-        if not isinstance(issue_ref, str) or not isinstance(assessment, dict):
-            raise ValueError('Inherited version 2 scope assessment is malformed; preserve the published PR record')
-    else:
-        receipts = list(state.get('history', []))
-        if isinstance(state.get('receipt'), dict):
-            receipts.append(state['receipt'])
-        recovered = None
-        for receipt in receipts:
-            packet_path = receipt.get('packet_path') if isinstance(receipt, dict) else None
-            if not isinstance(packet_path, str):
-                continue
-            try:
-                packet = json.loads(Path(packet_path).read_text())
-            except (OSError, UnicodeError, ValueError, TypeError):
-                continue
-            record = packet.get('guidance_attestation') if isinstance(packet, dict) else None
-            if (isinstance(record, dict) and record.get('version') == 2 and
-                    delivery.guidance_attestation_sha256(record) == publication.get('attestation_sha256') and
-                    isinstance(record.get('scope_assessment'), dict)):
-                recovered = {'issue_ref': record.get('issue_ref'),
-                             'assessment': record['scope_assessment']}
-                break
-        if recovered is not None:
-            issue_ref = recovered['issue_ref']
-            assessment = recovered['assessment']
-        else:
-            remote = check_guidance_publication_comment(
-                publication, state, executable, 'Inherited guidance publication')
-            match = re.search(r'(?m)^Proposal SHA-256: ([0-9a-f]{64})$', remote['body'])
-            if match is None and 'No work is proposed for deferral or split out.' in remote['body']:
-                return None
-            current_scope = current_record.get('scope_assessment') if isinstance(current_record, dict) else None
-            if (match is None or not isinstance(current_scope, dict) or
-                    not current_scope.get('findings') or
-                    delivery.scope_proposal_digest(current_scope, current_record['issue_ref'], state['pr_url']) != match[1]):
-                raise ValueError(
-                    'The inherited version 2 scope proposal is not preserved in the current handoff packet. '
-                    'Carry each inherited item into the current scope assessment and record a current Tyler decision, '
-                    'then retry the handoff acceptance.')
-            return None
-    if not assessment.get('findings'):
-        return None
-    remote = check_guidance_publication_comment(
-        publication, state, executable, 'Inherited guidance publication')
-    match = re.search(r'(?m)^Proposal SHA-256: ([0-9a-f]{64})$', remote['body'])
-    if (match is None or delivery.scope_proposal_digest(assessment, issue_ref, state['pr_url']) != match[1]):
-        raise ValueError('Inherited version 2 scope data no longer matches its exact published PR comment')
-    return {'issue_ref': issue_ref, 'assessment': assessment}
-
-
-def require_handoff_scope_reconciliation(state, cwd, record, executable):
-    inherited = inherited_scope_snapshot(state, record, executable)
-    if inherited is None:
-        return
-    current_scope = record.get('scope_assessment')
-    if not isinstance(current_scope, dict):
-        raise ValueError('The current handoff packet needs a version 2 scope assessment to reconcile inherited work')
-    current_refs = {finding['finding_ref'] for finding in current_scope['findings']}
-    omitted = [finding for finding in inherited['assessment']['findings']
-               if finding['finding_ref'] not in current_refs]
-    if omitted:
-        require_scope_decision(state, cwd, {
-            'issue_ref': inherited['issue_ref'],
-            'scope_assessment': inherited['assessment'],
-        }, executable)
-
-
 def require_guidance_attestation(state, cwd, *, local_inspection=False):
     receipt = state.get('receipt')
     if isinstance(receipt, dict) and receipt.get('handoff_acceptance') is True:
@@ -1011,9 +790,7 @@ def require_guidance_attestation(state, cwd, *, local_inspection=False):
             stage = record.get('stage')
             delivery.guidance_attestation(packet, Path(packet_path).parent, state['pr_url'], stage)
             if not local_inspection:
-                executable = captured_gh(state)
-                require_scope_decision(state, cwd, record, executable)
-                require_handoff_scope_reconciliation(state, cwd, record, executable)
+                require_scope_decision(state, record)
         return
     published = state.get('guidance_attestation_ref')
     if (not isinstance(published, dict) or type(published.get('version')) is not int or
@@ -1075,7 +852,7 @@ def require_guidance_attestation(state, cwd, *, local_inspection=False):
     if remote['body'] != rendered['body']:
         raise ValueError('Published guidance comment was edited or no longer matches the current attestation; republish a reviewed exact body')
     if scope_policy_version == 2:
-        require_scope_decision(state, cwd, attestation_record, executable)
+        require_scope_decision(state, attestation_record)
 
 
 def attestation_render(args):
@@ -1155,8 +932,7 @@ def attestation_start_check(args):
                 state['pr_url'], stage, attestation_record['repair_assessment'])
             if not scope_state['approved']:
                 raise ValueError(
-                    'A split out item is still waiting for Tyler. Complete the Discord decision and linked issue '
-                    'record before starting this accepted repair batch.')
+                    'A split out item is still waiting for a manual operator decision record before starting this accepted repair batch.')
         prior_publication = None
         same_owner_publication = None
         if stage == 'successor_validation':
@@ -1176,11 +952,6 @@ def attestation_start_check(args):
         rendered = delivery.render_guidance_attestation(packet, path.parent, state['pr_url'],
                                                         stage, report=report, receipt_context=receipt_context)
         executable = captured_gh(state)
-        if split_out_batch:
-            scope = attestation_record['scope_assessment']
-            scope_discord_command(scope, attestation_record['issue_ref'], state['pr_url'])
-            require_scope_disposition_records(scope, attestation_record['issue_ref'],
-                                              state['pr_url'], executable, args.cwd)
         pr_ref, remote_pr_record = remote_pr(args.cwd, state['pr_url'], state['base_ref'],
                                              state.get('head_branch'), executable=executable)
         if report is not None:

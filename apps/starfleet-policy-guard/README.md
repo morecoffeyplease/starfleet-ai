@@ -38,11 +38,38 @@ The [published guidance attestation guide](guide.md#published-guidance-attestati
 Publishing version 2 marks only that PR and does not change the other PRs or the seat policy.
 The exact current seat owner can separately run `adopt-scope-decisions-v2` from the immutable runtime recorded for that seat; adoption snapshots existing PR URLs as compatible and requires version 2 for PR URLs first bound later.
 PRs already recorded on that seat keep their current checks until each PR publishes its own version 2 attestation.
-The owner must publish an explicit no-deferral assessment or resolve each declared deferral or split with an exact current Discord reply and matching issue record.
-The existing per-PR publication retains its exact version 2 scope assessment, and packet handoff rechecks inherited items that the successor omits.
-An accepted repair batch cannot publish a pending split or a split paired with Tyler's `keep here` choice.
-Roadmap choices require `BACKLOG_CONFIG` or `backlog.config.json` to select the exact GitHub Project V2 and prove linked issue membership through read-only `gh` access.
-Other decisions and clean no-deferral assessments do not need Backlog configuration.
+An adopted version 2 PR keeps its scope assessment in the existing publication.
+Use an empty `findings` list for a no-deferral path, which needs no Discord conversation.
+For a deferral or split, ask the operator with a PM-readable proposal and record each decision, a conversation reference, and one short statement naming any follow-up or accepted risk.
+The agent updates the existing issue or roadmap through the normal workflow as directed.
+Policy Guard blocks covered ready and merge actions while a declared item lacks its manual record.
+It does not authenticate the conversation, read issue records, or check roadmap membership.
+A split paired with `keep here` remains invalid through the existing local outcome check.
+Policy Guard does not automatically enforce an item omitted from a replacement assessment or handoff, so the agent must preserve earlier obligations.
+
+For example, a completed scope assessment can look like this:
+
+```json
+{
+  "version": 1,
+  "conversation_ref": "https://discord.com/channels/GUILD/THREAD",
+  "decision_record": "Operator chose roadmap; follow-up: https://github.com/OWNER/REPO/issues/124; offline export remains unavailable until delivery.",
+  "findings": [
+    {
+      "finding_ref": "https://github.com/OWNER/REPO/issues/123#finding-2",
+      "disposition": "defer",
+      "unfinished": "Offline export stays unfinished.",
+      "affected": "People working without a network connection cannot export their results.",
+      "why_it_matters": "They cannot complete the export task while disconnected.",
+      "severity": 3,
+      "severity_reason": "The main online path remains available.",
+      "engineering_evidence_ref": "https://github.com/OWNER/REPO/pull/123#issuecomment-88",
+      "decision": "roadmap"
+    }
+  ]
+}
+```
+
 Before recommending or dispatching a repair, use the [triage guidance](guide.md#triage-findings) to decide which findings belong in the batch.
 New repair-batch publications require a structured assessment of the existing attempts, deciding evidence, dispositions, applicable rules and any required approval evidence.
 After a reviewed source upgrade, an existing repair publication remains usable only while its packet and rendered body still match the exact current publication reference.

@@ -11,7 +11,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlsplit
 
 import github_records as github
 
@@ -305,40 +304,6 @@ def require_required_read_receipts(report, packet, directory):
             'entries': context_entries}
 
 
-def discord_message_reference(value, label):
-    if not isinstance(value, str):
-        raise ValueError(label + ' must be an exact Discord message link')
-    try:
-        parsed = urlsplit(value)
-        match = re.fullmatch(r'/channels/([1-9][0-9]{0,24})/([1-9][0-9]{0,24})/([1-9][0-9]{0,24})',
-                             parsed.path)
-        valid = (parsed.scheme == 'https' and parsed.netloc.casefold() == 'discord.com' and
-                 parsed.username is None and parsed.password is None and parsed.query == '' and
-                 parsed.fragment == '' and match is not None)
-    except ValueError:
-        valid = False
-        match = None
-    if not valid:
-        raise ValueError(label + ' must be an exact https://discord.com/channels/GUILD/THREAD/MESSAGE link')
-    guild_id, thread_id, message_id = match.groups()
-    return {'url': value, 'guild_id': guild_id, 'thread_id': thread_id, 'message_id': message_id}
-
-
-def scope_proposal_digest(assessment, issue_ref, pr_url):
-    findings = assessment['findings']
-    payload = {
-        'version': 1,
-        'issue_ref': github.reference(issue_ref, 'issues')['url'],
-        'pr_url': github.reference(pr_url, 'pull')['url'],
-        'findings': [{key: finding[key] for key in (
-            'finding_ref', 'disposition', 'unfinished', 'affected', 'why_it_matters',
-            'severity', 'severity_reason', 'engineering_evidence_ref')}
-            for finding in findings],
-    }
-    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
-    return hashlib.sha256(encoded).hexdigest()
-
-
 def scope_proposal_body(assessment, issue_ref, pr_url):
     if not assessment['findings']:
         return None
@@ -356,30 +321,13 @@ def scope_proposal_body(assessment, issue_ref, pr_url):
             'Engineering record: ' + finding['engineering_evidence_ref'],
             '',
         ])
-    lines.extend([
-        'Reply directly to this message with exactly one choice for each numbered item.',
-        'DECISION: APPROVED',
-    ])
-    lines.extend(str(index) + ': ' + ' | '.join(SCOPE_DECISIONS)
-                 for index, _finding in enumerate(assessment['findings'], start=1))
+    lines.append(
+        'What would you like to do with this work: keep it in this PR, move it to a new PR, put it on the roadmap, '
+        'or accept the risk without scheduling work? Please include any follow-up or accepted risk.')
     body = '\n'.join(lines)
     if len(body) > SCOPE_DISCORD_MESSAGE_LIMIT:
         raise ValueError('Scope proposal exceeds Agent Notify\'s 1900-character body budget with wrapper room; shorten the PM wording')
     return body
-
-
-def scope_decision_body(assessment):
-    lines = ['DECISION: APPROVED']
-    for index, finding in enumerate(assessment['findings'], start=1):
-        decision = finding.get('decision')
-        if decision not in SCOPE_DECISIONS:
-            raise ValueError('Every proposed scope item needs Tyler’s exact decision before covered delivery')
-        lines.append(str(index) + ': ' + decision)
-    return '\n'.join(lines)
-
-
-def scope_decision_record_marker(proposal_sha256, index):
-    return '<!-- starfleet-policy-guard:scope-decision-v1:' + proposal_sha256 + ':' + str(index) + ' -->'
 
 
 def validate_scope_assessment(assessment, issue_ref, pr_url, stage, repair_assessment=None):
@@ -388,21 +336,17 @@ def validate_scope_assessment(assessment, issue_ref, pr_url, stage, repair_asses
     findings = assessment.get('findings')
     if not isinstance(findings, list):
         raise ValueError('scope_assessment.findings must be an explicit list; use [] to declare no scope deferrals')
-    proposal_ref = assessment.get('proposal_message_ref')
-    decision_ref = assessment.get('decision_message_ref')
-    if 'proposal_message_ref' not in assessment or 'decision_message_ref' not in assessment:
-        raise ValueError('scope_assessment must explicitly record proposal_message_ref and decision_message_ref, using null while pending')
-    proposal = None if proposal_ref is None else discord_message_reference(
-        proposal_ref, 'scope_assessment.proposal_message_ref')
-    decision = None if decision_ref is None else discord_message_reference(
-        decision_ref, 'scope_assessment.decision_message_ref')
-    if proposal and decision and (proposal['guild_id'], proposal['thread_id']) != \
-            (decision['guild_id'], decision['thread_id']):
-        raise ValueError('Scope proposal and decision links must identify the same Discord thread')
+    conversation_ref = assessment.get('conversation_ref')
+    decision_record = assessment.get('decision_record')
+    for key, value in (('conversation_ref', conversation_ref), ('decision_record', decision_record)):
+        if value is not None and (not isinstance(value, str) or not value.strip() or len(value) > SCOPE_TEXT_LIMIT or
+                                  '\n' in value or '\r' in value):
+            raise ValueError('scope_assessment.' + key + ' must be one short plain-language line of at most 500 characters')
 
     seen = set()
     has_decision = False
     missing_decision = False
+    legacy_records = True
     for index, finding in enumerate(findings):
         prefix = 'scope_assessment.findings[' + str(index) + ']'
         if not isinstance(finding, dict):
@@ -420,41 +364,30 @@ def validate_scope_assessment(assessment, issue_ref, pr_url, stage, repair_asses
             raise ValueError(prefix + '.disposition must be defer or split out')
         if type(finding.get('severity')) is not int or finding['severity'] not in (1, 2, 3, 4, 5):
             raise ValueError(prefix + '.severity must be a whole number from 1 to 5')
-        if 'decision' not in finding or 'record_ref' not in finding:
-            raise ValueError(prefix + ' must explicitly record decision and record_ref, using null while pending')
+        if 'decision' not in finding:
+            raise ValueError(prefix + ' must explicitly record decision, using null while pending')
         decision_value = finding.get('decision')
-        record_ref = finding.get('record_ref')
-        if decision_value is None and record_ref is None:
+        if decision_value is None:
             missing_decision = True
+            legacy_records = False
             continue
         has_decision = True
         if decision_value not in SCOPE_DECISIONS:
             raise ValueError(prefix + '.decision must be one of: ' + ', '.join(SCOPE_DECISIONS))
-        if not isinstance(record_ref, str) or not record_ref.strip():
-            raise ValueError(prefix + '.record_ref must link the current GitHub issue that records this decision')
-        try:
-            linked_issue = github.reference(record_ref, 'issues')
-            bound_issue = github.reference(issue_ref, 'issues')
-            bound_pr = github.reference(pr_url, 'pull')
-        except github.RecordError as error:
-            raise ValueError(prefix + '.record_ref must be an exact GitHub issue link: ' + str(error)) from error
-        if (linked_issue['host'].casefold(), linked_issue['repo'].casefold()) != \
-                (bound_issue['host'].casefold(), bound_issue['repo'].casefold()) or \
-                linked_issue['repo'].casefold() != bound_pr['repo'].casefold():
-            raise ValueError(prefix + '.record_ref must be in the bound issue and PR repository')
+        if not isinstance(finding.get('record_ref'), str) or not finding['record_ref'].strip():
+            legacy_records = False
 
     if missing_decision and has_decision:
         raise ValueError('Scope decisions must be recorded for every proposed item together')
-    approved = bool(findings) and not missing_decision and has_decision
-    if approved:
-        if not proposal or not decision:
-            raise ValueError('Record exact proposal and decision message links after Tyler replies in Discord')
-        if not findings:
-            raise ValueError('A scope decision cannot approve an empty proposal')
-    elif decision:
-        raise ValueError('A decision message link requires complete decisions and linked disposition records')
-    if not findings and (proposal or decision):
-        raise ValueError('A no-deferral assessment must not include Discord proposal or decision links')
+    legacy_recorded = (
+        isinstance(assessment.get('proposal_message_ref'), str) and assessment['proposal_message_ref'].strip() and
+        isinstance(assessment.get('decision_message_ref'), str) and assessment['decision_message_ref'].strip() and
+        legacy_records)
+    approved = bool(findings) and not missing_decision and has_decision and (
+        bool(conversation_ref and decision_record) or legacy_recorded)
+    if not findings and (conversation_ref or decision_record or assessment.get('proposal_message_ref') or
+                         assessment.get('decision_message_ref')):
+        raise ValueError('A no-deferral assessment must not include a conversation or decision record')
     if stage == 'scope_assessment' and not findings:
         raise ValueError('A scope_assessment stage must contain at least one proposed deferral or split')
 
@@ -470,16 +403,17 @@ def validate_scope_assessment(assessment, issue_ref, pr_url, stage, repair_asses
         if (related is not None and related['disposition'] == 'split out' and
                 finding.get('decision') == 'keep here'):
             raise ValueError(
-                'Tyler chose keep here for an item declared split out. Keep the work in this PR and remove the split '
+                'Operator chose keep here for an item declared split out. Keep the work in this PR and remove the split '
                 'from the accepted repair batch before rendering or starting it')
         if related is not None and finding['engineering_evidence_ref'] != related['deciding_evidence_ref']:
             raise ValueError('scope_assessment engineering evidence must match its repair assessment finding')
     if repair_assessment is not None and approved and any(
             item['disposition'] == 'split out' for item in repaired.values()):
         if (repair_assessment.get('approval_required') is not True or
-                repair_assessment.get('approval_evidence_ref') != decision_ref):
-            raise ValueError('A split out approval reference must be the exact current Tyler decision message link')
-    return {'approved': approved, 'proposal': proposal, 'decision': decision}
+                not isinstance(repair_assessment.get('approval_evidence_ref'), str) or
+                not repair_assessment['approval_evidence_ref'].strip()):
+            raise ValueError('A split out needs its existing approval reference and a completed manual scope decision')
+    return {'approved': approved, 'conversation_ref': conversation_ref, 'decision_record': decision_record}
 
 
 def validate_repair_assessment(assessment, *, allow_pending_scope=False):
@@ -647,7 +581,7 @@ def guidance_attestation(packet, directory, pr_url, stage=None, *, _allow_legacy
             split = any(item.get('disposition') == 'split out' for item in repair_assessment['findings'])
             if split and (repair_assessment.get('approval_required') is True or
                           repair_assessment.get('approval_evidence_ref') is not None):
-                raise ValueError('A pending split out must keep approval_required false and approval_evidence_ref null until Tyler replies')
+                raise ValueError('A pending split out must keep approval_required false and approval_evidence_ref null until the operator decision is recorded')
     if record.get('prerequisites_complete') is not True:
         raise ValueError('Guidance prerequisites are not explicitly complete')
     gaps = record.get('gaps')
@@ -712,29 +646,29 @@ def render_guidance_attestation(packet, directory, pr_url, stage, report=None, r
     scope_proposal = None
     if record['version'] == 2:
         repair_assessment = record.get('repair_assessment')
+        scope_state = validate_scope_assessment(
+            scope, record['issue_ref'], pr_url, stage, repair_assessment)
         if (stage == 'repair_batch' and repair_assessment is not None and
                 any(item['disposition'] == 'split out' for item in repair_assessment['findings'])):
-            scope_state = validate_scope_assessment(
-                scope, record['issue_ref'], pr_url, stage, repair_assessment)
             if not scope_state['approved']:
                 raise ValueError(
                     'A pending split cannot be rendered as an accepted repair batch. Publish the scope assessment, '
-                    'wait for Tyler to choose a matching disposition, update the linked issue, then render the batch')
+                    'record the operator decision and applicable follow-up, then render the batch')
         scope_proposal = scope_proposal_body(scope, record['issue_ref'], pr_url)
-        digest = scope_proposal_digest(scope, record['issue_ref'], pr_url) if scope['findings'] else None
         scope_lines = ['## Product scope impact']
         if not scope['findings']:
             scope_lines.append('No work is proposed for deferral or split out.')
         else:
             scope_lines.extend([
-                'Proposal SHA-256: ' + digest,
-                'Decision status: ' + ('Approved and recorded' if scope['decision_message_ref'] else
-                                       'Awaiting Tyler\'s reply in the owning Discord thread'),
+                'Decision status: ' + ('Manual decision recorded' if scope_state['approved'] else
+                                       'Awaiting a manual operator decision record'),
             ])
-            if scope['proposal_message_ref']:
-                scope_lines.append('Proposal message: ' + scope['proposal_message_ref'])
-            if scope['decision_message_ref']:
-                scope_lines.append('Decision message: ' + scope['decision_message_ref'])
+            if scope_state['approved']:
+                conversation = scope_state['conversation_ref'] or scope.get('decision_message_ref')
+                if conversation:
+                    scope_lines.append('Conversation: ' + conversation)
+                if scope_state['decision_record']:
+                    scope_lines.append('Manual decision record: ' + scope_state['decision_record'])
             for index, finding in enumerate(scope['findings'], start=1):
                 scope_lines.extend([
                     str(index) + '. Proposed ' + finding['disposition'] + ': ' + finding['unfinished'],
@@ -743,10 +677,11 @@ def render_guidance_attestation(packet, directory, pr_url, stage, report=None, r
                     'Severity: ' + str(finding['severity']) + '/5. ' + finding['severity_reason'],
                 ])
                 if finding.get('decision'):
-                    scope_lines.append('Tyler decided: ' + finding['decision'])
-                    scope_lines.append('Disposition record: ' + finding['record_ref'])
-            if not scope['decision_message_ref']:
-                scope_lines.append('Next step: post the exact proposal in the owning thread and wait for Tyler to reply directly to it.')
+                    scope_lines.append('Operator decision: ' + finding['decision'])
+            if not scope_state['approved']:
+                scope_lines.append(
+                    'Next step: ask the operator about each proposed item before treating it as agreed, then record '
+                    'one short statement with the conversation reference and any follow-up or accepted risk.')
         scope_section = '\n'.join(scope_lines)
 
     issue_line = 'Issue: ' + record['issue_ref']
