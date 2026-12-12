@@ -191,6 +191,18 @@ The scheduler does not preempt commands, and this soft target can temporarily ex
 The light reserve applies when light work is ready.
 A heavy command admitted while no light request is ready can consume that headroom until it exits, so a later light request may wait for that non-preemptible command.
 
+Use `--check-paths` on `submit` or `run` to check an explicit absolute or relative executable path.
+For syntax checking, pass a script as the first argument to `/bin/sh` or `/bin/bash`, for example `-- /bin/bash ./verify.sh`.
+That form checks the script with the system shell's parse-only mode.
+Other explicit executable paths get a file and execute-permission check.
+Use `--expect-head SHA` independently or with `--check-paths` to require the worktree root to have that full Git commit ID as HEAD.
+Batch items accept the optional boolean `check_paths` and string `expect_head`.
+Apply these flags to files and revisions that should already be ready when you submit.
+A failed check on a new request prints a reason and takes no queue place.
+An identical stable-key retry keeps the original reservation.
+The helper repeats the checks immediately before spawning the command.
+A launch refusal releases the slot, records `launch_preflight_failed` with the reason in `inspect`, and sends the ordinary completion notice with exit 126.
+
 Use optional `--intent required` for work that must pass or `--intent diagnostic` for diagnostic runs including expected red controls.
 When deliberately repeating a terminal unsuccessful or canceled reservation, use a new key and pass its exact ID as `--retry-of REQUEST_ID`, with an optional `--retry-reason "short reason"`.
 The predecessor must belong to the same checkout and workload family.
