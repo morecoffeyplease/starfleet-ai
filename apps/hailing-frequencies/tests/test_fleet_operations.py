@@ -23,7 +23,16 @@ class FleetOperationsTest(unittest.TestCase):
                                                    "CODEX_THREAD_ID": self.owner["session"]})
         self.environment.start()
         self.addCleanup(self.environment.stop)
-        self.cmux = SimpleNamespace(binding=self.bind, command=self.send)
+        self.record = {"startedAt": 10, "pid": 20, "pidStartSeconds": 30, "pidStartMicroseconds": 40}
+        self.processes = {20: (1, b"codex", 30, 40)}
+        process_reader = patch("claude_inbox_wake._process_reader", return_value=self.processes.get)
+        process_reader.start()
+        self.addCleanup(process_reader.stop)
+        caller_pid = patch("os.getppid", return_value=20)
+        self.caller_pid = caller_pid.start()
+        self.addCleanup(caller_pid.stop)
+        self.cmux = SimpleNamespace(binding=self.bind, command=self.send,
+                                    native_process_snapshot=self.native_process_snapshot)
         self.app = SimpleNamespace(directory=self.directory, config=lambda: self.config,
                                    locked=contextlib.nullcontext, clock=lambda: self.now, cmux=self.cmux)
         self.config = {"targets": [self.owner], "coordinator": self.owner["session"], "interval": 30}
@@ -42,12 +51,17 @@ class FleetOperationsTest(unittest.TestCase):
         if not self.bound:
             raise ValueError("Exact route unavailable")
 
+    def native_process_snapshot(self, owner):
+        self.assertEqual(owner, self.owner)
+        return self.record, {owner["session"]: self.record}
+
     def send(self, agent, message, surface, separator, body):
         self.assertEqual((agent, message, surface, separator), ("agent", "message", self.owner["surface"], "--"))
         self.messages.append(body)
         if self.uncertain:
             raise OSError("lost response")
-        return {"id": self.id_string(), "recipient_surface_id": surface, "state": "queued"}
+        return {"id": self.id_string(), "recipient_surface_id": surface,
+                "recipient_workspace_id": self.owner["workspace"], "state": "queued"}
 
     def tick(self, free, *, send=True, only_sessions=None):
         self.now += 30
@@ -88,6 +102,44 @@ class FleetOperationsTest(unittest.TestCase):
         self.assertEqual([row["verdict"] for row in result["resources"]],
                          ["unresolved", "unresolved", "orphan", "unresolved"])
         self.assertEqual(list(self.directory.iterdir()), [path])
+
+    def test_notify_reports_only_confirmed_orphans_and_preserves_receipts(self):
+        now = {"kind": "fixture", "resources": [
+            {"id": "live", "started_at": 10, "verdict": "protected", "reason": "owner_observed_present"},
+            {"id": "unknown", "started_at": 10, "verdict": "unresolved", "reason": "insufficient_ownership_evidence"},
+            {"id": "gone", "started_at": 10, "verdict": "orphan", "reason": "worktree_missing"},
+        ]}
+        with patch.object(fleet, "resource_inventory", return_value=now):
+            for resource in ("live", "unknown", "absent"):
+                with self.assertRaises(ValueError):
+                    fleet.notify_resource(self.app, self.directory / "unused", resource)
+            self.assertEqual(list(self.directory.iterdir()), [])
+            with patch.dict(os.environ, {"CMUX_SURFACE_ID": self.id_string()}):
+                with self.assertRaises(ValueError):
+                    fleet.notify_resource(self.app, self.directory / "unused", "gone")
+            self.processes[21] = (1, b"codex", 31, 41)
+            self.caller_pid.return_value = 21
+            with self.assertRaisesRegex(ValueError, "Native Codex caller process differs"):
+                fleet.notify_resource(self.app, self.directory / "unused", "gone")
+            self.assertEqual(self.messages, [])
+            self.assertEqual(list(self.directory.iterdir()), [])
+            self.caller_pid.return_value = 20
+            self.assertEqual(fleet.notify_resource(self.app, self.directory / "unused", "gone")["delivery"],
+                             "queued")
+            self.assertIn("worktree_missing", self.messages[0])
+            now["resources"][2]["started_at"] = 10.0
+            self.assertTrue(fleet.notify_resource(self.app, self.directory / "unused", "gone")["duplicate"])
+            self.assertEqual(len(self.messages), 1)
+            now["resources"][2]["started_at"] = 20
+            self.uncertain = True
+            self.assertEqual(fleet.notify_resource(self.app, self.directory / "unused", "gone")["delivery"],
+                             "uncertain")
+            self.uncertain = False
+            repeat = fleet.notify_resource(self.app, self.directory / "unused", "gone")
+            self.assertEqual(repeat["delivery"], "uncertain")
+            self.assertTrue(repeat["duplicate"])
+            self.assertIn("Inspect the exact coordinator inbox", repeat["next_action"])
+            self.assertEqual(len(self.messages), 2)
 
     def test_threshold_and_recovery(self):
         fleet.configure(self.app, self.directory, fleet.DEFAULT_THRESHOLD_GB)
