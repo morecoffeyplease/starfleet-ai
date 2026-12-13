@@ -32,6 +32,15 @@ Use the approved mission, next action, and holds throughout the handoff.
 
 For an approved move that keeps the native session ID, follow [Move a live Claude or Codex session to another worktree](https://github.com/morecoffeyplease/starfleet-ai/blob/main/apps/replicator/relocate-session.md).
 
+### Prepare a handoff after a quota wake
+
+Receive the exact owner's wake and follow the [Claude quota watch checks](https://github.com/morecoffeyplease/starfleet-ai/blob/main/apps/hailing-frequencies/temporal-beacon.md#watch-claude-code-weekly-quota) to confirm the threshold against a later local observation.
+If the reading still calls for a handoff, use the [outgoing owner checklist](#outgoing-owner) to prepare it at a safe boundary.
+Keep active jobs, pending receipts, and watch ownership in the checkpoint so the successor can avoid duplicate work and watches.
+The quota receipt is evidence for considering a manual handoff.
+Get the operator's specific approval for the successor and the work it will take over before opening or replacing a session or transferring ownership.
+Use `replicator guide --print` in the supported handoff flow.
+
 ## Notify the outgoing owner
 
 If you are initiating the authorized handoff, send this alert to the exact outgoing session through native CMUX agent messaging.
