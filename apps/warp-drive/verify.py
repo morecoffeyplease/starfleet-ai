@@ -4488,6 +4488,27 @@ def test_cpu_attribution(temp):
         check(warp_drive.attribution_status(db, at + 271)["state"] == "stale", "old split was not expired")
 
 
+def wrong_head_diagnostics(refusal, worktree):
+    lines = [f"Wrong-head preflight refusal (exit {refusal.returncode}): {refusal.stderr.strip()[:800]!r}"]
+    for args in (("--show-toplevel",), ("--verify", "HEAD")):
+        started = time.monotonic()
+        try:
+            result = subprocess.run(
+                ["/usr/bin/git", "rev-parse", *args], cwd=worktree,
+                env={"PATH": os.defpath, "LC_ALL": "C"}, stdin=subprocess.DEVNULL,
+                capture_output=True, encoding="utf-8", errors="replace",
+                timeout=warp_drive.PREFLIGHT_TIMEOUT_SECONDS,
+            )
+            detail = (f"exit {result.returncode}, stdout={result.stdout.strip()[:400]!r}, "
+                      f"stderr={result.stderr.strip()[:400]!r}")
+        except subprocess.TimeoutExpired:
+            detail = f"timed out after {warp_drive.PREFLIGHT_TIMEOUT_SECONDS}s"
+        except OSError as exc:
+            detail = f"could not run: {str(exc)[:400]}"
+        lines.append(f"Post-failure git rev-parse {' '.join(args)} ({time.monotonic() - started:.3f}s): {detail}")
+    return "\n".join(lines)
+
+
 def test_builtin_preflight(temp):
     worktree = temp / "preflight-worktree"
     worktree.mkdir()
@@ -4537,9 +4558,9 @@ def test_builtin_preflight(temp):
     check("Shell syntax check failed" in submit("malformed", "/bin/sh", script.name,
                                                 options=checked, ok=False).stderr,
           "invalid shell script did not produce a parse refusal")
-    check("Git HEAD mismatch" in submit("wrong-head", "/bin/true",
-                                        options=("--expect-head", "0" * len(head)), ok=False).stderr,
-          "wrong head did not fail preflight")
+    wrong_head = submit("wrong-head", "/bin/true", options=("--expect-head", "0" * len(head)), ok=False)
+    if "Git HEAD mismatch" not in wrong_head.stderr:
+        raise AssertionError(wrong_head_diagnostics(wrong_head, worktree))
     with contextlib.closing(warp_drive.connect(state)) as db:
         check(db.execute("SELECT COUNT(*) FROM reservations").fetchone()[0] == 0,
               "preflight refusals acquired a queue place")
