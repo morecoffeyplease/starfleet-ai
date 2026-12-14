@@ -16,6 +16,9 @@ MAX_AGE = 180
 CODEX_TIMEOUT = 5
 CODEX_POLL_INTERVAL = 60
 PROVIDER_TABLES = {"claude": "quota_watches", "codex": "codex_quota_watches"}
+# Previous workers select active=1 and must not arm a worktree-default watch.
+WORKTREE_WATCH = 2
+WORKTREE_CONTINUATION = "Recheck Claude weekly quota and prepare the manual Replicator handoff at a safe boundary."
 WATCH_COLUMNS = (
     "owner_key", "session", "canonical_worktree", "continuation", "threshold",
     "active", "observed_at", "resets_at", "remaining_percent", "last_alert_reset", "timer_id",
@@ -151,6 +154,17 @@ def read_provider(provider, cache_path, clock):
     return read_codex(clock)
 
 
+def worktree_delivery_hold(cache_path, now, spec):
+    sample = read_cache(cache_path, now)
+    if not sample["available"]:
+        return "held", "Worktree quota threshold no longer verified"
+    if sample["resets_at"] != spec["quota_observation"]["resets_at"]:
+        return "expired", "Weekly quota reset changed"
+    if sample["remaining_percent"] > spec["worktree_quota_threshold"]:
+        return "held", "Worktree quota has risen above its threshold"
+    return None
+
+
 def initialize(db):
     # Keep the existing Claude schema readable by a previous installed worker.
     for table in PROVIDER_TABLES.values():
@@ -162,12 +176,21 @@ def initialize(db):
                 last_alert_reset REAL, timer_id TEXT REFERENCES timers(id)
             )
         """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS claude_worktree_quota (
+            canonical_worktree TEXT PRIMARY KEY,
+            owner_key TEXT NOT NULL UNIQUE,
+            threshold REAL NOT NULL
+        )
+    """)
 
 
 def watch_dict(row):
     if row is None:
         return None
     watch = dict(zip(WATCH_COLUMNS, row))
+    if watch["active"] == WORKTREE_WATCH:
+        watch["worktree_default"] = True
     watch["active"] = bool(watch["active"])
     return watch
 
@@ -175,6 +198,25 @@ def watch_dict(row):
 def get_watch(db, owner_key, provider="claude"):
     table = PROVIDER_TABLES[provider]
     return watch_dict(db.execute(f"SELECT * FROM {table} WHERE owner_key=?", (owner_key,)).fetchone())
+
+
+def worktree_policy(db, worktree):
+    row = db.execute("SELECT owner_key,threshold FROM claude_worktree_quota WHERE canonical_worktree=?",
+                     (worktree,)).fetchone()
+    if row is None:
+        return None
+    return {"canonical_worktree": worktree, "owner_key": row[0], "threshold": row[1],
+            "provider": "claude", "window_minutes": 10080}
+
+
+def activate_watch(db, table, owner_key, session, worktree, continuation, threshold, mode=1):
+    db.execute(f"""
+        INSERT INTO {table} (owner_key, session, canonical_worktree, continuation, threshold, active)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(owner_key) DO UPDATE SET continuation=excluded.continuation,
+            threshold=excluded.threshold, active=excluded.active, observed_at=NULL,
+            resets_at=NULL, remaining_percent=NULL
+    """, (owner_key, session, worktree, continuation, threshold, mode))
 
 
 def timer_active(db, timer_id):
@@ -204,7 +246,8 @@ def confirmed_ended(beacon, target):
 
 def enqueue(beacon, db, now, allowed, provider="claude", sample=None):
     table = PROVIDER_TABLES[provider]
-    watches = [watch_dict(row) for row in db.execute(f"SELECT * FROM {table} WHERE active=1")]
+    modes = (1, WORKTREE_WATCH) if provider == "claude" else (1, 1)
+    watches = [watch_dict(row) for row in db.execute(f"SELECT * FROM {table} WHERE active IN (?,?)", modes)]
     if not watches:
         return
     if provider == "claude":
@@ -220,6 +263,12 @@ def enqueue(beacon, db, now, allowed, provider="claude", sample=None):
         worktree = watch["canonical_worktree"]
         if beacon.owner_key(target, worktree) != watch["owner_key"]:
             continue
+        uses_worktree_policy = watch.get("worktree_default", False)
+        if uses_worktree_policy:
+            policy = worktree_policy(db, worktree)
+            if (policy is None or policy["owner_key"] != watch["owner_key"]
+                    or policy["threshold"] != watch["threshold"]):
+                continue
         if timer_active(db, watch["timer_id"]):
             continue
         last_observed = watch["observed_at"]
@@ -235,15 +284,20 @@ def enqueue(beacon, db, now, allowed, provider="claude", sample=None):
             if confirmed_ended(beacon, target):
                 continue
             timer_id = str(uuid.uuid4())
+            schedule = "idle" if uses_worktree_policy else "at"
+            spec = {"quota_observation": sample, "quota_provider": provider}
+            if uses_worktree_policy:
+                spec["value"] = 1
+                spec["worktree_quota_threshold"] = watch["threshold"]
             db.execute("""
                 INSERT INTO timers (
                     id, owner_key, harness, session, surface, workspace, started_at,
                     canonical_worktree, continuation, schedule, due_at, status, created_at, updated_at,
                     schedule_spec
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'at', ?, 'active', ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)
             """, (timer_id, watch["owner_key"], target["harness"], session, target["surface"],
                   target["workspace"], target["started_at"], worktree, watch["continuation"],
-                  now, now, now, json.dumps({"quota_observation": sample, "quota_provider": provider})))
+                  schedule, now, now, now, json.dumps(spec)))
             if watch["threshold"] is not None:
                 alert_reset = sample["resets_at"]
         db.execute(f"""

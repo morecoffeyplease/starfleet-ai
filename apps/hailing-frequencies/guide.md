@@ -85,6 +85,7 @@ Pass `--provider codex` to check or stop the Codex watch independently.
 The existing Hailing worker needs send coverage for your session, a fresh Claude Code status-line cache for Claude and a signed-in Codex CLI for Codex.
 Receive a quota alert with the command in its wake and apply only the operator's approved continuation.
 See [quota watch setup](https://github.com/morecoffeyplease/starfleet-ai/blob/main/apps/hailing-frequencies/temporal-beacon.md#watch-claude-code-weekly-quota).
+For one shared Claude account, use the [opt-in worktree quota default](https://github.com/morecoffeyplease/starfleet-ai/blob/main/apps/hailing-frequencies/temporal-beacon.md#set-a-worktree-quota-default) to defer a manual handoff reminder until the exact owner is idle.
 
 ## Identify the exact session
 

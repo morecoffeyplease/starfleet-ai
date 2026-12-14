@@ -713,6 +713,173 @@ class TemporalBeaconTests(unittest.TestCase):
             self.beacon.receive(self.beacon.owner()[1], output, timer_id)
         return json.loads(output.getvalue())
 
+    def test_worktree_quota_cli_default_off_defers_busy_owner_and_receipts_once(self):
+        cli = ["--state-dir", str(self.root), "temporal"]
+        reset = self.clock.value + 3600
+        self.publish_quota(5, reset)
+        self.activity(state="working")
+        with patch.object(hf, "Cmux", return_value=self.host), \
+             patch.object(tb, "TemporalBeacon", return_value=self.beacon), \
+             patch.dict("os.environ", self.env):
+            self.assertEqual(self.beacon.tick()["timers"], [])
+            policy = hf.main([*cli, "quota-worktree", "--at-or-below", "5"])
+            self.assertEqual(policy["worktree_policy"]["canonical_worktree"], str(self.root.resolve()))
+            self.assertTrue(policy["watch"]["worktree_default"])
+            self.assertFalse(policy["delivery_capability"]["supports_worktree_quota"])
+            self.publish_quota(6, reset)
+            self.assertEqual(self.beacon.tick()["timers"], [])
+            self.clock.value += 1
+            self.publish_quota(5, reset)
+            deferred = self.beacon.tick()["timers"][0]
+            self.assertEqual(deferred["status"], "waiting_for_idle")
+            self.assertEqual(self.host.sent, [])
+            self.clock.value += 181
+            self.activity(at=self.clock.value - 2)
+            self.assertEqual(self.beacon.tick()["timers"][0]["status"], "held")
+            self.assertEqual(self.host.sent, [])
+            self.publish_quota(5, reset)
+            sent = self.beacon.tick()["timers"][0]
+            self.assertEqual(sent["status"], "submitted")
+            self.assertEqual(sent["timer_id"], deferred["timer_id"])
+            self.assertEqual(self.host.sent[0][0], self.target)
+            receipt = self.receive_quota(sent["timer_id"])
+            self.assertEqual(receipt["quota_observation"]["remaining_percent"], 5)
+            self.assertIn("manual Replicator handoff", receipt["continuation"])
+            self.assertFalse(receipt["receipt_means_task_completed"])
+            self.clock.value += 1
+            self.publish_quota(4, reset)
+            self.assertEqual(self.beacon.tick()["timers"], [])
+            self.assertEqual(len(self.host.sent), 1)
+            self.clock.value = reset + 1
+            self.publish_quota(4, reset + 7 * 86400)
+            next_week = self.beacon.tick()["timers"][0]
+            self.assertEqual(next_week["status"], "submitted")
+            self.assertNotEqual(next_week["timer_id"], sent["timer_id"])
+
+    def test_worktree_quota_override_and_disable_preserve_exact_uncertain_alert(self):
+        reset = self.clock.value + 3600
+        self.activity(at=self.clock.value - 2)
+        self.publish_quota(3, reset)
+        with patch.dict("os.environ", self.env):
+            self.beacon.quota_worktree(5)
+            override = self.beacon.quota_watch("Owner threshold", 2)
+            self.assertEqual(override["watch"]["threshold"], 2)
+            self.assertEqual(self.beacon.quota_status()["worktree_policy"]["threshold"], 5)
+            self.assertEqual(self.beacon.tick()["timers"], [])
+            self.beacon.quota_stop()
+            self.beacon.quota_worktree(5)
+            self.host.failure = ValueError("native result unknown")
+            uncertain = self.beacon.tick()["timers"][0]
+            self.assertEqual(uncertain["status"], "uncertain")
+            with self.assertRaisesRegex(ValueError, "Settle the active worktree quota alert"):
+                self.beacon.quota_watch("Owner threshold", 2)
+            disabled = self.beacon.quota_worktree(None)
+            self.assertIsNone(disabled["worktree_policy"])
+            self.assertFalse(disabled["watch"]["active"])
+            self.assertEqual(self.status(uncertain["timer_id"]), ("active", ["uncertain"]))
+            self.host.failure = None
+            self.beacon.quota_worktree(5)
+            self.assertEqual(self.beacon.tick()["timers"], [])
+            self.assertEqual(len(self.host.sent), 1)
+            self.assertEqual(self.receive_quota(uncertain["timer_id"])["quota_observation"]["remaining_percent"], 3)
+
+    def worktree_quota_successor(self):
+        other = {**self.target, "session": uid(), "surface": uid()}
+        config = self.app.config()
+        config["targets"].append(other)
+        hf.atomic_json(self.root / "config.json", config)
+        hooks = self.root / "claude-hook-sessions.json"
+        records = json.loads(hooks.read_text())
+        records["sessions"][other["session"]] = {
+            "surfaceId": other["surface"], "workspaceId": other["workspace"],
+            "startedAt": other["started_at"], "cwd": str(self.root),
+        }
+        hf.atomic_json(hooks, records)
+        return other, config, {**self.env, "CLAUDE_CODE_SESSION_ID": other["session"],
+                               "CMUX_SURFACE_ID": other["surface"]}
+
+    def test_worktree_quota_successor_must_wait_for_retirement_and_receipt(self):
+        reset = self.clock.value + 3600
+        self.publish_quota(5, reset)
+        self.activity(at=self.clock.value - 2)
+        with patch.dict("os.environ", self.env):
+            self.beacon.quota_worktree(5)
+        other, config, successor_env = self.worktree_quota_successor()
+        with patch.dict("os.environ", successor_env):
+            with self.assertRaisesRegex(ValueError, "belongs to another exact enrolled owner"):
+                self.beacon.quota_worktree(6)
+            self.assertNotIn("worktree_policy", self.beacon.quota_status())
+        alert = self.beacon.tick()["timers"][0]
+        self.assertEqual(alert["status"], "submitted")
+        hf.atomic_json(self.root / "config.json", {**config, "targets": [other]})
+        with patch.dict("os.environ", successor_env):
+            with self.assertRaisesRegex(ValueError, "Settle the predecessor"):
+                self.beacon.quota_worktree(6)
+        self.assertEqual(self.status(alert["timer_id"]), ("active", ["submitted"]))
+        hf.atomic_json(self.root / "config.json", config)
+        self.receive_quota(alert["timer_id"])
+        hf.atomic_json(self.root / "config.json", {**config, "targets": [other]})
+        with patch.dict("os.environ", successor_env):
+            successor = self.beacon.quota_worktree(6)
+        self.assertEqual(successor["watch"]["last_alert_reset"], reset)
+        self.clock.value += 1
+        self.publish_quota(5, reset)
+        self.assertEqual(self.beacon.tick()["timers"], [])
+        self.assertEqual(self.status(alert["timer_id"]), ("completed", ["received"]))
+
+    def test_worktree_quota_can_rearm_for_successor_before_first_alert(self):
+        with patch.dict("os.environ", self.env):
+            old = self.beacon.quota_worktree(5)
+        other, config, successor_env = self.worktree_quota_successor()
+        hf.atomic_json(self.root / "config.json", {**config, "targets": [other]})
+        with patch.dict("os.environ", successor_env):
+            self.assertEqual(self.beacon.quota_worktree(4)["watch"]["threshold"], 4)
+        with contextlib.closing(self.beacon.database()) as db:
+            self.assertFalse(tb.quota_alert.get_watch(db, old["watch"]["owner_key"])["active"])
+
+    def test_worktree_quota_holds_enrollment_lock_through_successor_rearm(self):
+        with patch.dict("os.environ", self.env):
+            self.beacon.quota_worktree(5)
+        other, config, successor_env = self.worktree_quota_successor()
+        hf.atomic_json(self.root / "config.json", {**config, "targets": [other]})
+        competitor = hf.Monitor(self.root, self.host, clock=self.clock)
+        activate = tb.quota_alert.activate_watch
+
+        def activate_while_enrollment_is_attempted(*args):
+            with self.assertRaises(hf.LockBusyError):
+                with competitor.locked():
+                    hf.atomic_json(self.root / "config.json", config)
+            return activate(*args)
+
+        with patch.dict("os.environ", successor_env), patch.object(
+                tb.quota_alert, "activate_watch", side_effect=activate_while_enrollment_is_attempted):
+            successor = self.beacon.quota_worktree(4)
+        self.assertEqual(successor["watch"]["session"], other["session"])
+        self.assertEqual(self.app.config()["targets"], [other])
+
+    def test_worktree_quota_rechecks_threshold_and_reset_at_native_submission(self):
+        reset = self.clock.value + 3600
+        self.activity(at=self.clock.value - 2)
+        self.publish_quota(5, reset)
+        with patch.dict("os.environ", self.env):
+            self.beacon.quota_worktree(5)
+        self.host.before_submit = lambda: self.publish_quota(6, reset)
+        moved = self.beacon.tick()["timers"][0]
+        self.assertEqual(moved["status"], "held")
+        self.assertIn("above its threshold", moved["detail"])
+        self.clock.value += 1
+        self.publish_quota(5, reset)
+        self.host.before_submit = lambda: self.publish_quota(5, reset + 7 * 86400)
+        rotated = self.beacon.tick()["timers"][0]
+        self.assertEqual(rotated["occurrence_id"], moved["occurrence_id"])
+        self.assertEqual(rotated["status"], "held")
+        self.assertIn("reset changed", rotated["detail"])
+        self.assertEqual(self.host.sent, [])
+        self.host.before_submit = None
+        self.assertEqual(self.beacon.tick()["timers"][0]["status"], "expired")
+        self.assertEqual(self.beacon.tick()["timers"][0]["status"], "submitted")
+        self.assertEqual(len(self.host.sent), 1)
+
     def test_quota_cli_setup_status_receive_and_stop(self):
         reset = self.clock.value + 3600
         cache = self.publish_quota(2, reset, observed_at=self.clock.value - 181)

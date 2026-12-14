@@ -228,6 +228,34 @@ If coverage is still needed after the handoff, settle the predecessor's watch an
 
 Use the [manual Replicator checklist](https://github.com/morecoffeyplease/starfleet-ai/blob/main/apps/replicator/guide.md#prepare-a-handoff-after-a-quota-wake) if a current threshold reading calls for a handoff.
 
+### Set a worktree quota default
+
+The worktree default starts disabled.
+Use it only in a Hailing instance where every writer of the shared Claude statusline cache uses the same Claude account.
+The cache has no account identifier, and mixed-account writers are unsupported.
+Each opted-in worktree uses the same seven-day allowance and can set its own remaining-percentage threshold.
+
+From the exact enrolled Claude owner in the canonical worktree, run:
+
+```sh
+temporal-beacon quota-worktree --at-or-below 5
+temporal-beacon quota-status --provider claude
+```
+
+The command binds the worktree default to this enrollment and leaves other worktrees disabled.
+An explicit `quota-watch` on the same owner takes precedence, with a single alert ledger for the default and the override.
+Settle an outstanding default alert before switching to an explicit watch.
+After stopping an override, rerun `quota-worktree --at-or-below PERCENT` to arm the default.
+Check that `delivery_capability.currently_covered` is true and the running worker advertises `supports_worktree_quota`.
+
+The default records the threshold observation and waits for the exact owner to become idle before submitting the wake.
+The worker rechecks the same weekly reset and a valid threshold reading at delivery.
+After receipt, follow the manual handoff checklist and get approval for the exact successor before transferring work.
+Before releasing this worktree, remove the policy with `temporal-beacon quota-worktree --disable`.
+This stops a default watch and preserves already submitted or uncertain occurrences and any explicit watch.
+The successor can explicitly set its own threshold after the previous exact enrollment has retired and any previous alert has settled.
+This preserves the previous reset's alert history without moving any outstanding receipt.
+
 ## Watch Codex weekly quota
 
 From your exact enrolled session, set a Codex threshold, for example:
