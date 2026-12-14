@@ -31,6 +31,7 @@ DEFAULT_HAILING_STATE = Path.home() / ".local/state/starfleet-ai/hailing-frequen
 HELPER_HEARTBEAT_SECONDS = 10
 HELPER_STALE_SECONDS = 30
 PREFLIGHT_TIMEOUT_SECONDS = 2
+PREFLIGHT_GIT_ROOT_TIMEOUT_SECONDS = 5
 STARFLEET_DIAGNOSTIC_LIMIT = 256 * 1024
 SCHEDULER_INTERVAL_SECONDS = 2
 ATTRIBUTION_INTERVAL_SECONDS = 30
@@ -338,13 +339,13 @@ def cpu_profile_name(value):
     return value
 
 
-def preflight_probe(command, cwd, failure):
+def preflight_probe(command, cwd, failure, *, timeout=PREFLIGHT_TIMEOUT_SECONDS):
     # Omit user-controlled Git and shell startup settings.
     try:
         result = subprocess.run(
             command, cwd=cwd, env={"PATH": os.defpath, "LC_ALL": "C"},
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            encoding="utf-8", errors="replace", timeout=PREFLIGHT_TIMEOUT_SECONDS,
+            encoding="utf-8", errors="replace", timeout=timeout,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise WarpError(f"{failure}: {exc}") from exc
@@ -377,7 +378,8 @@ def check_preflight(preflight, cwd, command):
         # Prevent Git from finding a parent checkout after this worktree disappears.
         git = ["/usr/bin/git", "rev-parse"]
         top_level = preflight_probe([*git, "--show-toplevel"], cwd,
-                                    "Cannot locate the requested Git worktree")
+                                    "Cannot locate the requested Git worktree",
+                                    timeout=PREFLIGHT_GIT_ROOT_TIMEOUT_SECONDS)
         require(Path(top_level).resolve() == worktree, f"Expected a Git worktree root at {cwd}")
         actual = preflight_probe([*git, "--verify", "HEAD"], cwd, "Cannot resolve the worktree's Git HEAD")
         require(actual == expected, f"Git HEAD mismatch: expected {expected}, found {actual}")
