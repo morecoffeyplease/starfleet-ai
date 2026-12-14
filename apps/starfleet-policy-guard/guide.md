@@ -236,6 +236,121 @@ For a repair requiring approval under existing policy, set `approval_required` t
 The validator requires the reference but does not authenticate its author or infer whether approval was required.
 Keep stop and no-work outcomes in the existing brief or tracker instead of publishing them as an accepted repair batch.
 
+### Version 2 scope decisions
+
+Version 2 keeps scope decisions in the existing per-PR attestation and covered ready and merge checks.
+A version 2 publication marks only its exact PR binding, and that binding cannot downgrade.
+Publishing version 2 for one PR does not adopt version 2 for the whole seat.
+An existing version 1 PR keeps its current checks until that exact PR publishes version 2.
+Seat-wide adoption does not retroactively change the scope policy for PR URLs already registered on the seat.
+
+To adopt version 2 for new PRs on one durable seat, run the command below from the exact current Claude or Codex seat owner using the immutable runtime recorded for that seat.
+The command requires no PR and creates no dummy PR.
+It snapshots the seat's currently registered PR URLs into the compatibility list and returns the policy readback.
+
+```sh
+python3 /path/to/installed/runtime/lane.py --seat-id SEAT_ID adopt-scope-decisions-v2
+python3 /path/to/installed/runtime/lane.py --seat-id SEAT_ID status
+```
+
+Each PR URL in the adoption snapshot keeps its existing checks until that exact PR publishes its own version 2 attestation.
+Any PR URL first bound after adoption requires version 2 immediately, including when a new checkout or later attachment creates that binding.
+The policy cannot be downgraded, and updating the installed source alone does not enable version 2.
+
+Use an empty `findings` list to declare that no work is proposed for deferral or split out.
+This no-deferral path needs no Discord conversation or Discord credentials.
+After completing work the operator chose to keep here, a final assessment may retain `conversation_ref` and `decision_record`, which the renderer labels as past decision history.
+For a deferral-only decision, use `stage: "scope_assessment"` without a repair batch or implementation dispatch.
+That stage requires a current clean candidate report before it can be published.
+Use `attestation-render --proposal-only` to prepare the PM-readable proposal before the final report exists.
+That preparation output cannot be published.
+
+Add `scope_assessment` to the existing `guidance_attestation` object.
+Keep the attestation's existing prerequisite, reread, evidence, scope and hold fields.
+
+```json
+{
+  "version": 2,
+  "stage": "scope_assessment",
+  "scope_assessment": {
+    "version": 1,
+    "conversation_ref": null,
+    "decision_record": null,
+    "findings": [
+      {
+        "finding_ref": "https://github.com/OWNER/REPO/issues/123#finding-2",
+        "disposition": "defer",
+        "unfinished": "Offline export stays unfinished.",
+        "affected": "People working without a network connection cannot export their results.",
+        "why_it_matters": "They cannot complete the export task while disconnected.",
+        "severity": 3,
+        "severity_reason": "It blocks one user group while the main online path still works.",
+        "engineering_evidence_ref": "https://github.com/OWNER/REPO/pull/123#issuecomment-88",
+        "decision": null
+      }
+    ]
+  }
+}
+```
+
+Each finding describes the unfinished work, affected people, user impact, severity from 1 to 5 with a plain-language reason, and its separate engineering evidence reference.
+The renderer exposes the PM-readable proposal as `scope_proposal` in `attestation-render --format json` output.
+Run the current owner's installed Policy Guard CLI with the existing evidence packet to render it.
+
+```sh
+python3 /path/to/installed/runtime/lane.py --cwd /product/worktree attestation-render \
+  --evidence /private/delivery-evidence.json --stage scope-assessment --format json
+```
+
+Ask the operator about each PM-readable deferral or split in the owning conversation before treating it as agreed or filing follow-up work.
+For a new conversation, use the existing operator-contact workflow and include the rendered PM-readable proposal.
+The proposal suggests keeping the work in this PR, moving it to a new PR, putting it on the roadmap, or accepting the risk without scheduling work.
+It does not require an exact reply format.
+
+After the operator decides, update the existing issue or roadmap through the normal workflow as directed.
+Then record the decision in the same scope assessment with the operator's conversation reference and one short manual statement.
+The statement should name the decision and any applicable follow-up or accepted risk.
+Each finding's `decision` must be `keep here`, `new PR`, `roadmap`, or `accept risk`.
+The statement and conversation reference are agent-supplied records, not authenticated evidence.
+Policy Guard does not read Discord messages, fetch GitHub issue records, or check roadmap membership for these scope decisions.
+
+For example, a completed assessment can record a roadmap choice and the follow-up in one short statement.
+
+```json
+{
+  "version": 1,
+  "conversation_ref": "https://discord.com/channels/GUILD/THREAD",
+  "decision_record": "Operator chose roadmap; follow-up: https://github.com/OWNER/REPO/issues/124; offline export remains unavailable until delivery.",
+  "findings": [
+    {
+      "finding_ref": "https://github.com/OWNER/REPO/issues/123#finding-2",
+      "disposition": "defer",
+      "unfinished": "Offline export stays unfinished.",
+      "affected": "People working without a network connection cannot export their results.",
+      "why_it_matters": "They cannot complete the export task while disconnected.",
+      "severity": 3,
+      "severity_reason": "The main online path remains available.",
+      "engineering_evidence_ref": "https://github.com/OWNER/REPO/pull/123#issuecomment-88",
+      "decision": "roadmap"
+    }
+  ]
+}
+```
+
+A declared item can be published while its decision record is pending, but covered ready and merge actions remain held until all decisions, the conversation reference and the manual statement are present.
+A `keep here` decision keeps the item in this PR and holds ready and merge until the work is complete and the current assessment and report are updated.
+For a mixed repair batch, `scope_assessment.findings` must match every `defer` and `split out` item in `repair_assessment` and no other item.
+A pending split must keep `approval_required: false` and `approval_evidence_ref: null`.
+Policy Guard refuses to render or start-check a repair batch while a declared split has no completed manual record.
+A completed split requires the existing approval fields in the repair assessment.
+A `keep here` decision conflicts with a `split out` repair instruction, so keep the work in this PR and remove the split from the batch before rendering it again.
+After recording the decision, update the packet, render and publish a new PR attestation, then run `attestation-start-check` again.
+
+The assessment covers only the items it currently declares.
+Policy Guard does not automatically carry an item forward when a replacement assessment omits it or when work passes to a successor.
+The agent remains responsible for preserving earlier obligations across replacements and handoffs.
+Version 1 publications and existing version 2 assessment records remain readable for compatibility.
+
 ### Starfleet handoff acceptance
 
 For `github.com/morecoffeyplease/starfleet-ai`, record concise successor acceptance in the existing evidence packet after the supported owner rebind.

@@ -966,6 +966,193 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, '')
 
+    def test_version_two_scope_assessment_renders_pm_proposal_and_manual_decision_record(self):
+        record = self.guidance_attestation('opening')
+        record['version'] = 2
+        record['stage'] = 'scope_assessment'
+        record['scope_assessment'] = {
+            'version': 1,
+            'conversation_ref': None,
+            'decision_record': None,
+            'findings': [{
+                'finding_ref': 'https://github.com/example/repo/issues/37#finding-1',
+                'disposition': 'defer',
+                'unfinished': 'The report export will stay unavailable from the current PR.',
+                'affected': 'Customers who need a downloadable report cannot finish this task here.',
+                'why_it_matters': 'Those customers must copy the information by hand.',
+                'severity': 4,
+                'severity_reason': 'This blocks a common workflow for people who need the report.',
+                'engineering_evidence_ref': 'https://github.com/example/repo/pull/1#issuecomment-8',
+                'decision': None,
+            }],
+        }
+        packet = {'guidance_attestation': record}
+        validated = delivery.guidance_attestation(packet, self.root, self.url, 'scope_assessment')
+        self.assertEqual(validated['version'], 2)
+        proposal_draft = delivery.render_guidance_attestation(
+            packet, self.root, self.url, 'scope_assessment', proposal_only=True)
+        self.assertIn('Proposal preparation only', proposal_draft['body'])
+        self.assertNotIn('Current report: clean candidate', proposal_draft['body'])
+        report = {'snapshot': {'clean': True, 'head': 'a' * 40},
+                  'items': [{'id': 'local-verification', 'status': 'satisfied'}]}
+        rendered = delivery.render_guidance_attestation(
+            packet, self.root, self.url, 'scope_assessment', report=report)
+        proposal = rendered['scope_proposal']
+        self.assertIn('Severity: 4/5. This blocks a common workflow', proposal)
+        self.assertIn('Who is affected: Customers who need a downloadable report', proposal)
+        self.assertIn('What would you like to do with this work', proposal)
+        self.assertIn('Please include any follow-up or accepted risk', proposal)
+        self.assertNotIn('DECISION: APPROVED', proposal)
+        self.assertNotIn('sha256', proposal.casefold())
+        self.assertLessEqual(len(proposal), 1700)
+        self.assertIn('Decision status: Awaiting a manual operator decision record', rendered['body'])
+        self.assertIn('## Engineering evidence', rendered['body'])
+
+        assessment = record['scope_assessment']
+        assessment['conversation_ref'] = 'https://discord.com/channels/101/202'
+        assessment['decision_record'] = 'Operator chose a new PR; follow-up: https://github.com/example/repo/issues/38.'
+        assessment['findings'][0]['decision'] = 'new PR'
+        self.assertTrue(delivery.guidance_attestation(packet, self.root, self.url, 'scope_assessment'))
+        completed = delivery.render_guidance_attestation(
+            packet, self.root, self.url, 'scope_assessment', report=report)
+        self.assertIn('Conversation: https://discord.com/channels/101/202', completed['body'])
+        self.assertIn('Manual decision record: Operator chose a new PR;', completed['body'])
+
+    def test_version_two_scope_assessment_declares_clean_path_and_matches_mixed_repair_deferrals(self):
+        record = self.guidance_attestation('opening')
+        record['version'] = 2
+        record['scope_assessment'] = {
+            'version': 1, 'conversation_ref': None, 'decision_record': None, 'findings': []}
+        self.assertTrue(delivery.guidance_attestation(
+            {'guidance_attestation': record}, self.root, self.url, 'opening'))
+
+        record['stage'] = 'repair_batch'
+        record.update(accepted_batch_ref='https://github.com/example/repo/issues/37#accepted-batch-2',
+                      repair_history_ref='https://github.com/example/repo/pull/1#repair-history')
+        record['repair_assessment'] = {
+            'findings': [{
+                'finding_ref': 'https://github.com/example/repo/issues/37#finding-1',
+                'prior_attempts': [], 'premise': 'The current finding blocks the approved outcome.',
+                'deciding_observation': 'The current report still misses this behavior.',
+                'deciding_evidence_ref': 'https://github.com/example/repo/pull/1#issuecomment-8',
+                'disposition': 'defer',
+                'applicable_rules': [{'reference': 'https://example.invalid/rule',
+                                      'why_applicable': 'The approved scope covers the behavior.'}],
+            }, {
+                'finding_ref': 'https://github.com/example/repo/issues/37#finding-2',
+                'prior_attempts': [], 'premise': 'A separate current issue also blocks the outcome.',
+                'deciding_observation': 'The synthetic report proves the second failure.',
+                'deciding_evidence_ref': 'https://github.com/example/repo/pull/1#issuecomment-9',
+                'disposition': 'split out',
+                'applicable_rules': [{'reference': 'https://example.invalid/rule',
+                                      'why_applicable': 'The accepted scope is being separated.'}],
+            }],
+            'approval_required': False, 'approval_evidence_ref': None,
+        }
+        record['scope_assessment']['findings'] = [{
+            'finding_ref': 'https://github.com/example/repo/issues/37#finding-1',
+            'disposition': 'defer', 'unfinished': 'The report export stays unfinished.',
+            'affected': 'Report users cannot download their file.', 'why_it_matters': 'They must copy it manually.',
+            'severity': 3, 'severity_reason': 'It affects report users but has a workaround.',
+            'engineering_evidence_ref': 'https://github.com/example/repo/pull/1#issuecomment-8',
+            'decision': None,
+        }, {
+            'finding_ref': 'https://github.com/example/repo/issues/37#finding-2',
+            'disposition': 'split out', 'unfinished': 'Single sign-on remains outside this PR.',
+            'affected': 'Teams using an identity provider cannot use single sign-on.',
+            'why_it_matters': 'Those teams need a separate sign-in path.',
+            'severity': 2, 'severity_reason': 'It affects one group while password sign-in still works.',
+            'engineering_evidence_ref': 'https://github.com/example/repo/pull/1#issuecomment-9',
+            'decision': None,
+        }]
+        pending_scope_findings = record['scope_assessment']['findings']
+        self.assertTrue(delivery.guidance_attestation(
+            {'guidance_attestation': record}, self.root, self.url, 'repair_batch'))
+        record['scope_assessment']['findings'] = []
+        with self.assertRaisesRegex(ValueError, 'match every defer or split out'):
+            delivery.guidance_attestation({'guidance_attestation': record}, self.root, self.url, 'repair_batch')
+
+        record['scope_assessment']['findings'] = [{
+            **pending_scope_findings[0],
+            'decision': 'keep here',
+        }, {
+            **pending_scope_findings[1],
+            'decision': 'new PR',
+        }]
+        record['scope_assessment']['conversation_ref'] = 'https://discord.com/channels/101/202'
+        record['scope_assessment']['decision_record'] = 'Operator chose keep here for export and new PR for sign-in; follow-up: issue 39.'
+        record['repair_assessment']['approval_required'] = True
+        record['repair_assessment']['approval_evidence_ref'] = record['scope_assessment']['conversation_ref']
+        self.assertTrue(delivery.guidance_attestation(
+            {'guidance_attestation': record}, self.root, self.url, 'repair_batch'))
+        record['scope_assessment']['findings'][1]['decision'] = 'keep here'
+        with self.assertRaisesRegex(ValueError, 'declared split out'):
+            delivery.guidance_attestation({'guidance_attestation': record}, self.root, self.url, 'repair_batch')
+
+    def test_final_no_deferral_renders_completed_scope_decision_history(self):
+        record = self.guidance_attestation('opening')
+        record.update(version=2, stage='opening')
+        record['scope_assessment'] = {
+            'version': 1,
+            'conversation_ref': 'https://discord.com/channels/101/202',
+            'decision_record': 'Operator chose keep here; the work is complete in this PR.',
+            'findings': [],
+        }
+        packet = {'guidance_attestation': record}
+        report = {'snapshot': {'clean': True, 'head': 'a' * 40},
+                  'items': [{'id': 'local-verification', 'status': 'satisfied'}]}
+        rendered = delivery.render_guidance_attestation(
+            packet, self.root, self.url, 'opening', report=report)
+        self.assertIn('No work is proposed for deferral or split out.', rendered['body'])
+        self.assertIn('### Past decision history', rendered['body'])
+        self.assertIn('- Conversation: https://discord.com/channels/101/202', rendered['body'])
+        self.assertIn('- Decision record: Operator chose keep here; the work is complete in this PR.',
+                      rendered['body'])
+
+        record['scope_assessment']['conversation_ref'] = None
+        record['scope_assessment']['decision_record'] = None
+        clean = delivery.render_guidance_attestation(
+            packet, self.root, self.url, 'opening', report=report)
+        self.assertIn('No work is proposed for deferral or split out.', clean['body'])
+        self.assertNotIn('### Past decision history', clean['body'])
+        self.assertNotIn('Conversation:', clean['body'])
+
+        record['stage'] = 'scope_assessment'
+        with self.assertRaisesRegex(ValueError, 'scope_assessment stage must contain at least one'):
+            delivery.guidance_attestation(packet, self.root, self.url, 'scope_assessment')
+
+        record['stage'] = 'opening'
+        record['scope_assessment']['conversation_ref'] = 'https://discord.com/channels/101/202'
+        with self.assertRaisesRegex(ValueError, 'both conversation_ref and decision_record, or neither'):
+            delivery.guidance_attestation(packet, self.root, self.url, 'opening')
+
+    def test_earlier_attestation_versions_and_scope_records_remain_readable(self):
+        version_one = self.guidance_attestation('opening')
+        self.assertTrue(delivery.guidance_attestation(
+            {'guidance_attestation': version_one}, self.root, self.url, 'opening'))
+
+        version_two = self.guidance_attestation('opening')
+        version_two.update(version=2, stage='opening')
+        version_two['scope_assessment'] = {
+            'version': 1,
+            'proposal_message_ref': 'https://discord.com/channels/101/202/303',
+            'decision_message_ref': 'https://discord.com/channels/101/202/404',
+            'findings': [{
+                'finding_ref': 'https://github.com/example/repo/issues/37#finding-1',
+                'disposition': 'defer',
+                'unfinished': 'The report export stays unfinished.',
+                'affected': 'Report users cannot download their file.',
+                'why_it_matters': 'They must copy it manually.',
+                'severity': 3,
+                'severity_reason': 'The main online path still works.',
+                'engineering_evidence_ref': self.url + '#issuecomment-8',
+                'decision': 'new PR',
+                'record_ref': 'https://github.com/example/repo/issues/38',
+            }],
+        }
+        self.assertTrue(delivery.guidance_attestation(
+            {'guidance_attestation': version_two}, self.root, self.url, 'opening'))
+
 
 if __name__ == '__main__':
     unittest.main()
