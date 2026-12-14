@@ -4490,19 +4490,23 @@ def test_cpu_attribution(temp):
 
 def wrong_head_diagnostics(refusal, worktree):
     lines = [f"Wrong-head preflight refusal (exit {refusal.returncode}): {refusal.stderr.strip()[:800]!r}"]
-    for args in (("--show-toplevel",), ("--verify", "HEAD")):
+    probes = (
+        (("--show-toplevel",), warp_drive.PREFLIGHT_GIT_ROOT_TIMEOUT_SECONDS),
+        (("--verify", "HEAD"), warp_drive.PREFLIGHT_TIMEOUT_SECONDS),
+    )
+    for args, timeout in probes:
         started = time.monotonic()
         try:
             result = subprocess.run(
                 ["/usr/bin/git", "rev-parse", *args], cwd=worktree,
                 env={"PATH": os.defpath, "LC_ALL": "C"}, stdin=subprocess.DEVNULL,
                 capture_output=True, encoding="utf-8", errors="replace",
-                timeout=warp_drive.PREFLIGHT_TIMEOUT_SECONDS,
+                timeout=timeout,
             )
             detail = (f"exit {result.returncode}, stdout={result.stdout.strip()[:400]!r}, "
                       f"stderr={result.stderr.strip()[:400]!r}")
         except subprocess.TimeoutExpired:
-            detail = f"timed out after {warp_drive.PREFLIGHT_TIMEOUT_SECONDS}s"
+            detail = f"timed out after {timeout}s"
         except OSError as exc:
             detail = f"could not run: {str(exc)[:400]}"
         lines.append(f"Post-failure git rev-parse {' '.join(args)} ({time.monotonic() - started:.3f}s): {detail}")
