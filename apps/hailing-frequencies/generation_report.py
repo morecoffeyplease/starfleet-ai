@@ -113,7 +113,7 @@ def temporal(db, target, worktree):
             return result("held", "timer_occurrence_or_custody_unresolved", active_timers=len(timers))
     for table in PROVIDER_TABLES.values():
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
-            if db.execute(f"SELECT 1 FROM {table} WHERE session=? AND active=1 LIMIT 1", (target["session"],)).fetchone():
+            if db.execute(f"SELECT 1 FROM {table} WHERE session=? AND active!=0 LIMIT 1", (target["session"],)).fetchone():
                 return result("held", "active_quota_watch_outside_scope")
     return (result("eligible", "exact_timer_worktree_and_history", active_timers=len(timers)) if timers
             else result("not_applicable", "no_active_timers"))

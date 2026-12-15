@@ -10,6 +10,7 @@ from unittest.mock import patch
 import test_monitor as fixtures
 import hailing_frequencies as hf
 import generation_report
+import quota_alert
 import temporal_beacon
 
 
@@ -145,6 +146,17 @@ class GenerationReportTests(unittest.TestCase):
         self.assertEqual(self.report("--consumer-report")["consumers"]["hailing"]["reason"],
                          "hailing_eligibility_boundary_reversed")
         self.binding.cmux.messages.assert_not_called()
+
+    def test_worktree_quota_watch_holds_generation_report_before_any_alert(self):
+        worktree = str(self.root.resolve())
+        beacon = temporal_beacon.TemporalBeacon(self.app, clock=lambda: 5)
+        owner_key = beacon.owner_key(self.target, worktree)
+        with closing(beacon.database()) as db, db:
+            quota_alert.activate_watch(db, quota_alert.PROVIDER_TABLES["claude"], owner_key,
+                                       self.target["session"], worktree, "fixture", 5,
+                                       quota_alert.WORKTREE_WATCH)
+        self.assertEqual(self.report("--consumer-report")["consumers"]["temporal_beacon"]["reason"],
+                         "active_quota_watch_outside_scope")
 
     def test_discord_current_gateway_epoch_needs_exact_thread_work(self):
         path = self.discord / "discord-watch.sqlite3"

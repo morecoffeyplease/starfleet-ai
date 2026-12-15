@@ -2493,6 +2493,10 @@ def parser():
     quota_watch.add_argument("--message", required=True, help="Continuation to retrieve when woken")
     quota_watch.add_argument("--at-or-below", type=float, metavar="PERCENT",
                              help="wake at or below this remaining percentage, once per reset")
+    quota_worktree = temporal_sub.add_parser("quota-worktree", help="Set the exact Claude owner's worktree quota default")
+    worktree_action = quota_worktree.add_mutually_exclusive_group(required=True)
+    worktree_action.add_argument("--at-or-below", type=float, metavar="PERCENT")
+    worktree_action.add_argument("--disable", action="store_true", help="Remove the worktree default")
     quota_status = temporal_sub.add_parser("quota-status", help="Inspect this exact owner's quota watch")
     quota_stop = temporal_sub.add_parser("quota-stop", help="Stop this exact owner's quota watch")
     for command in (quota_watch, quota_status, quota_stop):
@@ -2663,6 +2667,8 @@ def main(argv=None):
             return beacon.quota(args.provider)
         if args.temporal_command == "quota-watch":
             return beacon.quota_watch(args.message, args.at_or_below, args.provider)
+        if args.temporal_command == "quota-worktree":
+            return beacon.quota_worktree(args.at_or_below)
         if args.temporal_command == "quota-status":
             return beacon.quota_status(args.provider)
         if args.temporal_command == "quota-stop":

@@ -250,7 +250,7 @@ class TemporalBeacon:
         value["due_at_local"] = timestamp(value["due_at"])
         return value
 
-    def capability(self, target, *, quota=False, provider="claude"):
+    def capability(self, target, *, quota=False, provider="claude", worktree_quota=False):
         try:
             service_state = json.loads((self.directory / "service.json").read_text())
         except (OSError, ValueError, TypeError):
@@ -259,7 +259,7 @@ class TemporalBeacon:
             scan = json.loads((self.directory / "last-scan.json").read_text())
         except (OSError, ValueError, TypeError):
             scan = {}
-        quota_supported, direct_worker = False, False
+        quota_supported, direct_worker, worktree_quota_supported = False, False, False
         try:
             timer_scan = json.loads((self.directory / "timer-last-scan.json").read_text())
             timer_scan_age = self.clock() - timer_scan["at"]
@@ -270,6 +270,7 @@ class TemporalBeacon:
                 quota_supported, direct_worker = self._quota_worker(timer_scan, service_state)
                 providers = timer_scan.get("quota_providers", ["claude"])
                 quota_supported = quota_supported and isinstance(providers, list) and provider in providers
+                worktree_quota_supported = quota_supported and timer_scan.get("supports_worktree_quota") is True
         except (OSError, ValueError, KeyError, TypeError):
             timer_scan_age, timer_worker_ready = None, False
         sending = scan.get("mode") == "send"
@@ -287,6 +288,8 @@ class TemporalBeacon:
             reason = "no fresh Temporal Beacon worker heartbeat; restart the current installed worker"
         elif quota and not quota_supported:
             reason = "worker heartbeat does not advertise quota alerts; use the current installed worker"
+        elif worktree_quota and not worktree_quota_supported:
+            reason = "worker heartbeat does not advertise worktree quota alerts"
         transport = target.get("delivery_transport", "cmux")
         if transport == "cmux":
             transport = "guarded_opencode_api" if target["harness"] == "opencode" else "guarded_cmux"
@@ -298,6 +301,9 @@ class TemporalBeacon:
         if quota:
             result["supports_quota"] = quota_supported
             result["currently_covered"] = result["currently_covered"] and quota_supported
+        if worktree_quota:
+            result["supports_worktree_quota"] = worktree_quota_supported
+            result["currently_covered"] = result["currently_covered"] and worktree_quota_supported
         return result
 
     def _quota_worker(self, scan, service_state):
@@ -333,6 +339,14 @@ class TemporalBeacon:
                     "Session became active before idle delivery")
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             raise hf.DeliveryHoldError(str(exc)) from exc
+
+    def require_idle_delivery(self, target, seconds, spec):
+        import hailing_frequencies as hf
+        self.require_idle(target, seconds)
+        if "worktree_quota_threshold" in spec:
+            hold = quota_alert.worktree_delivery_hold(self.quota_cache, self.clock(), spec)
+            if hold:
+                raise hf.DeliveryHoldError(hold[1])
 
     def require_idle_worker(self, now):
         try:
@@ -464,35 +478,86 @@ class TemporalBeacon:
             require(target in self.app.config()["targets"], "Quota watch owner enrollment changed")
             db.execute("BEGIN IMMEDIATE")
             watch = quota_alert.get_watch(db, owner_key, provider)
-            idempotent = watch is not None and watch["active"]
+            idempotent = watch is not None and watch["active"] and not watch.get("worktree_default")
             if idempotent:
                 require((watch["continuation"], watch["threshold"]) == (continuation, threshold),
                         "An active quota watch differs; stop it before changing its settings")
             else:
-                db.execute(f"""
-                    INSERT INTO {table} (owner_key, session, canonical_worktree, continuation, threshold, active)
-                    VALUES (?, ?, ?, ?, ?, 1)
-                    ON CONFLICT(owner_key) DO UPDATE SET continuation=excluded.continuation,
-                        threshold=excluded.threshold, active=1, observed_at=NULL,
-                        resets_at=NULL, remaining_percent=NULL
-                """, (owner_key, target["session"], worktree, continuation, threshold))
+                if watch and watch.get("worktree_default"):
+                    require(not quota_alert.timer_active(db, watch["timer_id"]),
+                            "Settle the active worktree quota alert before overriding its watch")
+                quota_alert.activate_watch(db, table, owner_key, target["session"], worktree,
+                                           continuation, threshold)
                 watch = quota_alert.get_watch(db, owner_key, provider)
             db.commit()
         return {"watch": watch, "idempotent": idempotent,
                 "delivery_capability": self.capability(target, quota=True, provider=provider)}
 
+    def quota_worktree(self, threshold):
+        """Set or remove a Claude policy for this exact enrolled worktree owner."""
+        require(threshold is None or (quota_alert.finite_number(threshold) and 0 <= threshold <= 100),
+                "Quota threshold must be a finite percentage between 0 and 100")
+        target, owner_key, worktree = self._quota_owner()
+        require(target["harness"] == "claude" and worktree is not None,
+                "Worktree quota requires an enrolled Claude owner with a canonical worktree")
+        with self.app.locked(), self.locked(), contextlib.closing(self.database()) as db, db:
+            targets = self.app.config()["targets"]
+            require(target in targets, "Quota watch owner enrollment changed")
+            db.execute("BEGIN IMMEDIATE")
+            self.binding(target, worktree)
+            policy = quota_alert.worktree_policy(db, worktree)
+            watch = quota_alert.get_watch(db, owner_key)
+            predecessor = None
+            if policy is not None and policy["owner_key"] != owner_key:
+                require(threshold is not None and not any(
+                    self.owner_key(enrolled, worktree) == policy["owner_key"] for enrolled in targets),
+                    "Worktree quota policy belongs to another exact enrolled owner")
+                predecessor = quota_alert.get_watch(db, policy["owner_key"])
+                require(predecessor is not None and not quota_alert.timer_active(db, predecessor["timer_id"]),
+                        "Settle the predecessor's worktree quota alert before arming a successor")
+                if predecessor.get("worktree_default"):
+                    self._stop_quota_watch(db, quota_alert.PROVIDER_TABLES["claude"], predecessor)
+            if threshold is None:
+                db.execute("DELETE FROM claude_worktree_quota WHERE canonical_worktree=?", (worktree,))
+                if watch and watch.get("worktree_default"):
+                    self._stop_quota_watch(db, quota_alert.PROVIDER_TABLES["claude"], watch)
+            else:
+                if watch and watch.get("worktree_default") and watch["threshold"] != threshold:
+                    require(not quota_alert.timer_active(db, watch["timer_id"]),
+                            "Settle the active worktree quota alert before changing its threshold")
+                db.execute("""
+                    INSERT INTO claude_worktree_quota(canonical_worktree,owner_key,threshold)
+                    VALUES (?,?,?) ON CONFLICT(canonical_worktree) DO UPDATE
+                    SET owner_key=excluded.owner_key,threshold=excluded.threshold
+                """, (worktree, owner_key, threshold))
+                if (not watch or not watch["active"]
+                        or (watch.get("worktree_default") and watch["threshold"] != threshold)):
+                    quota_alert.activate_watch(db, quota_alert.PROVIDER_TABLES["claude"], owner_key,
+                                               target["session"], worktree, quota_alert.WORKTREE_CONTINUATION,
+                                               threshold, quota_alert.WORKTREE_WATCH)
+                if predecessor is not None and predecessor["last_alert_reset"] is not None:
+                    db.execute("UPDATE quota_watches SET last_alert_reset=MAX(COALESCE(last_alert_reset,0),?) "
+                               "WHERE owner_key=?", (predecessor["last_alert_reset"], owner_key))
+            policy = quota_alert.worktree_policy(db, worktree)
+            watch = quota_alert.get_watch(db, owner_key)
+        return {"worktree_policy": policy, "watch": watch, "delivery_capability": self.capability(
+            target, quota=True, worktree_quota=bool(watch and watch.get("worktree_default")))}
+
     def quota_status(self, provider="claude"):
         table = quota_alert.PROVIDER_TABLES[provider]
-        target, owner_key, _ = self._quota_owner()
+        target, owner_key, worktree = self._quota_owner()
         path = self.directory / "receipts.sqlite3"
         require(not path.is_symlink(), "Refusing symlink database")
-        watch = timer = occurrence = None
+        watch = timer = occurrence = policy = None
         if path.is_file():
             with contextlib.closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
                 exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
                 if exists:
                     db.execute("BEGIN")
                     watch = quota_alert.get_watch(db, owner_key, provider)
+                    if provider == "claude" and db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='claude_worktree_quota'").fetchone():
+                        policy = quota_alert.worktree_policy(db, worktree)
                     if watch is not None and watch["timer_id"] is not None:
                         timer = self._timer(db, watch["timer_id"])
                         row = db.execute(
@@ -502,8 +567,27 @@ class TemporalBeacon:
                         ).fetchone()
                         if row is not None:
                             occurrence = self._occurrence_dict(row)
-        return {"watch": watch, "sample": quota_alert.read_provider(provider, self.quota_cache, self.clock),
-                "timer": timer, "occurrence": occurrence, "delivery_capability": self.capability(target, quota=True, provider=provider)}
+        result = {"watch": watch, "sample": quota_alert.read_provider(provider, self.quota_cache, self.clock),
+                  "timer": timer, "occurrence": occurrence,
+                  "delivery_capability": self.capability(target, quota=True, provider=provider,
+                                                        worktree_quota=bool(watch and watch.get("worktree_default")))}
+        if policy is not None and policy["owner_key"] == owner_key:
+            result["worktree_policy"] = policy
+        return result
+
+    def _stop_quota_watch(self, db, table, watch):
+        db.execute(f"UPDATE {table} SET active=0 WHERE owner_key=?", (watch["owner_key"],))
+        timer_id = watch["timer_id"]
+        if not quota_alert.timer_active(db, timer_id):
+            return False
+        attempted = db.execute("SELECT 1 FROM timer_occurrences WHERE timer_id=? "
+                               "AND status IN ('submitted','uncertain')", (timer_id,)).fetchone()
+        if attempted is not None:
+            return False
+        db.execute("UPDATE timers SET status='canceled',updated_at=? WHERE id=?", (self.clock(), timer_id))
+        db.execute("UPDATE timer_occurrences SET status='canceled' WHERE timer_id=? "
+                   "AND status IN ('pending','held')", (timer_id,))
+        return True
 
     def quota_stop(self, provider="claude"):
         table = quota_alert.PROVIDER_TABLES[provider]
@@ -515,16 +599,7 @@ class TemporalBeacon:
             timer_id = watch["timer_id"] if watch is not None else None
             canceled = False
             if watch is not None and watch["active"]:
-                db.execute(f"UPDATE {table} SET active=0 WHERE owner_key=?", (owner_key,))
-                if quota_alert.timer_active(db, timer_id):
-                    attempted = db.execute("SELECT 1 FROM timer_occurrences WHERE timer_id=? "
-                                           "AND status IN ('submitted','uncertain')", (timer_id,)).fetchone()
-                    if attempted is None:
-                        db.execute("UPDATE timers SET status='canceled',updated_at=? WHERE id=?",
-                                   (self.clock(), timer_id))
-                        db.execute("UPDATE timer_occurrences SET status='canceled' WHERE timer_id=? "
-                                   "AND status IN ('pending','held')", (timer_id,))
-                        canceled = True
+                canceled = self._stop_quota_watch(db, table, watch)
             db.commit()
         return {"stopped": watch is not None and watch["active"], "timer_id": timer_id,
                 "pending_canceled": canceled}
@@ -753,8 +828,10 @@ class TemporalBeacon:
                     db.commit()
                     continue
                 idle_seconds = None
+                idle_spec = {}
                 if timer["schedule"] == "idle":
-                    idle_seconds = json.loads(timer["schedule_spec"])["value"]
+                    idle_spec = json.loads(timer["schedule_spec"])
+                    idle_seconds = idle_spec["value"]
                     try:
                         due = self.idle_due(target, idle_seconds, now)
                     except (ValueError, OSError, subprocess.SubprocessError) as exc:
@@ -788,6 +865,17 @@ class TemporalBeacon:
                     results.append({"timer_id": timer["id"], "status": "outside_send_scope"})
                     db.commit()
                     continue
+                if "worktree_quota_threshold" in idle_spec:
+                    hold = quota_alert.worktree_delivery_hold(self.quota_cache, now, idle_spec)
+                    if hold:
+                        status, detail = hold
+                        if status == "expired":
+                            db.execute("UPDATE timers SET status='expired',updated_at=? WHERE id=?", (now, timer["id"]))
+                            db.execute("UPDATE timer_occurrences SET status='expired',detail=? "
+                                       "WHERE timer_id=? AND status IN ('pending','held')", (detail, timer["id"]))
+                        results.append({"timer_id": timer["id"], "status": status, "detail": detail})
+                        db.commit()
+                        continue
                 if prior and prior[1] in ("held", "pending"):
                     occurrence_id = prior[0]
                     db.execute("UPDATE timer_occurrences SET status='pending',detail=NULL WHERE id=?", (occurrence_id,))
@@ -815,7 +903,8 @@ class TemporalBeacon:
                     if idle_seconds is None:
                         self.app.cmux.submit(target, wake)
                     else:
-                        self.app.cmux.submit(target, wake, on_transport_start=lambda: self.require_idle(target, idle_seconds))
+                        self.app.cmux.submit(target, wake, on_transport_start=lambda: self.require_idle_delivery(
+                            target, idle_seconds, idle_spec))
                     db.execute("BEGIN IMMEDIATE")
                     transport = target.get("delivery_transport", "cmux")
                     detail = ("CMUX confirmed guarded submission" if transport == "cmux"
@@ -837,6 +926,7 @@ class TemporalBeacon:
                     db.commit()
                     results.append({"timer_id": timer["id"], "occurrence_id": occurrence_id, "status": "uncertain", "detail": detail})
             report = {"at": now, "timers": results, "supports_idle": True, "supports_quota": True,
+                      "supports_worktree_quota": True,
                       "quota_providers": list(quota_alert.PROVIDER_TABLES),
                       "worker_pid": os.getpid(), "worker_token": os.environ.get("STARFLEET_HF_WORKER_TOKEN")}
             import hailing_frequencies as hf
