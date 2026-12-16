@@ -195,6 +195,48 @@ print(json.dumps({"event_key":sys.argv[-1],"outcome":"submitted","attempted":Tru
         self.assertIn("BETA_MISSION", self.hook(self.other))
         self.assertIn("STOP:", self.hook())
 
+    def test_reviewed_return_reactivates_only_the_exact_predecessor(self):
+        key = self.enroll()["enrollment_id"]
+        owner = {"CODEX_THREAD_ID": self.session}
+        successor = {"CODEX_THREAD_ID": self.other}
+        note = self.home / "handoff.md"
+        note.write_text(NOTE)
+
+        def release(source, target, evidence, *extra, success=True):
+            return self.cli("enrollment-release", "--harness", "codex",
+                            "--session", source["CODEX_THREAD_ID"], "--enrollment-id", key,
+                            "--next-harness", "codex", "--next-session", target["CODEX_THREAD_ID"],
+                            "--evidence", evidence, *extra, env=source, success=success)
+
+        def adopt(target, source, evidence):
+            return json.loads(self.cli("enrollment-adopt", "--harness", "codex",
+                                       "--session", target["CODEX_THREAD_ID"], "--enrollment-id", key,
+                                       "--context-file", str(source), "--checkpoint-file", str(note),
+                                       "--evidence", evidence, env=target).stdout)
+
+        release(owner, successor, "reviewed-outbound")
+        adopt(successor, self.beta, "adopt-outbound")
+        refused = release(successor, owner, "reviewed-return", success=False)
+        self.assertIn("successor identity is already bound or reserved", refused.stderr)
+        release(successor, owner, "reviewed-return", "--return-to-predecessor")
+        release(successor, owner, "reviewed-return", "--return-to-predecessor")
+        self.assertIn("named pending successor", self.hook(self.session))
+        self.assertIn("STOP:", self.hook(self.other))
+        self.alpha.write_text(self.context("RETURN_MISSION"))
+        note.write_text(NOTE + "\nReturn uses the new checkpoint.\n")
+        returned = adopt(owner, self.alpha, "adopt-return")
+        self.assertEqual(returned["enrollment"]["enrollment_id"], key)
+        self.assertEqual(adopt(owner, self.alpha, "adopt-return")["enrollment"], returned["enrollment"])
+        self.assertIn("RETURN_MISSION", self.hook(self.session))
+        self.assertIn("STOP:", self.hook(self.other))
+        stale = release(owner, successor, "reviewed-outbound", success=False)
+        self.assertIn("new release requires fresh evidence", stale.stderr)
+        self.assertIn("RETURN_MISSION", self.hook(self.session))
+        release(owner, successor, "reviewed-next-return", "--return-to-predecessor")
+        adopt(successor, self.beta, "adopt-next-return")
+        self.assertIn("BETA_MISSION", self.hook(self.other))
+        self.assertIn("STOP:", self.hook(self.session))
+
     def test_designer_exact_session_handoff_preserves_role_and_checkpoint_requirement(self):
         self.alpha.write_text(self.context("INITIAL") + "# designer\nFirst design assignment.\n")
         self.beta.write_text(self.context("UPDATED") + "# designer\nNext design assignment.\n")

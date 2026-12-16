@@ -797,6 +797,7 @@ def parser():
     for field in ("workspace", "surface", "session", "worktree"):
         s.add_argument("--" + field, required=True)
     s.add_argument("--harness", choices=("claude", "codex", "muse", "opencode"), required=True)
+    s.add_argument("--expect-owner", help="compare the exact previous lane owner under the state lock")
     s.add_argument("--allow-shared-surface", action="store_true",
                    help="Confirmed Claude owner may share its terminal with workers; never enables a forced wake.")
     s = sub.add_parser("unenroll"); s.add_argument("name")
@@ -978,6 +979,12 @@ def execute(args, app=None):
             require(not any(r["surface"].lower() == recipient["surface"].lower() and name != args.name for name, r in state["lanes"].items()),
                     "This surface is already enrolled under another name.")
             previous = state["lanes"].get(args.name)
+            if args.expect_owner is not None:
+                expected = json.loads(args.expect_owner)
+                require(isinstance(expected, dict) and expected.keys() == {"harness", "session", "surface", "workspace"}
+                        and previous is not None and mp.same_recipient(previous, expected)
+                        and previous.get("worktree") == recipient["worktree"],
+                        "Exact previous Away Mode lane owner or checkout changed")
             transition = state["presence"]["transition"]
             if previous and previous != recipient and transition:
                 record = state["transitions"][transition]

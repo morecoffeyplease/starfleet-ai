@@ -284,6 +284,13 @@ warp-drive transfer REQUEST_ID --harness claude --session NEW_SESSION_UUID \
 The request ID, waiting credit, priority, and current execution remain attached to the same reservation.
 The new owner must attach before a waiting request is eligible.
 
+For a handoff of launched work or its unsent completion, add `--completion-only --from-harness OLD_HARNESS --from-surface OLD_SURFACE_UUID --operation-id HANDOFF_UUID`.
+This form checks the exact predecessor and verifies that completion dispatch has yet to begin within the transfer transaction.
+It refuses an unlaunched request and retains an attempting, uncertain, or queued completion with its recorded owner.
+If the command is interrupted, repeat the exact command with the same operation UUID to recognize a transfer already committed.
+A later transfer makes the older operation stale.
+Use the existing exact-owner and enrollment checks before selecting a successor.
+
 ## Manual priority
 
 Only the configured operator or an explicitly listed delegate may change worktree order or set a bounded boost.

@@ -413,7 +413,7 @@ def _validate_registry(value, root, gitdir):
     records = value.get("enrollments")
     if not isinstance(records, dict) or len(records) > MAX_ENROLLMENTS:
         raise ValueError("session enrollment registry is invalid")
-    seen, pending = set(), set()
+    seen, pending, returning = set(), set(), set()
     for enrollment_id, record in records.items():
         try:
             valid_id = str(uuid.UUID(enrollment_id))
@@ -453,7 +453,15 @@ def _validate_registry(value, root, gitdir):
             if active or not isinstance(successor, dict):
                 raise ValueError("released enrollment must name an explicit successor")
             key = _key(_valid_identity(successor, root))
-            if key in seen or key in pending:
+            destination = next((item for item in bindings if _key(item["identity"]) == key), None)
+            if destination is not None:
+                release_event = events[-1] if events and isinstance(events[-1], dict) else {}
+                if (destination["state"] != "retired" or release_event.get("action") != "released"
+                        or release_event.get("next_identity") != successor
+                        or release_event.get("returning") is not True):
+                    raise ValueError("pending successor identity is already in use")
+                returning.add(key)
+            if key in pending:
                 raise ValueError("pending successor identity is already in use")
             pending.add(key)
         else:
@@ -471,7 +479,7 @@ def _validate_registry(value, root, gitdir):
         if any(not isinstance(event, dict) or not isinstance(event.get("action"), str)
                or not isinstance(event.get("at"), str) for event in events):
             raise ValueError("session enrollment event history is invalid")
-    if seen.intersection(pending):
+    if seen.intersection(pending) != returning:
         raise ValueError("pending successor identity is already bound")
     return value
 
@@ -629,7 +637,12 @@ def _pending_record(registry, harness, session_id):
     for record in registry["enrollments"].values():
         successor = record.get("pending_successor")
         if successor and successor["harness"] == harness and successor["session_id"] == session_id:
-            return record, record["bindings"][-1]
+            release_event = record["events"][-1] if record["events"] else {}
+            previous = release_event.get("identity") or {}
+            outgoing = _find(record, previous.get("harness"), previous.get("session_id"))
+            if release_event.get("action") != "released" or not outgoing or outgoing["state"] != "released":
+                raise ValueError("pending successor lacks an exact release")
+            return record, outgoing
     return None, None
 
 
@@ -637,9 +650,12 @@ def _check_pending_marker(meta, root, enrollment_id, identity, outgoing):
     marker = _read_marker(meta, identity["harness"], identity["session_id"])
     if (marker is None or marker.get("root") != str(root)
             or marker.get("enrollment_id") != enrollment_id
-            or marker.get("state") != "pending" or marker.get("role") != outgoing["role"]
+            or marker.get("state") not in ("pending", "active") or marker.get("role") != outgoing["role"]
             or marker.get("predecessor") != outgoing["identity"]):
         raise ValueError("pending successor marker is missing or inconsistent")
+    if marker["state"] == "active" and (
+            not marker.get("adoption_evidence") or marker.get("timers_safe") is not True):
+        raise ValueError("pending successor marker lacks interrupted adoption evidence")
 
 
 def _file_status(root, binding):
@@ -808,14 +824,14 @@ def lookup(root, gitdir, harness, session_id):
     with _locked(root, gitdir, create=False) as (meta, registry):
         if meta is None:
             return None
-        record, binding = _find_record(registry, harness, session_id)
-        if binding:
-            marker = _check_marker(meta, root, record["enrollment_id"], binding, record)
-            return _public(root, gitdir, record["enrollment_id"], record, binding, marker)
         record, outgoing = _pending_record(registry, harness, session_id)
         if record:
             _check_pending_marker(meta, root, record["enrollment_id"], record["pending_successor"], outgoing)
             return _pending_binding(root, gitdir, record["enrollment_id"], record, outgoing)
+        record, binding = _find_record(registry, harness, session_id)
+        if binding:
+            marker = _check_marker(meta, root, record["enrollment_id"], binding, record)
+            return _public(root, gitdir, record["enrollment_id"], record, binding, marker)
         if _read_marker(meta, harness, session_id) is not None:
             raise ValueError("required-binding marker references missing enrollment metadata")
         return None
@@ -840,14 +856,14 @@ def lookup_readonly(root, gitdir, harness, session_id):
                 raise ValueError("required-binding marker references missing enrollment metadata")
         return None
     _validate_registry(registry, root, gitdir)
-    record, binding = _find_record(registry, harness, session_id)
-    if binding:
-        marker = _check_marker(meta, root, record["enrollment_id"], binding, record)
-        return _public(root, gitdir, record["enrollment_id"], record, binding, marker)
     record, outgoing = _pending_record(registry, harness, session_id)
     if record:
         _check_pending_marker(meta, root, record["enrollment_id"], record["pending_successor"], outgoing)
         return _pending_binding(root, gitdir, record["enrollment_id"], record, outgoing)
+    record, binding = _find_record(registry, harness, session_id)
+    if binding:
+        marker = _check_marker(meta, root, record["enrollment_id"], binding, record)
+        return _public(root, gitdir, record["enrollment_id"], record, binding, marker)
     if _read_marker(meta, harness, session_id) is not None:
         raise ValueError("required-binding marker references missing enrollment metadata")
     return None
@@ -875,7 +891,8 @@ def _role_holders(root, meta, registry, role):
             if record.get("retirement") is not None or marker.get("retirement_receipt") is not None:
                 continue
         else:
-            outgoing = record["bindings"][-1]
+            _, outgoing = _pending_record({"enrollments": {record["enrollment_id"]: record}},
+                                          identity["harness"], identity["session_id"])
             _check_pending_marker(meta, root, record["enrollment_id"], identity, outgoing)
         holders.append(record)
     return holders
@@ -986,7 +1003,7 @@ def enroll(root, gitdir, harness, session_id, source_file, role, validator, *,
 
 
 def release(root, gitdir, enrollment_id, outgoing_harness, outgoing_session_id,
-            next_harness, next_session_id, evidence, timers_safe):
+            next_harness, next_session_id, evidence, timers_safe, *, returning=False, preview_only=False):
     """Release only the exact active owner after supported timer cleanup."""
     enrollment_id = _enrollment_id(enrollment_id)
     old_harness, old_session = _harness(outgoing_harness), _normalize_session(outgoing_session_id, strict=True)
@@ -1011,16 +1028,26 @@ def release(root, gitdir, enrollment_id, outgoing_harness, outgoing_session_id,
             raise ValueError("outgoing identity is not bound to this enrollment")
         prior = next((event for event in reversed(record["events"])
                       if event.get("action") == "released" and event.get("identity") == old_id), None)
-        if prior:
-            if prior.get("next_identity") != new_id or prior.get("evidence") != evidence:
+        if prior and outgoing["state"] != "active":
+            if (prior.get("next_identity") != new_id or prior.get("evidence") != evidence
+                    or prior.get("returning", False) != returning):
                 raise ValueError("conflicting duplicate release is rejected")
             _check_marker(meta, root, enrollment_id, outgoing, record)
             return _public(root, gitdir, enrollment_id, record, outgoing)
+        if any(event.get("action") == "released" and event.get("identity") == old_id
+               and event.get("evidence") == evidence for event in record["events"]):
+            raise ValueError("new release requires fresh evidence")
         if record["active_identity"] != old_id or outgoing["state"] != "active":
             raise ValueError("only the exact active owner may release this enrollment")
-        if (new_harness, new_session) in _all_keys(registry):
-            raise ValueError("successor identity is already bound or reserved")
-        _check_collision(registry, new_harness, new_session)
+        destination = _find(record, new_harness, new_session)
+        if returning:
+            if (destination is None or destination["state"] != "retired"
+                    or outgoing.get("predecessor") != new_id or destination.get("successor") != old_id):
+                raise ValueError("return requires the exact retired predecessor of this enrollment")
+        else:
+            if (new_harness, new_session) in _all_keys(registry):
+                raise ValueError("successor identity is already bound or reserved")
+            _check_collision(registry, new_harness, new_session)
         if len(record["events"]) >= MAX_EVENTS:
             raise ValueError("handoff history is full")
 
@@ -1037,7 +1064,11 @@ def release(root, gitdir, enrollment_id, outgoing_harness, outgoing_session_id,
         if old_marker.get("state") == "released" and old_marker.get("timers_safe") is not True:
             raise ValueError("interrupted release marker lacks safe timer evidence")
         new_marker = _read_marker(meta, new_harness, new_session)
-        if new_marker is not None and (
+        if returning and new_marker is None:
+            raise ValueError("return predecessor has no required-binding marker")
+        if returning and new_marker.get("state") == "retired":
+            _check_marker(meta, root, enrollment_id, destination, record)
+        elif new_marker is not None and (
                 new_marker.get("root") != str(root)
                 or new_marker.get("enrollment_id") != enrollment_id
                 or new_marker.get("state") != "pending"
@@ -1046,16 +1077,18 @@ def release(root, gitdir, enrollment_id, outgoing_harness, outgoing_session_id,
                 or new_marker.get("release_evidence") != evidence):
             raise ValueError("successor already has a conflicting required-binding marker")
 
+        if preview_only:
+            return _public(root, gitdir, enrollment_id, record, outgoing)
         outgoing.update(state="released", successor=new_id, updated_at=_now())
         record.update(active_identity=None, pending_successor=new_id)
         _append_event(record, "released", identity=old_id, next_identity=new_id,
-                      evidence=evidence, timers_safe=True)
+                      evidence=evidence, timers_safe=True, returning=returning)
         _check_registry_size(registry)
         _write_marker(meta, enrollment_id, new_id, "pending", outgoing["role"],
                       predecessor=old_id, release_evidence=evidence, timers_safe=True)
         _write_marker(meta, enrollment_id, old_id, "released", outgoing["role"],
-                      outgoing["source_sha256"], successor=new_id,
-                      release_evidence=evidence, timers_safe=True)
+                      outgoing["source_sha256"], predecessor=outgoing.get("predecessor"),
+                      successor=new_id, release_evidence=evidence, timers_safe=True)
         _write_registry(meta, registry)
         return _public(root, gitdir, enrollment_id, record, outgoing)
 
@@ -1091,20 +1124,26 @@ def adopt(root, gitdir, enrollment_id, harness, session_id, source_file, role, e
             raise ValueError("successor is already active; conflicting adoption is rejected")
         if record["active_identity"] is not None or record["pending_successor"] != identity:
             raise ValueError("adoption must match the exact pending successor")
-        if existing or any(_key(binding["identity"]) == (harness, session_id)
-                           for candidate in registry["enrollments"].values()
-                           for binding in candidate["bindings"]):
-            raise ValueError("released or retired native identity cannot be adopted again")
-        if len(record["bindings"]) >= MAX_BINDINGS or len(record["events"]) >= MAX_EVENTS:
-            raise ValueError("handoff history is full")
-        outgoing = record["bindings"][-1]
-        if outgoing["state"] != "released" or outgoing["role"] != role:
-            raise ValueError("adoption must preserve the outgoing assigned role")
-        release_event = next((event for event in reversed(record["events"])
-                              if event.get("action") == "released"
-                              and event.get("identity") == outgoing["identity"]), None)
-        if release_event is None or release_event.get("timers_safe") is not True:
+        release_event = record["events"][-1] if record["events"] else {}
+        if (release_event.get("action") != "released" or release_event.get("next_identity") != identity
+                or release_event.get("timers_safe") is not True):
             raise ValueError("explicit safe release evidence is missing")
+        returning = release_event.get("returning") is True
+        previous = release_event.get("identity") or {}
+        outgoing = _find(record, previous.get("harness"), previous.get("session_id"))
+        if not outgoing or outgoing["state"] != "released" or outgoing["role"] != role:
+            raise ValueError("adoption must preserve the outgoing assigned role")
+        if returning:
+            if (existing is None or existing["state"] != "retired"
+                    or outgoing.get("predecessor") != identity or existing.get("successor") != outgoing["identity"]):
+                raise ValueError("return requires the exact retired predecessor of this enrollment")
+        elif existing or any(_key(binding["identity"]) == (harness, session_id)
+                             for candidate in registry["enrollments"].values()
+                             for binding in candidate["bindings"]):
+            raise ValueError("released or retired native identity cannot be adopted again")
+        if ((not returning and len(record["bindings"]) >= MAX_BINDINGS)
+                or len(record["events"]) >= MAX_EVENTS):
+            raise ValueError("handoff history is full")
 
         old_marker = _read_marker(meta, outgoing["identity"]["harness"], outgoing["identity"]["session_id"])
         if (old_marker is None or old_marker.get("enrollment_id") != enrollment_id
@@ -1133,30 +1172,36 @@ def adopt(root, gitdir, enrollment_id, harness, session_id, source_file, role, e
                 raise ValueError("pending marker conflicts with recorded release")
         elif (next_marker.get("state") != "active"
               or next_marker.get("source_sha256") != _digest(data)
-              or next_marker.get("adoption_evidence") != evidence):
+              or next_marker.get("adoption_evidence") != evidence
+              or next_marker.get("release_evidence") != release_event.get("evidence")):
             raise ValueError("interrupted adoption marker conflicts with this request")
 
         old_file = _read_session(root, harness, session_id)
         if old_file is not None and old_file != data:
-            raise ValueError("prepared successor file differs from reviewed source")
+            if not returning or _digest(old_file) != existing["source_sha256"]:
+                raise ValueError("prepared successor file differs from reviewed source")
         now = _now()
         binding = {"identity": identity, "role": role, "state": "active",
                    "source_file": str(source_file), "source_sha256": _digest(data),
                    "source_bytes": len(data), "created_at": now, "updated_at": now,
                    "predecessor": outgoing["identity"], "successor": None}
         outgoing.update(state="retired", successor=identity, updated_at=now)
-        record["bindings"].append(binding)
+        if returning:
+            binding["created_at"] = existing["created_at"]
+            record["bindings"][record["bindings"].index(existing)] = binding
+        else:
+            record["bindings"].append(binding)
         record.update(active_identity=identity, pending_successor=None)
         _append_event(record, "adopted", identity=identity, predecessor=outgoing["identity"],
                       role=role, evidence=evidence, source_sha256=binding["source_sha256"],
-                      source_file=str(source_file))
+                      source_file=str(source_file), returning=returning)
         _check_registry_size(registry)
         _write_marker(meta, enrollment_id, identity, "active", role, binding["source_sha256"],
                       predecessor=outgoing["identity"], release_evidence=release_event["evidence"],
                       adoption_evidence=evidence, timers_safe=True)
         _write_marker(meta, enrollment_id, outgoing["identity"], "retired", outgoing["role"],
-                      outgoing["source_sha256"], successor=identity,
-                      release_evidence=release_event["evidence"],
+                      outgoing["source_sha256"], predecessor=outgoing.get("predecessor"),
+                      successor=identity, release_evidence=release_event["evidence"],
                       adoption_evidence=evidence, timers_safe=True)
         if old_file != data:
             _write_session(root, harness, session_id, data)

@@ -2889,6 +2889,11 @@ def build_parser():
     transfer.add_argument("--reason", required=True)
     transfer.add_argument("--from-session", required=True,
                           help="the exact current owner session authorizing this transfer")
+    transfer.add_argument("--completion-only", action="store_true",
+                          help="move only launched work or an unsent completion under an exact handoff")
+    transfer.add_argument("--from-harness", choices=("claude", "codex", "opencode"))
+    transfer.add_argument("--from-surface")
+    transfer.add_argument("--operation-id", help="stable handoff operation UUID for reconciliation")
     order = sub.add_parser("order", help="place a worktree in manual service order")
     order.add_argument("worktree")
     anchor = order.add_mutually_exclusive_group()
@@ -3175,11 +3180,44 @@ def _main(argv, product_umask):
                               "credit_seconds": row["credit_seconds"]}, indent=2))
         elif args.command_name == "transfer":
             owner = owner_from_args(args)
+            exact_options = (args.from_harness, args.from_surface, args.operation_id)
+            require(all(exact_options) if args.completion_only else not any(exact_options),
+                    "--completion-only requires --from-harness, --from-surface and --operation-id together")
+            operation = None
+            if args.completion_only:
+                predecessor = canonical_owner(args.from_harness, args.from_session, args.from_surface)
+                operation = canonical_uuid(args.operation_id, "--operation-id")
+                require(predecessor != owner, "Handoff requires a different owner")
             with immediate_transaction(db):
                 row = current_request(db, args.request_id)
                 old = {"harness": row["owner_harness"], "session": row["owner_session"], "surface": row["owner_surface"]}
-                require(row["owner_session"] == canonical_session(row["owner_harness"], args.from_session),
-                        "--from-session must be the current reservation owner")
+                if operation is not None:
+                    transition = db.execute("""SELECT data_json FROM events
+                        WHERE reservation_id=? AND kind='owner_transferred' ORDER BY id DESC LIMIT 1""",
+                        (row["id"],)).fetchone()
+                    last = json.loads(transition["data_json"]) if transition else {}
+                    if last.get("operation_id") == operation:
+                        require(old == owner and last.get("old_owner") == predecessor
+                                and last.get("new_owner") == owner and last.get("reason") == args.reason,
+                                "Recorded transfer conflicts with this handoff")
+                        print(json.dumps({"request_id": row["id"], "from": predecessor, "to": owner,
+                                          "operation_id": operation, "idempotent": True}, indent=2))
+                        return 0
+                    prior_operation = db.execute("""SELECT 1 FROM events
+                        WHERE reservation_id=? AND kind='owner_transferred'
+                        AND json_extract(data_json, '$.operation_id')=? LIMIT 1""",
+                        (row["id"], operation)).fetchone()
+                    require(prior_operation is None, "A later transition superseded this handoff")
+                    require(old == predecessor, "Exact predecessor no longer owns this reservation")
+                    require(
+                        (row["state"] == "reserved" and row["launch_intent_at"] is not None
+                         and row["wake_status"] is None)
+                        or (row["state"] == "finished" and row["wake_status"] in ("pending", "unavailable")),
+                        "Work is unlaunched or completion dispatch has begun; retain the recorded owner",
+                    )
+                else:
+                    require(row["owner_session"] == canonical_session(row["owner_harness"], args.from_session),
+                            "--from-session must be the current reservation owner")
                 if row["state"] == "waiting":
                     freeze_credit(db, row, now())
                     db.execute("UPDATE reservations SET helper_id=NULL,heartbeat_at=NULL,credit_started_at=NULL WHERE id=?",
@@ -3197,8 +3235,10 @@ def _main(argv, product_umask):
                                  (owner["harness"], owner["session"], owner["surface"], row["id"],
                                   old["harness"], old["session"], old["surface"]))
                 require(cur.rowcount == 1, "Reservation owner changed during transfer; inspect current status")
-                event(db, "owner_transferred", row["id"], old_owner=old, new_owner=owner, reason=args.reason)
-            print(json.dumps({"request_id": row["id"], "from": old, "to": owner}, indent=2))
+                receipt = {"operation_id": operation, "idempotent": False} if operation else {}
+                event(db, "owner_transferred", row["id"], old_owner=old, new_owner=owner,
+                      reason=args.reason, **receipt)
+            print(json.dumps({"request_id": row["id"], "from": old, "to": owner, **receipt}, indent=2))
         elif args.command_name == "order":
             with immediate_transaction(db):
                 resolve_actor(db, args.actor)

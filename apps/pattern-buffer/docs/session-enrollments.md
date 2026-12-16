@@ -117,6 +117,16 @@ Adoption does not copy the predecessor's private checkpoint metadata, timers, na
 Follow the printed checkpoint setup command and verify configuration and eventual model reception separately.
 Do not close the predecessor's tab or restart another agent merely because release or adoption succeeded.
 
+## Return to the prior live session
+
+Treat a return as a new handoff with newly reviewed standing context, a fresh checkpoint and its own evidence.
+From the current active owner, add `--return-to-predecessor` to `enrollment-release` and name the exact prior session in the same enrollment.
+The prior session runs `enrollment-adopt` with the new reviewed inputs and follows its printed checkpoint command.
+For an existing checkpoint, save the fresh note and restore only the approved checkpoint settings.
+The durable enrollment and its event history stay with the work.
+During the pending release, both sessions are held until the named owner adopts.
+An ordinary release still refuses a previously bound successor.
+
 ## Retire an exact enrollment
 
 Use retirement only with explicit existing authority for this exact target.
