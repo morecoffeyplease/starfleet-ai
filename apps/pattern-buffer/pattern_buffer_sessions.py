@@ -1052,6 +1052,32 @@ def release(root, gitdir, enrollment_id, outgoing_harness, outgoing_session_id,
         if record["active_identity"] != old_id or outgoing["state"] != "active":
             raise ValueError("only the exact active owner may release this enrollment")
         destination = _find(record, new_harness, new_session)
+        if mode == "abandon":
+            old_marker = _read_marker(meta, old_harness, old_session)
+            new_marker = _read_marker(meta, new_harness, new_session)
+            if ((old_marker is not None and old_marker["state"] == "released")
+                    or (new_marker is not None and new_marker["state"] == "pending"
+                        and (new_marker.get("enrollment_id") == enrollment_id
+                             or new_marker.get("predecessor") == old_id))):
+                raise ValueError("release markers already exist; recover the original operation")
+            if new_marker is not None and (new_marker.get("root") != str(root)
+                                           or new_marker.get("enrollment_id") not in registry["enrollments"]):
+                raise ValueError("cannot verify successor marker; preserve the original operation")
+            if new_marker is not None and new_marker["enrollment_id"] == enrollment_id:
+                if destination is None or destination["state"] != "retired":
+                    raise ValueError("cannot verify successor marker; preserve the original operation")
+                _check_marker(meta, root, enrollment_id, destination, record)
+            _check_marker(meta, root, enrollment_id, outgoing, record)
+            if _file_status(root, outgoing) != "valid":
+                raise ValueError("outgoing standing context is not valid; preserve the original operation")
+            if not abandoned:
+                _append_event(record, "release_abandoned", identity=old_id, next_identity=new_id,
+                              evidence=evidence, returning=returning)
+                _check_registry_size(registry)
+                _write_registry(meta, registry)
+            return {"state": "abandoned", "enrollment_id": enrollment_id,
+                    "identity": old_id, "next_identity": new_id, "evidence": evidence}
+
         if returning:
             if (destination is None or destination["state"] != "retired"
                     or outgoing.get("predecessor") != new_id or destination.get("successor") != old_id):
@@ -1060,7 +1086,7 @@ def release(root, gitdir, enrollment_id, outgoing_harness, outgoing_session_id,
             if (new_harness, new_session) in _all_keys(registry):
                 raise ValueError("successor identity is already bound or reserved")
             _check_collision(registry, new_harness, new_session)
-        if not abandoned and len(record["events"]) >= MAX_EVENTS:
+        if len(record["events"]) >= MAX_EVENTS:
             raise ValueError("handoff history is full")
 
         old_marker = _read_marker(meta, old_harness, old_session)
@@ -1088,20 +1114,6 @@ def release(root, gitdir, enrollment_id, outgoing_harness, outgoing_session_id,
                 or new_marker.get("role") != outgoing["role"]
                 or new_marker.get("release_evidence") != evidence):
             raise ValueError("successor already has a conflicting required-binding marker")
-
-        if mode == "abandon":
-            if old_marker["state"] == "released" or (new_marker is not None and new_marker["state"] == "pending"):
-                raise ValueError("release markers already exist; recover the original operation")
-            _check_marker(meta, root, enrollment_id, outgoing, record)
-            if _file_status(root, outgoing) != "valid":
-                raise ValueError("outgoing standing context is not valid; preserve the original operation")
-            if not abandoned:
-                _append_event(record, "release_abandoned", identity=old_id, next_identity=new_id,
-                              evidence=evidence, returning=returning)
-                _check_registry_size(registry)
-                _write_registry(meta, registry)
-            return {"state": "abandoned", "enrollment_id": enrollment_id,
-                    "identity": old_id, "next_identity": new_id, "evidence": evidence}
 
         if mode == "preview":
             # A matching released marker already attests to timer cleanup.

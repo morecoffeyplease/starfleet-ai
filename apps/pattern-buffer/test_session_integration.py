@@ -108,6 +108,33 @@ class SessionIntegrationTests(unittest.TestCase):
         receipt = json.loads(self.cli("enrollment-status", "--harness", "codex", "--session", self.other).stdout)
         self.assertEqual(receipt["state"], "pending")
 
+    def test_abandonment_accepts_independently_enrolled_successors(self):
+        enrollment = self.enroll()
+        self.enroll(self.other, self.beta)
+        status = ("enrollment-status", "--harness", "codex", "--session")
+        independent = json.loads(self.cli(*status, self.other).stdout)
+        outgoing = ("--harness", "codex", "--session", self.session)
+        release = ("enrollment-release", *outgoing, "--enrollment-id", enrollment["enrollment_id"],
+                   "--next-harness", "codex")
+
+        ineligible = (*release, "--next-session", self.other, "--evidence", "ineligible-successor")
+        self.assertIn("already bound", self.cli(*ineligible, success=False).stderr)
+        self.assertEqual(json.loads(self.cli(*ineligible, "--abandon").stdout)["state"], "abandoned")
+
+        later_session = str(uuid.uuid4())
+        later = (*release, "--next-session", later_session, "--evidence", "lost-abandonment-receipt")
+        receipt = json.loads(self.cli(*later, "--abandon").stdout)
+        self.enroll(later_session, self.beta)
+        later_binding = json.loads(self.cli(*status, later_session).stdout)
+        self.assertEqual(json.loads(self.cli(*later, "--abandon").stdout), receipt)
+        self.assertIn("evidence was already abandoned", self.cli(*later, success=False).stderr)
+
+        corrected = (*release, "--next-session", str(uuid.uuid4()), "--evidence", "corrected-successor")
+        self.assertEqual(json.loads(self.cli(*corrected).stdout)["state"], "released")
+        for binding in (independent, later_binding):
+            current = self.cli(*status, binding["session_id"])
+            self.assertEqual(json.loads(current.stdout), binding)
+
     def interrupt_release(self, args, boundary):
         interrupt = """
 import os

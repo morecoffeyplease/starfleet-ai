@@ -102,6 +102,7 @@ pattern-buffer --cwd /absolute/worktree enrollment-release --harness codex --ses
 To withdraw an unstarted release, the outgoing owner can repeat its exact command with `--abandon`.
 Pattern Buffer checks both release markers under the registry lock and keeps the original retry available if either marker shows a partial release.
 If neither marker was written and the outgoing binding is still valid, it records the abandonment and rejects a later release using the same evidence.
+The intended successor can have an independent enrollment, which the abandonment leaves intact.
 
 The named replacement then adopts from its own native session.
 Run `enrollment-status` and `enrollment-adopt` separately, naming your exact harness and session.
