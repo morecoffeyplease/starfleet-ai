@@ -185,7 +185,7 @@ def locked_seat(identifier):
                 if time.monotonic() >= deadline:
                     raise ValueError('Policy Guard seat is busy; retry at a safe boundary')
                 time.sleep(0.02)
-        yield
+        yield stream
 
 
 @contextlib.contextmanager
