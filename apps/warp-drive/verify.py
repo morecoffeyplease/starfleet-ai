@@ -997,8 +997,18 @@ def test_cpu_profile_report(temp):
             return list(db.iterdump())
 
     before = snapshot()
+    files_before = set(state.iterdir())
     fallback, profiled = parse_json(run_cli(state, *command))["groups"]
+    check(set(state.iterdir()) == files_before, "report created ledger sidecars")
     check(snapshot() == before, "report changed ledger data")
+    with contextlib.closing(warp_drive.connect(state)) as db:
+        with db:
+            warp_drive.set_setting(db, "policy_version", "warp-drive-admission-v8")
+        check((state / "warp-drive.sqlite3-wal").stat().st_size > 0, "fixture has no committed WAL frames")
+        live_profile = parse_json(run_cli(state, *command))["groups"][1]
+        check(live_profile["current_estimate_cores_before_host_cap"] == 8 and
+              live_profile["current_estimate_source"] == "fallback",
+              "report missed the live WAL or did not apply the scheduler policy fallback")
     check(fallback["profile"] is None and fallback["current_estimate_cores_before_host_cap"] == 8 and
           fallback["cpu_samples"] == 1 and fallback["p90_accounted_average_cores"] is None and
           fallback["paired_core_hour_samples"] == 0,
