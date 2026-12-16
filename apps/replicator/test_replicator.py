@@ -85,10 +85,11 @@ class ReplicatorCliTests(unittest.TestCase):
             "    raise SystemExit(91)\n")
         cmux.chmod(0o700)
 
-        def run(step, owner, digest=None, extra=()):
+        def run(step, owner, digest=None, extra=(), interrupt=False):
             environment = {**self.environment,
                 "PATH": os.pathsep.join((str(self.bin_dir), str(Path(shutil.which("git")).parent))),
                 "FIXTURE_INVENTORY": json.dumps(inventory), "FIXTURE_RECORDS": json.dumps(records),
+                "FIXTURE_INTERRUPT_RELEASE": "1" if interrupt else "0",
                 "CMUX_WORKSPACE_ID": workspace, "CMUX_SURFACE_ID": owner["surface"],
                 ("CODEX_THREAD_ID" if owner["harness"] == "codex" else "CLAUDE_CODE_SESSION_ID"): owner["session"]}
             args = [installation["command"], "handoff", step, "--scope", str(scope)]
@@ -123,9 +124,10 @@ class ReplicatorCliTests(unittest.TestCase):
         for name, marker in component_source.items():
             fixture = self.bin_dir / name
             fixture.write_text(
-                "#!" + sys.executable + "\nimport json, sys\n"
+                "#!" + sys.executable + "\nimport json, os, sys\n"
                 f"if '--help' in sys.argv:\n    print({marker!r}); raise SystemExit(0)\n"
                 f"assert {name!r} == 'pattern-buffer' and sys.argv[1] == 'enrollment-release'\n"
+                "if os.environ['FIXTURE_INTERRUPT_RELEASE'] == '1': raise SystemExit(71)\n"
                 "def value(flag): return sys.argv[sys.argv.index(flag) + 1]\n"
                 "print(json.dumps({'state': 'released', 'history': [{'action': 'released', "
                 "'evidence': value('--evidence'), 'next_identity': {'session_id': value('--next-session'), "
@@ -145,6 +147,17 @@ class ReplicatorCliTests(unittest.TestCase):
         records[incoming["session"]]["pid"] += 1
         self.assertIn("plan changed", run("release", outgoing, digest).stderr)
         records[incoming["session"]]["pid"] -= 1
+        interrupted = run("release", outgoing, digest, interrupt=True)
+        self.assertNotEqual(interrupted.returncode, 0)
+        self.assertFalse(result("status", outgoing)["record"]["released"])
+        records[incoming["session"]]["pid"] += 1
+        recovered_digest = result("preview", incoming)["plan_sha256"]
+        recovery = run("refresh", incoming, recovered_digest, (
+            "--previous-plan-sha256", digest, "--recovery-reference", "disposable restart before release receipt"))
+        self.assertEqual(recovery.returncode, 0, recovery.stderr)
+        self.assertFalse(json.loads(recovery.stdout)["released"])
+        self.assertIn("recorded outgoing release", run("accept", incoming, recovered_digest).stderr)
+        digest = recovered_digest
         released = result("release", outgoing, digest)
         self.assertEqual(result("release", outgoing, digest), released)
         self.assertFalse(released["accepted"])
@@ -163,9 +176,19 @@ class ReplicatorCliTests(unittest.TestCase):
         refreshed = json.loads(refreshed_run.stdout)
         self.assertTrue(refreshed["released"])
         self.assertFalse(refreshed["accepted"])
-        self.assertEqual(refreshed["recoveries"][0]["previous_plan_sha256"], digest)
+        self.assertEqual(len(refreshed["recoveries"]), 2)
+        self.assertEqual(refreshed["recoveries"][-1]["previous_plan_sha256"], digest)
         readmitted = result("accept", incoming, fresh_digest)
         self.assertTrue(readmitted["accepted"])
+
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Fixture", "-c",
+                        "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "Changed candidate"],
+                       check=True, capture_output=True)
+        changed_candidate = result("preview", incoming)["plan_sha256"]
+        denied = run("refresh", incoming, changed_candidate, (
+            "--previous-plan-sha256", fresh_digest, "--recovery-reference", "different candidate"))
+        self.assertIn("restore the reviewed candidate", denied.stderr)
+        self.assertEqual(result("status", incoming)["record"], readmitted)
 
         inventory["items"].clear()
         records.clear()
@@ -226,6 +249,23 @@ class ReplicatorCliTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "live process generation"):
                 handoff.verify_hailing_generation(replicator, incoming)
 
+    def test_scoped_warp_refuses_a_uuid_shaped_request_key_without_moving_it(self):
+        import handoff
+
+        alias, reservation, operation = (str(uuid.uuid4()) for _ in range(3))
+        owner = {"harness": "codex", "session": str(uuid.uuid4()), "surface": str(uuid.uuid4())}
+        incoming = {"harness": "claude", "session": str(uuid.uuid4()), "surface": str(uuid.uuid4())}
+        scope = {"outgoing": owner, "incoming": incoming, "operation_id": operation,
+                 "approval_reference": "disposable approval"}
+        inspected = {"reservation": {"id": reservation, "request_key": alias, "owner": owner,
+                                     "state": "finished", "wake_status": "pending",
+                                     "worktree_path": str(self.root)}}
+        transferred = {"request_id": reservation, "operation_id": operation}
+        with patch.object(handoff, "command_json", side_effect=[inspected, transferred]) as runner:
+            with self.assertRaisesRegex(ValueError, "exact Warp reservation ID"):
+                handoff.apply_warp(replicator, scope, alias, str(self.root))
+        runner.assert_called_once_with(replicator, ["warp-drive", "inspect", alias])
+
     def test_component_retry_reconciles_exact_recorded_warp_transfer(self):
         import handoff
 
@@ -247,7 +287,7 @@ class ReplicatorCliTests(unittest.TestCase):
         def component(_api, args):
             nonlocal owner
             if args[:2] == ["warp-drive", "inspect"]:
-                return {"reservation": {"owner": owner, "state": "reserved", "launch_intent_at": 1,
+                return {"reservation": {"id": warp_id, "owner": owner, "state": "reserved", "launch_intent_at": 1,
                                         "worktree_path": str(self.root)}}
             if args[:2] == ["temporal-beacon", "transfer"]:
                 return {"timer_id": timer_id, "operation_id": operation,

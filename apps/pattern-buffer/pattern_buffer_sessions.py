@@ -1033,6 +1033,8 @@ def release(root, gitdir, enrollment_id, outgoing_harness, outgoing_session_id,
                     or prior.get("returning", False) != returning):
                 raise ValueError("conflicting duplicate release is rejected")
             _check_marker(meta, root, enrollment_id, outgoing, record)
+            if preview_only:
+                return False
             return _public(root, gitdir, enrollment_id, record, outgoing)
         if any(event.get("action") == "released" and event.get("identity") == old_id
                and event.get("evidence") == evidence for event in record["events"]):
@@ -1078,7 +1080,8 @@ def release(root, gitdir, enrollment_id, outgoing_harness, outgoing_session_id,
             raise ValueError("successor already has a conflicting required-binding marker")
 
         if preview_only:
-            return _public(root, gitdir, enrollment_id, record, outgoing)
+            # A matching released marker already attests to timer cleanup.
+            return old_marker["state"] == "active"
         outgoing.update(state="released", successor=new_id, updated_at=_now())
         record.update(active_identity=None, pending_successor=new_id)
         _append_event(record, "released", identity=old_id, next_identity=new_id,

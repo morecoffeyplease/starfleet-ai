@@ -3875,7 +3875,8 @@ sys.exit(int(os.environ.get('FAKE_CMUX_EXIT', '0')))
                     f"gate=Path({str(release)!r}); "
                     "deadline=time.time()+15; "
                     "exec('while not gate.exists() and time.time()<deadline: time.sleep(0.02)')")
-    submitted = parse_json(run_cli(state, "submit", "--key", "transfer-active-command",
+    request_key = uuid_text().lower()
+    submitted = parse_json(run_cli(state, "submit", "--key", request_key,
         *owner_args(old_owner), "--size", "light", "--family", "verify", "--workers", "1",
         "--expected-runtime", "30", "--repo", worktree, "--worktree", worktree,
         "--", sys.executable, "-c", command_code, env=helper_env))
@@ -3908,6 +3909,8 @@ sys.exit(int(os.environ.get('FAKE_CMUX_EXIT', '0')))
     refusal = run_cli(state, *transfer, "--from-surface", uuid_text(), env=helper_env, ok=False)
     check("Exact predecessor no longer owns" in refusal.stderr, "wrong predecessor surface was accepted")
     transfer = (*transfer, "--from-surface", old_owner["surface"])
+    alias = run_cli(state, "transfer", request_key, *transfer[2:], env=helper_env, ok=False)
+    check("requires the exact reservation ID" in alias.stderr, "UUID request key was accepted as a reservation ID")
     receipt = parse_json(run_cli(state, *transfer, env=helper_env))
     check(receipt["operation_id"] == operation and receipt["idempotent"] is False,
           "new transfer did not record its stable operation")

@@ -448,6 +448,7 @@ def apply_lane(api, scope, tool, root):
 def apply_warp(api, scope, key, root):
     outgoing, incoming = scope["outgoing"], scope["incoming"]
     inspected = command_json(api, ["warp-drive", "inspect", key])["reservation"]
+    require(str(inspected.get("id", "")).lower() == key, "Enter the exact Warp reservation ID, without substituting a request key")
     require(inspected.get("worktree_path") == root, "Warp reservation is outside the handoff checkout")
     dispatch = inspected.get("wake_status")
     if all(str(inspected["owner"].get(field, "")).lower() == outgoing[field]
@@ -528,8 +529,12 @@ def verify_completed_resource(api, scope, checkout, name):
                 and owner.get("state") == "matches" and owner.get("actual") == expected)
     tool, key = name.split(":", 1)
     if tool == "warp-drive":
-        owner = command_json(api, [tool, "inspect", key])["reservation"]["owner"]
-        return all(str(owner.get(field, "")).lower() == incoming[field] for field in ("harness", "session", "surface"))
+        reservation = command_json(api, [tool, "inspect", key])["reservation"]
+        owner = reservation["owner"]
+        return (str(reservation.get("id", "")).lower() == key
+                and reservation.get("worktree_path") == checkout["root"]
+                and all(str(owner.get(field, "")).lower() == incoming[field]
+                        for field in ("harness", "session", "surface")))
     if tool == "discord-watch":
         receipt = command_json(api, [tool, "managed", key])
         return receipt.get("managed") is True and receipt.get("owner_session", "").lower() == incoming["session"]
@@ -628,15 +633,15 @@ def journal_status(api, args):
 
 def refresh_plan(record, plan, digest, args):
     require(record and record["plan_sha256"] == args.previous_plan_sha256
-            and record["custody"] == "pending_component_transfer" and record["released"],
-            "Refresh requires the recorded release and its exact prior digest")
+            and record["custody"] == "pending_component_transfer",
+            "Refresh requires an incomplete operation and its exact prior digest")
     previous, current = record["plan"], plan
     require(previous["scope"] == current["scope"], "Recovery cannot change the approved owner pair or resource scope")
     old_checkout, new_checkout = previous["checkout"], current["checkout"]
     require(all(old_checkout[field] == new_checkout[field] for field in ("root", "gitdir", "branch")),
             "Recovery cannot move to a different checkout or branch")
-    require(old_checkout["head"] == new_checkout["head"] or not record.get("resources"),
-            "Candidate changed after component transfer started; restore the reviewed candidate")
+    require(old_checkout["head"] == new_checkout["head"],
+            "Candidate changed; restore the reviewed candidate before refreshing")
     require(digest != record["plan_sha256"], "Plan is already current")
     record.setdefault("recoveries", []).append({"previous_plan_sha256": record["plan_sha256"],
         "plan_sha256": digest, "evidence": recovery_reference(args.recovery_reference), "at": timestamp()})

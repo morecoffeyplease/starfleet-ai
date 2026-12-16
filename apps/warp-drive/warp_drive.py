@@ -3190,7 +3190,12 @@ def _main(argv, product_umask):
                 operation = canonical_uuid(args.operation_id, "--operation-id")
                 require(predecessor != owner, "Handoff requires a different owner")
             with immediate_transaction(db):
-                row = current_request(db, args.request_id)
+                if operation is None:
+                    row = current_request(db, args.request_id)
+                else:
+                    request_id = canonical_uuid(args.request_id, "reservation ID").lower()
+                    row = db.execute("SELECT * FROM reservations WHERE id=?", (request_id,)).fetchone()
+                    require(row is not None, "Completion transfer requires the exact reservation ID")
                 old = {"harness": row["owner_harness"], "session": row["owner_session"], "surface": row["owner_surface"]}
                 if operation is not None:
                     require(args.from_worktree.is_absolute() and

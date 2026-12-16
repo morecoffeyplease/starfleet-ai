@@ -3250,11 +3250,11 @@ def session_command(root, gitdir, args):
         require_own_session(args.harness, args.session)
         release_args = (root, gitdir, args.enrollment_id, args.harness, args.session,
                         args.next_harness, args.next_session, args.evidence)
-        previous = store.release(*release_args, timers_safe=True, returning=args.return_to_predecessor,
-                                 preview_only=True)
+        needs_checkpoint_cleanup = store.release(
+            *release_args, timers_safe=True, returning=args.return_to_predecessor, preview_only=True)
         helper = checkpoints()
         state_path_ = helper._state_path(gitdir, args.harness, args.session)
-        if state_path_.exists() and previous.state == "active":
+        if needs_checkpoint_cleanup and state_path_.exists():
             from types import SimpleNamespace
             _, prior = helper._load_state(sys.modules[__name__], root, gitdir, args.harness, args.session)
             result = helper.handle_cli(sys.modules[__name__], root, gitdir, SimpleNamespace(

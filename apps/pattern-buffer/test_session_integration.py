@@ -64,6 +64,39 @@ class SessionIntegrationTests(unittest.TestCase):
             "hook_event_name": event, "source": "compact", "cwd": str(self.root), "session_id": session})
         return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
 
+    def test_checkpointed_release_recovers_after_marker_write(self):
+        enrollment = self.enroll()
+        exact = ("--harness", "codex", "--session", self.session)
+        note = self.home / "note.md"
+        note.write_text(NOTE)
+        self.cli("checkpoint-init", *exact, "--compact-at", "91")
+        self.cli("checkpoint-save", *exact, "--file", str(note))
+        args = ("enrollment-release", *exact, "--enrollment-id", enrollment["enrollment_id"],
+                "--next-harness", "codex", "--next-session", self.other, "--evidence", "reviewed-interruption")
+        interrupt = """
+import os
+import runpy
+import sys
+
+def trace(frame, event, arg):
+    if event == "call" and frame.f_code.co_name == "_write_registry":
+        os._exit(71)
+    return trace
+
+sys.settrace(trace)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        crashed = subprocess.run([sys.executable, "-c", interrupt, str(SCRIPT),
+                                  "--cwd", str(self.root), *args], env=self.env,
+                                 capture_output=True, text=True)
+        self.assertEqual(crashed.returncode, 71, crashed.stderr)
+        released = json.loads(self.cli(*args).stdout)
+        self.assertEqual(released["state"], "released")
+        self.assertEqual(json.loads(self.cli(*args).stdout), released)
+        successor = self.cli("enrollment-status", "--harness", "codex", "--session", self.other)
+        self.assertEqual(json.loads(successor.stdout)["state"], "pending")
+
     def test_two_sessions_receive_distinct_missions_without_mutating_default(self):
         original = self.default.read_bytes()
         first = self.enroll()
