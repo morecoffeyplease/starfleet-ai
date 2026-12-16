@@ -174,6 +174,17 @@ An unconfigured profile or slot count uses the fallback, as does a scheduler wit
 The selected estimate is recorded at submission and profile edits affect only new keys.
 Retry a stable key with the same original profile flag, regardless of later configuration changes.
 
+Run `warp-drive config cpu-profile suggest` to compare recent heavy-job CPU use with the current local profile or fallback estimate before the host cap.
+The report reads the last seven days of successful completions and uses samples with at least 60 seconds of execution and valid waited-child CPU accounting.
+It groups requests by recorded family, worker count, and submitted profile, and reports coverage and exclusions for each group.
+The median and p90 are calculated from per-run average cores.
+The report shows each p90 only when at least ten corresponding measurements are available.
+Estimated and accounted core-hours use the same runs with both a recorded grant estimate and child CPU measurements.
+Peak child RSS is a per-run maximum, and both measurements exclude Docker, daemons, and orphaned processes.
+Use the report to choose estimates to test with comparable startup and service load.
+The command queries the live ledger in one read-only SQLite transaction.
+SQLite may create or update its normal write-ahead log coordination files beside the database.
+
 The target defaults to 95 percent and can be changed by the configured operator with `warp-drive config target 0.90 --actor OPERATOR_ID`.
 New grants stay in projected load until a host sample arrives at least ten seconds after their helper start or grant time.
 Fitting work receives its ordinary worktree turn before an aged request protects its worktree from heavy backfill.
