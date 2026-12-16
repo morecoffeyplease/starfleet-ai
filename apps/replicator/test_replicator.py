@@ -126,7 +126,10 @@ class ReplicatorCliTests(unittest.TestCase):
             fixture.write_text(
                 "#!" + sys.executable + "\nimport json, os, sys\n"
                 f"if '--help' in sys.argv:\n    print({marker!r}); raise SystemExit(0)\n"
-                f"assert {name!r} == 'pattern-buffer' and sys.argv[1] == 'enrollment-release'\n"
+                f"assert {name!r} == 'pattern-buffer'\n"
+                "if sys.argv[1] == 'enrollment-status':\n"
+                f"    print(json.dumps({{'enrollment_id': {enrollment!r}, 'state': 'active', 'file_status': 'valid'}})); raise SystemExit(0)\n"
+                "assert sys.argv[1] == 'enrollment-release'\n"
                 "if os.environ['FIXTURE_INTERRUPT_RELEASE'] == '1': raise SystemExit(71)\n"
                 "def value(flag): return sys.argv[sys.argv.index(flag) + 1]\n"
                 "print(json.dumps({'state': 'released', 'history': [{'action': 'released', "
@@ -147,6 +150,17 @@ class ReplicatorCliTests(unittest.TestCase):
         records[incoming["session"]]["pid"] += 1
         self.assertIn("plan changed", run("release", outgoing, digest).stderr)
         records[incoming["session"]]["pid"] -= 1
+        denied = run("release", outgoing, digest, interrupt=True)
+        self.assertNotEqual(denied.returncode, 0)
+        absent_peer = inventory["items"].pop()
+        archived = run("abandon", outgoing, digest, ("--recovery-reference", "first release did not run"))
+        self.assertEqual(archived.returncode, 0, archived.stderr)
+        self.assertEqual(result("status", outgoing)["record"]["custody"], "abandoned")
+        inventory["items"].append(absent_peer)
+
+        scope_note["operation_id"] = str(uuid.uuid4())
+        scope.write_text(json.dumps(scope_note))
+        digest = result("preview", outgoing)["plan_sha256"]
         interrupted = run("release", outgoing, digest, interrupt=True)
         self.assertNotEqual(interrupted.returncode, 0)
         self.assertFalse(result("status", outgoing)["record"]["released"])

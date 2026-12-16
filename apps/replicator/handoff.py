@@ -149,9 +149,31 @@ def component_pins(api, scope):
     return pins
 
 
-def snapshot(api, scope, actor=None):
+def native_inventory(api):
     cmux = shutil.which("cmux")
     require(cmux, "CMUX must be installed")
+    inventory = command_json(api, [cmux, "current", "--json", "--limit", "200"])
+    require(inventory.get("truncated") is False
+            and inventory.get("owner_availability", {}).get("agent_sessions") == "available",
+            "Complete current CMUX inventory is required")
+    return cmux, inventory
+
+
+def verify_actor(api, cmux, owner, role):
+    native_cwd, caller, check = api.caller_identity(os.environ)
+    require(check.status == "ready" and api.worktree_check(native_cwd).status == "ready",
+            "Run from the exact native owner in this checkout")
+    observed = normalize_owner({"harness": caller["harness"], "session": caller["session_id"],
+                                "surface": caller["panel_id"], "workspace": caller["workspace_id"]})
+    require(observed == owner, f"Only the exact {role} owner may perform this step")
+    projection = command_json(api, [cmux, "--json", "--id-format", "uuids", "identify"]).get("caller") or {}
+    require(projection.get("surface_type") == "terminal"
+            and str(projection.get("surface_id", "")).lower() == observed["surface"]
+            and str(projection.get("workspace_id", "")).lower() == observed["workspace"],
+            "CMUX caller identity differs from the selected native owner")
+
+
+def snapshot(api, scope, actor=None):
     root = Path.cwd().resolve(strict=True)
     require(api.git_value("git", root, "rev-parse", "--show-toplevel") == ("ready", str(root)),
             "Run from the exact checkout root")
@@ -159,26 +181,13 @@ def snapshot(api, scope, actor=None):
     head_status, head = api.git_value("git", root, "rev-parse", "HEAD")
     branch_status, branch = api.git_value("git", root, "symbolic-ref", "--short", "HEAD")
     require(directory_status == head_status == branch_status == "ready", "Checkout Git identity is unavailable")
-    inventory = command_json(api, [cmux, "current", "--json", "--limit", "200"])
-    require(inventory.get("truncated") is False
-            and inventory.get("owner_availability", {}).get("agent_sessions") == "available",
-            "Complete current CMUX inventory is required")
+    cmux, inventory = native_inventory(api)
     checkout = {"root": str(root), "gitdir": str(directories[0]), "branch": branch, "head": head}
     owners, activity = {}, {}
     for role in ("outgoing", "incoming"):
         owners[role], activity[role] = owner_snapshot(api, cmux, inventory, scope[role], root)
     if actor is not None:
-        native_cwd, caller, check = api.caller_identity(os.environ)
-        require(check.status == "ready" and api.worktree_check(native_cwd).status == "ready",
-                "Run from the exact native owner in this checkout")
-        observed = normalize_owner({"harness": caller["harness"], "session": caller["session_id"],
-                                    "surface": caller["panel_id"], "workspace": caller["workspace_id"]})
-        require(observed == scope[actor], f"Only the exact {actor} owner may perform this step")
-        projection = command_json(api, [cmux, "--json", "--id-format", "uuids", "identify"]).get("caller") or {}
-        require(projection.get("surface_type") == "terminal"
-                and str(projection.get("surface_id", "")).lower() == observed["surface"]
-                and str(projection.get("workspace_id", "")).lower() == observed["workspace"],
-                "CMUX caller identity differs from the selected native owner")
+        verify_actor(api, cmux, scope[actor], actor)
         other = "incoming" if actor == "outgoing" else "outgoing"
         require(activity[other] == "idle", f"The {other} owner must be idle at the handoff boundary")
     return {"checkout": checkout, "native": owners, "component_pins": component_pins(api, scope)}
@@ -649,14 +658,42 @@ def refresh_plan(record, plan, digest, args):
     record.pop("accepted_at", None)
 
 
+def abandon_operation(api, args, operation):
+    root = Path.cwd().resolve(strict=True)
+    status, directories = api.git_directories("git", root)
+    require(status == "ready", "Run abandon from the recorded Git checkout")
+    gitdir = directories[0]
+    with locked_journal(gitdir) as path:
+        record = private_json(path, api.MAX_INPUT_BYTES) if path.exists() else None
+        require(record is not None and record["plan_sha256"] == args.plan_sha256 and not record["released"],
+                "Abandon requires the recorded digest of an operation without a completed release")
+        plan = record["plan"]
+        scope = plan["scope"]
+        require(scope["operation_id"] == operation and plan["checkout"]["root"] == str(root)
+                and plan["checkout"]["gitdir"] == str(gitdir), "Abandon requires the exact recorded operation and checkout")
+        cmux, inventory = native_inventory(api)
+        owner_snapshot(api, cmux, inventory, scope["outgoing"], root)
+        verify_actor(api, cmux, scope["outgoing"], "outgoing")
+        current = pb_status(api, scope["outgoing"], scope["pattern_buffer"]["enrollment_id"])
+        require(current["state"] == "active" and current["file_status"] == "valid",
+                "Outgoing context is not safely active; recover its exact release")
+        record.update(custody="abandoned", abandonment_reference=recovery_reference(args.recovery_reference))
+        write_record(path.with_name(operation + ".json"), record)
+        path.unlink()
+        return record
+
+
 def execute(api, args):
     action = args.handoff_action
     if action == "status":
         require(args.operation_id or args.scope, "Status requires --operation-id or --scope")
         return journal_status(api, args)
-    scope = explicit_scope(private_json(args.scope, api.MAX_INPUT_BYTES))
+    requested = private_json(args.scope, api.MAX_INPUT_BYTES)
+    if action == "abandon":
+        return abandon_operation(api, args, exact_uuid(requested.get("operation_id")))
+    scope = explicit_scope(requested)
     actor = {"release": "outgoing", "accept": "incoming", "apply": "incoming",
-             "refresh": "incoming", "retain": "incoming", "abandon": "outgoing"}.get(action)
+             "refresh": "incoming", "retain": "incoming"}.get(action)
     observed = snapshot(api, scope, actor)
     plan = {"version": 1, "scope": scope, **observed}
     digest = sha256(plan)
@@ -670,17 +707,6 @@ def execute(api, args):
         if action == "refresh":
             refresh_plan(record, plan, digest, args)
             write_record(path, record)
-            return record
-        if action == "abandon":
-            require(record is not None and record["plan_sha256"] == digest and not record["released"],
-                    "Only an operation without a completed release can be abandoned")
-            current = pb_status(api, scope["outgoing"], scope["pattern_buffer"]["enrollment_id"])
-            require(current["state"] == "active" and current["file_status"] == "valid",
-                    "Outgoing context is not safely active; recover its exact release")
-            record.update(custody="abandoned", abandonment_reference=recovery_reference(args.recovery_reference))
-            archive = path.with_name(scope["operation_id"] + ".json")
-            write_record(archive, record)
-            path.unlink()
             return record
         if action == "release":
             if record is not None and record["plan_sha256"] != digest and record["custody"] == "transferred":
