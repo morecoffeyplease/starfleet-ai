@@ -299,7 +299,7 @@ def pb_status(api, owner, enrollment_id):
     return value
 
 
-def release_context(api, scope):
+def release_command(scope):
     context = scope["pattern_buffer"]
     outgoing, incoming = scope["outgoing"], scope["incoming"]
     command = ["pattern-buffer", "enrollment-release", *actor_args(outgoing),
@@ -307,7 +307,12 @@ def release_context(api, scope):
                "--next-session", incoming["session"], "--evidence", operation_evidence(scope)]
     if context["returning"]:
         command.append("--return-to-predecessor")
-    state = command_json(api, command)
+    return command
+
+
+def release_context(api, scope):
+    incoming = scope["incoming"]
+    state = command_json(api, release_command(scope))
     latest = state["history"][-1]
     require(state["state"] == "released" and latest["action"] == "released"
             and latest["evidence"] == operation_evidence(scope)
@@ -677,7 +682,16 @@ def abandon_operation(api, args, operation):
         current = pb_status(api, scope["outgoing"], scope["pattern_buffer"]["enrollment_id"])
         require(current["state"] == "active" and current["file_status"] == "valid",
                 "Outgoing context is not safely active; recover its exact release")
-        record.update(custody="abandoned", abandonment_reference=recovery_reference(args.recovery_reference))
+        reference = recovery_reference(args.recovery_reference)
+        try:
+            receipt = command_json(api, [*release_command(scope), "--abandon"])
+        except ValueError as error:
+            raise ValueError("Pattern Buffer could not confirm abandonment; preserve and recover the original operation") from error
+        require(receipt.get("state") == "abandoned"
+                and receipt.get("enrollment_id") == scope["pattern_buffer"]["enrollment_id"]
+                and receipt.get("evidence") == operation_evidence(scope),
+                "Pattern Buffer abandonment receipt does not match the original operation")
+        record.update(custody="abandoned", abandonment_reference=reference)
         write_record(path.with_name(operation + ".json"), record)
         path.unlink()
         return record

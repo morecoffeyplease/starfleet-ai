@@ -99,6 +99,10 @@ Unresolved cancellation blocks release and must be reconciled without resubmissi
 pattern-buffer --cwd /absolute/worktree enrollment-release --harness codex --session OLD_SESSION --enrollment-id ENROLLMENT_ID --next-harness claude --next-session NEW_SESSION --evidence APPROVED_HANDOFF_REFERENCE
 ```
 
+To withdraw an unstarted release, the outgoing owner can repeat its exact command with `--abandon`.
+Pattern Buffer checks both release markers under the registry lock and keeps the original retry available if either marker shows a partial release.
+If neither marker was written and the outgoing binding is still valid, it records the abandonment and rejects a later release using the same evidence.
+
 The named replacement then adopts from its own native session.
 Run `enrollment-status` and `enrollment-adopt` separately, naming your exact harness and session.
 The hooks permit these recovery operations when the successor has a pending binding, including when its own checkpoint was already set up.

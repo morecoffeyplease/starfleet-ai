@@ -1003,8 +1003,10 @@ def enroll(root, gitdir, harness, session_id, source_file, role, validator, *,
 
 
 def release(root, gitdir, enrollment_id, outgoing_harness, outgoing_session_id,
-            next_harness, next_session_id, evidence, timers_safe, *, returning=False, preview_only=False):
-    """Release only the exact active owner after supported timer cleanup."""
+            next_harness, next_session_id, evidence, timers_safe, *, returning=False, mode="release"):
+    """Reconcile, release or abandon the exact requested ownership transition."""
+    if mode not in ("release", "preview", "abandon"):
+        raise ValueError("unknown release mode")
     enrollment_id = _enrollment_id(enrollment_id)
     old_harness, old_session = _harness(outgoing_harness), _normalize_session(outgoing_session_id, strict=True)
     new_harness, new_session = _harness(next_harness), _normalize_session(next_session_id, strict=True)
@@ -1026,14 +1028,22 @@ def release(root, gitdir, enrollment_id, outgoing_harness, outgoing_session_id,
         outgoing = _find(record, old_harness, old_session)
         if outgoing is None:
             raise ValueError("outgoing identity is not bound to this enrollment")
+        abandoned = next((event for event in reversed(record["events"])
+                          if event.get("action") == "release_abandoned" and event.get("identity") == old_id
+                          and event.get("evidence") == evidence), None)
+        if abandoned and (mode != "abandon" or abandoned.get("next_identity") != new_id
+                          or abandoned.get("returning", False) != returning):
+            raise ValueError("release evidence was already abandoned; use a fresh operation")
         prior = next((event for event in reversed(record["events"])
                       if event.get("action") == "released" and event.get("identity") == old_id), None)
         if prior and outgoing["state"] != "active":
+            if mode == "abandon":
+                raise ValueError("release already recorded; recover the original operation")
             if (prior.get("next_identity") != new_id or prior.get("evidence") != evidence
                     or prior.get("returning", False) != returning):
                 raise ValueError("conflicting duplicate release is rejected")
             _check_marker(meta, root, enrollment_id, outgoing, record)
-            if preview_only:
+            if mode == "preview":
                 return False
             return _public(root, gitdir, enrollment_id, record, outgoing)
         if any(event.get("action") == "released" and event.get("identity") == old_id
@@ -1050,7 +1060,7 @@ def release(root, gitdir, enrollment_id, outgoing_harness, outgoing_session_id,
             if (new_harness, new_session) in _all_keys(registry):
                 raise ValueError("successor identity is already bound or reserved")
             _check_collision(registry, new_harness, new_session)
-        if len(record["events"]) >= MAX_EVENTS:
+        if not abandoned and len(record["events"]) >= MAX_EVENTS:
             raise ValueError("handoff history is full")
 
         old_marker = _read_marker(meta, old_harness, old_session)
@@ -1079,7 +1089,21 @@ def release(root, gitdir, enrollment_id, outgoing_harness, outgoing_session_id,
                 or new_marker.get("release_evidence") != evidence):
             raise ValueError("successor already has a conflicting required-binding marker")
 
-        if preview_only:
+        if mode == "abandon":
+            if old_marker["state"] == "released" or (new_marker is not None and new_marker["state"] == "pending"):
+                raise ValueError("release markers already exist; recover the original operation")
+            _check_marker(meta, root, enrollment_id, outgoing, record)
+            if _file_status(root, outgoing) != "valid":
+                raise ValueError("outgoing standing context is not valid; preserve the original operation")
+            if not abandoned:
+                _append_event(record, "release_abandoned", identity=old_id, next_identity=new_id,
+                              evidence=evidence, returning=returning)
+                _check_registry_size(registry)
+                _write_registry(meta, registry)
+            return {"state": "abandoned", "enrollment_id": enrollment_id,
+                    "identity": old_id, "next_identity": new_id, "evidence": evidence}
+
+        if mode == "preview":
             # A matching released marker already attests to timer cleanup.
             return old_marker["state"] == "active"
         outgoing.update(state="released", successor=new_id, updated_at=_now())

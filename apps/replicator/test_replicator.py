@@ -132,6 +132,9 @@ class ReplicatorCliTests(unittest.TestCase):
                 "assert sys.argv[1] == 'enrollment-release'\n"
                 "if os.environ['FIXTURE_INTERRUPT_RELEASE'] == '1': raise SystemExit(71)\n"
                 "def value(flag): return sys.argv[sys.argv.index(flag) + 1]\n"
+                "if '--abandon' in sys.argv:\n"
+                "    print(json.dumps({'state': 'abandoned', 'enrollment_id': value('--enrollment-id'), "
+                "'evidence': value('--evidence')})); raise SystemExit(0)\n"
                 "print(json.dumps({'state': 'released', 'history': [{'action': 'released', "
                 "'evidence': value('--evidence'), 'next_identity': {'session_id': value('--next-session'), "
                 "'harness': value('--next-harness')}}]}))\n")

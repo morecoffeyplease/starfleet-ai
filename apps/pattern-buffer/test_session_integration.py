@@ -73,29 +73,64 @@ class SessionIntegrationTests(unittest.TestCase):
         self.cli("checkpoint-save", *exact, "--file", str(note))
         args = ("enrollment-release", *exact, "--enrollment-id", enrollment["enrollment_id"],
                 "--next-harness", "codex", "--next-session", self.other, "--evidence", "reviewed-interruption")
-        interrupt = """
-import os
-import runpy
-import sys
-
-def trace(frame, event, arg):
-    if event == "call" and frame.f_code.co_name == "_write_registry":
-        os._exit(71)
-    return trace
-
-sys.settrace(trace)
-sys.argv = sys.argv[1:]
-runpy.run_path(sys.argv[0], run_name="__main__")
-"""
-        crashed = subprocess.run([sys.executable, "-c", interrupt, str(SCRIPT),
-                                  "--cwd", str(self.root), *args], env=self.env,
-                                 capture_output=True, text=True)
+        crashed = self.interrupt_release(args, "registry")
         self.assertEqual(crashed.returncode, 71, crashed.stderr)
         released = json.loads(self.cli(*args).stdout)
         self.assertEqual(released["state"], "released")
         self.assertEqual(json.loads(self.cli(*args).stdout), released)
         successor = self.cli("enrollment-status", "--harness", "codex", "--session", self.other)
         self.assertEqual(json.loads(successor.stdout)["state"], "pending")
+
+    def test_abandonment_keeps_a_release_with_an_incoming_marker_recoverable(self):
+        enrollment = self.enroll()
+        exact = ("--harness", "codex", "--session", self.session)
+        arguments = ("enrollment-release", *exact, "--enrollment-id", enrollment["enrollment_id"],
+                     "--next-harness", "codex", "--next-session", self.other)
+        canceled = (*arguments, "--evidence", "never-issued")
+        first = json.loads(self.cli(*canceled, "--abandon").stdout)
+        self.assertEqual(first["state"], "abandoned")
+        self.assertEqual(json.loads(self.cli(*canceled, "--abandon").stdout), first)
+        self.assertIn("evidence was already abandoned", self.cli(*canceled, success=False).stderr)
+
+        release = (*arguments, "--evidence", "exact-interrupted-release")
+        crashed = self.interrupt_release(release, "outgoing-marker")
+        self.assertEqual(crashed.returncode, 71, crashed.stderr)
+        outgoing = json.loads(self.cli("enrollment-status", *exact).stdout)
+        self.assertEqual(outgoing["state"], "active")
+        self.assertEqual(outgoing["file_status"], "valid")
+        refusal = self.cli(*release, "--abandon", success=False)
+        self.assertIn("recover the original operation", refusal.stderr)
+        self.assertEqual(json.loads(self.cli("enrollment-status", *exact).stdout), outgoing)
+        released = json.loads(self.cli(*release).stdout)
+        self.assertEqual(released["state"], "released")
+        self.assertEqual([event["action"] for event in released["history"]],
+                         ["enrolled", "release_abandoned", "released"])
+        receipt = json.loads(self.cli("enrollment-status", "--harness", "codex", "--session", self.other).stdout)
+        self.assertEqual(receipt["state"], "pending")
+
+    def interrupt_release(self, args, boundary):
+        interrupt = """
+import os
+import runpy
+import sys
+
+boundary = sys.argv.pop(1)
+def trace(frame, event, arg):
+    if event == "call":
+        name = frame.f_code.co_name
+        if boundary == "registry" and name == "_write_registry":
+            os._exit(71)
+        if boundary == "outgoing-marker" and name == "_write_marker" and frame.f_locals["state"] == "released":
+            os._exit(71)
+    return trace
+
+sys.settrace(trace)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        return subprocess.run([sys.executable, "-c", interrupt, boundary, str(SCRIPT),
+                               "--cwd", str(self.root), *args], env=self.env,
+                              capture_output=True, text=True)
 
     def test_two_sessions_receive_distinct_missions_without_mutating_default(self):
         original = self.default.read_bytes()

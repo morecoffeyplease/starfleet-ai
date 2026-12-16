@@ -3250,8 +3250,10 @@ def session_command(root, gitdir, args):
         require_own_session(args.harness, args.session)
         release_args = (root, gitdir, args.enrollment_id, args.harness, args.session,
                         args.next_harness, args.next_session, args.evidence)
+        if args.abandon:
+            return store.release(*release_args, timers_safe=True, returning=args.return_to_predecessor, mode="abandon")
         needs_checkpoint_cleanup = store.release(
-            *release_args, timers_safe=True, returning=args.return_to_predecessor, preview_only=True)
+            *release_args, timers_safe=True, returning=args.return_to_predecessor, mode="preview")
         helper = checkpoints()
         state_path_ = helper._state_path(gitdir, args.harness, args.session)
         if needs_checkpoint_cleanup and state_path_.exists():
@@ -3930,6 +3932,8 @@ def main():
             cmd.add_argument("--next-session", required=True)
             cmd.add_argument("--return-to-predecessor", action="store_true",
                              help="explicitly release back to this enrollment's exact retired predecessor")
+            cmd.add_argument("--abandon", action="store_true",
+                             help="record abandonment only before any exact release marker or custody change")
         if name == "enrollment-adopt":
             cmd.add_argument("--checkpoint-file", help="fresh reviewed incoming note; required for checkpoint-eligible roles")
     cmd = sub.add_parser("reliability", help="summarize bounded local lifecycle events, not model comprehension")

@@ -93,6 +93,9 @@ Refresh preserves the owner pair, scope, candidate and any recorded release and 
 If the release receipt was lost, the outgoing owner must reconcile the release against the refreshed digest before acceptance.
 If release failed and the outgoing context remains active, the outgoing owner can archive the operation with `handoff abandon --scope FILE --plan-sha256 RECORDED_DIGEST --recovery-reference REF`.
 Use the journal's recorded digest from status, even if the live checkout, pins or incoming pane have changed.
+Pattern Buffer checks both owners' release markers under its registry lock before recording abandonment.
+If either marker shows a partial release, the original operation remains available for recovery.
+A recorded abandonment prevents a delayed retry of the same release from modifying custody.
 If a selected optional obligation is held and no move was confirmed, the incoming owner can record an explicit retention decision with `handoff retain --scope FILE --plan-sha256 DIGEST --resource TOOL:ID --recovery-reference REF`.
 Retention leaves accountability with the outgoing owner and preserves any uncertainty about the route.
 Run apply again on the accepted digest to confirm the remaining components and finish the handoff.
