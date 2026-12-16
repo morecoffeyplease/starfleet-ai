@@ -121,14 +121,14 @@ def input_check(name, paths, option):
     )
 
 
-def run_bounded(argv, cwd=None):
+def run_bounded(argv, cwd=None, *, timeout=COMMAND_TIMEOUT_SECONDS):
     try:
         result = subprocess.run(
             argv,
             cwd=cwd,
             capture_output=True,
             text=True,
-            timeout=COMMAND_TIMEOUT_SECONDS,
+            timeout=timeout,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -653,6 +653,13 @@ def build_parser():
     retirement.add_argument("--snapshot-dir", type=Path, required=True)
     retirement.add_argument("--retirement-evidence", type=Path, help="optional exact exit and obligation evidence")
     retirement.add_argument("--json", action="store_true", help="print exact bindings and evidence as JSON")
+    handoff = commands.add_parser("handoff", help="review and record an exact session handoff")
+    handoff_actions = handoff.add_subparsers(dest="handoff_action", required=True)
+    for action in ("preview", "release", "accept", "apply", "status"):
+        step = handoff_actions.add_parser(action)
+        step.add_argument("--scope", type=Path, required=True)
+        if action in ("release", "accept", "apply"):
+            step.add_argument("--plan-sha256", required=True)
     restart = commands.add_parser("restart", help="restart an existing local Claude or Codex session in a new CMUX tab")
     restart.add_argument("--session", required=True, metavar="UUID")
     restart.add_argument("--cwd", type=Path, metavar="PATH", help="restart in a different local working directory")
@@ -700,6 +707,15 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command == "guide" and args.print_guide:
         sys.stdout.buffer.write(Path(__file__).with_name("guide.md").read_bytes())
+        return 0
+    if args.command == "handoff":
+        import handoff
+
+        try:
+            report = handoff.execute(sys.modules[__name__], args)
+        except (KeyError, TypeError, ValueError, OSError, RuntimeError) as exc:
+            parser.exit(1, f"Replicator: {exc}\n")
+        print(json.dumps(report, indent=2))
         return 0
     if args.command == "restart":
         import restart

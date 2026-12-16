@@ -32,6 +32,66 @@ Use the approved mission, next action, and holds throughout the handoff.
 
 For an approved move that keeps the native session ID, follow [Move a live Claude or Codex session to another worktree](https://github.com/morecoffeyplease/starfleet-ai/blob/main/apps/replicator/relocate-session.md).
 
+### Run a scoped handoff between two live sessions
+
+Run these commands from the exact checkout root.
+Both native sessions must already be open on distinct CMUX panes in that checkout.
+Keep the outgoing owner available for obligations left with it.
+Use the current installed components that support these handoff commands.
+Do not use the workflow to change permissions, start workers or approve a merge.
+
+Write the approved scope to a private owner-only JSON file outside the checkout.
+Use this shape with the exact live values and private reviewed file paths.
+
+```json
+{
+  "operation_id": "00000000-0000-4000-8000-000000000001",
+  "approval_reference": "EXACT_OPERATOR_SCOPE_REFERENCE",
+  "outgoing": {"harness": "claude", "session": "UUID", "surface": "UUID", "workspace": "UUID"},
+  "incoming": {"harness": "codex", "session": "UUID", "surface": "UUID", "workspace": "UUID"},
+  "pattern_buffer": {
+    "enrollment_id": "UUID", "returning": false,
+    "standing": "/absolute/private/reviewed-standing.md",
+    "checkpoint": "/absolute/private/fresh-checkpoint.md"
+  },
+  "lane": "APPROVED_LANE_NAME",
+  "resources": [
+    {"tool": "discord-watch", "id": "123456789012345678"},
+    {"tool": "warp-drive", "id": "UUID"},
+    {"tool": "temporal-beacon", "id": "UUID"}
+  ]
+}
+```
+
+For approved PR custody, add a `policy_guard` object with `runtime_cli`, `seat_id`, `pr_url` and `target`.
+Use the seat's recorded absolute CLI path, the exact draft PR URL and full target SHA.
+Replicator uses the checkout HEAD as the candidate and asks Policy Guard to verify the named attachment.
+A review route with no supported transfer remains a retained obligation that the outgoing owner must reconcile.
+
+```sh
+replicator handoff preview --scope /absolute/private/scope.json
+replicator handoff release --scope /absolute/private/scope.json --plan-sha256 PLAN_SHA256
+replicator handoff accept --scope /absolute/private/scope.json --plan-sha256 PLAN_SHA256
+replicator handoff apply --scope /absolute/private/scope.json --plan-sha256 PLAN_SHA256
+replicator handoff status --scope /absolute/private/scope.json
+```
+
+Preview is read-only and binds the checkout, both owners, the operation and the reviewed input digests.
+The outgoing owner runs release while the incoming owner is idle.
+The incoming owner runs accept and apply while the outgoing owner is idle.
+The approval reference records prior operator authority and does not confer it.
+Release stops the outgoing owner from writing this scope before transferring context.
+A completed receipt identifies the incoming writer and lists the state, known owner and next action for each resource.
+Wait for that receipt before resuming product writes.
+The receipt does not certify delivery, fresh Policy Guard proof, PR readiness or authority to merge.
+
+After interruption, inspect status and repeat only the same step and digest.
+The journal retains the component dispositions and checks completed transfers against the underlying ownership route.
+Inspect any held resource before retrying and preserve uncertain prior submissions.
+For a return, create a new authorized operation with the two owners reversed, fresh reviewed inputs and `pattern_buffer.returning` set to true.
+Returning is a forward transition, so it keeps work and receipts acquired since the earlier handoff.
+The outgoing pane remains open throughout.
+
 ### Prepare a handoff after a quota wake
 
 Receive the exact owner's wake and follow the [Claude quota watch checks](https://github.com/morecoffeyplease/starfleet-ai/blob/main/apps/hailing-frequencies/temporal-beacon.md#watch-claude-code-weekly-quota) to confirm the threshold against a later local observation.

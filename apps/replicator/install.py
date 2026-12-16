@@ -10,7 +10,7 @@ import shlex
 import sys
 
 MARKER = "# starfleet-replicator:v1"
-SOURCE_NAMES = ("replicator.py", "restart.py", "guide.md", "README.md")
+SOURCE_NAMES = ("replicator.py", "restart.py", "handoff.py", "guide.md", "README.md")
 
 
 def require(condition, message):

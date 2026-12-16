@@ -8,11 +8,12 @@ import sys
 import tempfile
 import time
 import unittest
+import uuid
 from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parent
-SOURCE_NAMES = ("replicator.py", "restart.py", "install.py", "guide.md", "README.md")
+SOURCE_NAMES = ("replicator.py", "restart.py", "handoff.py", "install.py", "guide.md", "README.md")
 sys.path.insert(0, str(ROOT))
 sys.dont_write_bytecode = True
 import replicator
@@ -41,6 +42,138 @@ class ReplicatorCliTests(unittest.TestCase):
 
     def tearDown(self):
         self.temporary.cleanup()
+
+    def test_handoff_records_only_exact_release_and_acceptance(self):
+        repo = self.init_repo(self.root / "handoff-worktree").resolve()
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Fixture", "-c",
+                        "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "Initial fixture"],
+                       check=True, capture_output=True)
+        installation = self.install_copy()
+        workspace = str(uuid.uuid4())
+        outgoing = {"harness": "claude", "session": str(uuid.uuid4()),
+                    "surface": str(uuid.uuid4()), "workspace": workspace}
+        incoming = {"harness": "codex", "session": str(uuid.uuid4()),
+                    "surface": str(uuid.uuid4()), "workspace": workspace}
+        scope = self.root / "scope.json"
+        scope_note = {"operation_id": str(uuid.uuid4()), "outgoing": outgoing, "incoming": incoming,
+                      "approval_reference": "disposable grant", "resources": [
+                          {"tool": "warp-drive", "id": str(uuid.uuid4())}]}
+        scope.write_text(json.dumps(scope_note))
+        scope.chmod(0o600)
+        inventory = {"truncated": False, "owner_availability": {"agent_sessions": "available"}, "items": [
+            {"cwd": str(repo), "freshness": {"state": "current"}, "placement": {"kind": "local"},
+             "projections": [{"panel_id": owner["surface"], "workspace_id": workspace}],
+             "agents": [{"kind": owner["harness"], "session_id": owner["session"], "state": "idle"}]}
+            for owner in (outgoing, incoming)]}
+        records = {owner["session"]: {"surface_id": owner["surface"], "workspace_id": workspace,
+                   "session_id": owner["session"], "stored_pid_exists": True, "pid": 101 + index,
+                   "started_at": "2026-12-16T01:00:00Z"}
+                   for index, owner in enumerate((outgoing, incoming))}
+        cmux = self.bin_dir / "cmux"
+        cmux.write_text(
+            "#!" + sys.executable + "\n"
+            "import json, os, sys\n"
+            "if sys.argv[1:] == ['current', '--json', '--limit', '200']:\n"
+            "    print(os.environ['FIXTURE_INVENTORY'])\n"
+            "elif sys.argv[1:] == ['--json', '--id-format', 'uuids', 'identify']:\n"
+            "    print(json.dumps({'caller': {'surface_type': 'terminal', "
+            "'surface_id': os.environ['CMUX_SURFACE_ID'], 'workspace_id': os.environ['CMUX_WORKSPACE_ID']}}))\n"
+            "elif sys.argv[1:3] == ['sessions', 'list']:\n"
+            "    print(json.dumps({'total_matches': 1, 'sessions': "
+            "[json.loads(os.environ['FIXTURE_RECORDS'])[sys.argv[6]]]}))\n"
+            "else:\n"
+            "    raise SystemExit(91)\n")
+        cmux.chmod(0o700)
+
+        def run(step, owner, digest=None):
+            environment = {**self.environment,
+                "PATH": os.pathsep.join((str(self.bin_dir), str(Path(shutil.which("git")).parent))),
+                "FIXTURE_INVENTORY": json.dumps(inventory), "FIXTURE_RECORDS": json.dumps(records),
+                "CMUX_WORKSPACE_ID": workspace, "CMUX_SURFACE_ID": owner["surface"],
+                ("CODEX_THREAD_ID" if owner["harness"] == "codex" else "CLAUDE_CODE_SESSION_ID"): owner["session"]}
+            args = [installation["command"], "handoff", step, "--scope", str(scope)]
+            if digest is not None:
+                args.extend(("--plan-sha256", digest))
+            return subprocess.run(args, cwd=repo, env=environment, text=True, capture_output=True)
+
+        def result(step, owner, digest=None):
+            completed = run(step, owner, digest)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            return json.loads(completed.stdout)
+
+        before = self.tree_snapshot()
+        preview = result("preview", outgoing)
+        self.assertEqual(preview["custody"], "unchanged")
+        self.assertEqual(before, self.tree_snapshot())
+        digest = preview["plan_sha256"]
+        self.assertIn("recorded outgoing release", run("accept", incoming, digest).stderr)
+        self.assertIn("exact outgoing", run("release", incoming, digest).stderr)
+        inventory["items"][1]["agents"][0]["state"] = "working"
+        self.assertIn("incoming owner must be idle", run("release", outgoing, digest).stderr)
+        inventory["items"][1]["agents"][0]["state"] = "idle"
+        records[incoming["session"]]["pid"] += 1
+        self.assertIn("plan changed", run("release", outgoing, digest).stderr)
+        records[incoming["session"]]["pid"] -= 1
+        released = result("release", outgoing, digest)
+        self.assertEqual(result("release", outgoing, digest), released)
+        self.assertFalse(released["accepted"])
+        accepted = result("accept", incoming, digest)
+        self.assertEqual(result("accept", incoming, digest), accepted)
+        self.assertEqual(accepted["custody"], "pending_component_transfer")
+        self.assertEqual(result("status", incoming)["record"], accepted)
+
+    def test_component_retry_reconciles_exact_recorded_warp_transfer(self):
+        import handoff
+
+        outgoing = {"harness": "claude", "session": str(uuid.uuid4()),
+                    "surface": str(uuid.uuid4()), "workspace": str(uuid.uuid4())}
+        incoming = {"harness": "codex", "session": str(uuid.uuid4()),
+                    "surface": str(uuid.uuid4()), "workspace": str(uuid.uuid4())}
+        warp_id, timer_id, operation = (str(uuid.uuid4()) for _ in range(3))
+        scope = {"operation_id": operation, "approval_reference": "approved fixture",
+                 "outgoing": outgoing, "incoming": incoming, "resources": [
+                     {"tool": "warp-drive", "id": warp_id}, {"tool": "temporal-beacon", "id": timer_id}]}
+        observation = {"checkout": {"root": str(self.root)}, "native": {"process": "same"},
+                       "component_pins": {}}
+        record = {"plan": {"scope": scope, **observation}, "custody": "pending_component_transfer"}
+        persisted = []
+        owner = outgoing
+        transfers = []
+
+        def component(_api, args):
+            nonlocal owner
+            if args[:2] == ["warp-drive", "inspect"]:
+                return {"reservation": {"owner": owner, "state": "reserved", "launch_intent_at": 1}}
+            if args[:2] == ["temporal-beacon", "transfer"]:
+                return {"timer_id": timer_id, "operation_id": operation,
+                        "state": "retained", "reason": "prior delivery still requires its owner"}
+            self.assertEqual(args[:4], ["warp-drive", "transfer", warp_id, "--completion-only"])
+            self.assertEqual(args[args.index("--operation-id") + 1], operation)
+            if owner == outgoing:
+                owner = incoming
+                transfers.append(warp_id)
+                raise ValueError("lost response after commit")
+            return {"request_id": warp_id, "operation_id": operation, "idempotent": True}
+
+        with patch.object(handoff, "snapshot", return_value=observation), \
+                patch.object(handoff, "verify_completed_resource", return_value=True) as verify_moved, \
+                patch.object(handoff, "apply_context", return_value="incoming checkpoint") as context, \
+                patch.object(handoff, "ensure_hailing", return_value="incoming Hailing") as hailing, \
+                patch.object(handoff, "apply_lane", return_value="incoming lane"), \
+                patch.object(handoff, "command_json", side_effect=component):
+            handoff.apply_components(replicator, record, lambda: persisted.append(json.loads(json.dumps(record))))
+            self.assertIsNone(record.get("writer"))
+            self.assertEqual(record["resources"][f"warp-drive:{warp_id}"]["state"], "held")
+            record = json.loads(json.dumps(persisted[-1]))
+            handoff.apply_components(replicator, record, lambda: persisted.append(json.loads(json.dumps(record))))
+        self.assertEqual(transfers, [warp_id])
+        self.assertEqual(context.call_count, 1)
+        self.assertEqual(hailing.call_count, 1)
+        self.assertEqual(verify_moved.call_count, 4)
+        self.assertEqual(record["writer"], incoming)
+        self.assertEqual(record["resources"][f"temporal-beacon:{timer_id}"]["owner"], outgoing)
+        self.assertEqual(record["resources"][f"temporal-beacon:{timer_id}"]["state"], "retained")
+        self.assertEqual(persisted[-1]["custody"], "transferred")
 
     def test_installed_retirement_preview_preserves_snapshots_and_exact_generation(self):
         installation = self.install_copy()
