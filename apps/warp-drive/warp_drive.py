@@ -3,6 +3,7 @@
 
 import argparse
 import contextlib
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import fcntl
 import getpass
@@ -16,6 +17,7 @@ import shlex
 import shutil
 import signal
 import sqlite3
+from statistics import median
 import subprocess
 import sys
 import threading
@@ -258,6 +260,103 @@ def connect(state_dir):
             db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)",
                        (key, json_text(value)))
     return db
+
+
+def cpu_profile_report(db, at):
+    window_start = at - 7 * 86400
+    min_duration = 60
+    min_samples = 10
+    profiles = (get_setting(db, "cpu_profiles") or {}
+                if get_setting(db, "policy_version") == policy.POLICY_VERSION else {})
+    cohorts = defaultdict(list)
+    for row in db.execute("""
+        SELECT r.family, r.workers, submitted.data_json AS submitted,
+               finished.data_json AS finished, granted.data_json AS granted
+        FROM reservations AS r
+        LEFT JOIN events AS submitted ON submitted.id = (
+            SELECT id FROM events WHERE reservation_id = r.id AND kind = 'submitted'
+            ORDER BY id LIMIT 1)
+        LEFT JOIN events AS finished ON finished.id = (
+            SELECT id FROM events WHERE reservation_id = r.id AND kind = 'finished'
+            ORDER BY id DESC LIMIT 1)
+        LEFT JOIN events AS granted ON granted.id = (
+            SELECT id FROM events WHERE reservation_id = r.id AND kind = 'granted'
+            ORDER BY id DESC LIMIT 1)
+        WHERE r.size = 'heavy' AND r.state = 'finished' AND r.outcome = 'succeeded'
+            AND r.ended_at BETWEEN ? AND ?
+    """, (window_start, at)):
+        profile = json.loads(row["submitted"] or "{}").get("cpu_profile")
+        cohorts[row["family"], row["workers"], profile].append(
+            (json.loads(row["finished"] or "{}"), json.loads(row["granted"] or "{}")))
+
+    groups = []
+    for (family, workers, profile), runs in sorted(
+        cohorts.items(), key=lambda item: (item[0][0], item[0][1], item[0][2] or "")
+    ):
+        configured = profiles.get(profile, {}).get(str(workers))
+        samples, peaks, estimated_seconds, paired_cpu = [], [], [], []
+        excluded = {"duration_missing": 0, "short_run": 0, "cpu_missing": 0}
+        for finished, granted in runs:
+            duration = finished.get("duration_seconds")
+            cpu = finished.get("child_cpu_seconds")
+            if not valid_cpu_measurement(duration) or duration == 0:
+                excluded["duration_missing"] += 1
+                continue
+            if duration < min_duration:
+                excluded["short_run"] += 1
+                continue
+            if not valid_cpu_measurement(cpu):
+                excluded["cpu_missing"] += 1
+                continue
+            samples.append(cpu / duration)
+            peak = finished.get("peak_memory_bytes")
+            if valid_cpu_measurement(peak):
+                peaks.append(peak)
+            estimate = granted.get("estimated_cores")
+            if valid_cpu_measurement(estimate) and estimate > 0:
+                estimated_seconds.append(estimate * duration)
+                paired_cpu.append(cpu)
+
+        samples.sort()
+        peaks.sort()
+        groups.append({
+            "family": family, "workers": workers, "profile": profile,
+            "current_estimate_cores_before_host_cap": (
+                configured["cores"] if configured else policy.estimated_cores("heavy", workers, math.inf)),
+            "current_estimate_source": "profile" if configured else "fallback",
+            "successful_runs": len(runs), "cpu_samples": len(samples), "excluded": excluded,
+            "median_accounted_average_cores": median(samples) if samples else None,
+            "p90_accounted_average_cores": (
+                samples[math.ceil(0.9 * len(samples)) - 1] if len(samples) >= min_samples else None),
+            "peak_child_rss_samples": len(peaks),
+            "p90_peak_child_rss_bytes": (
+                peaks[math.ceil(0.9 * len(peaks)) - 1] if len(peaks) >= min_samples else None),
+            "paired_core_hour_samples": len(paired_cpu),
+            "estimated_core_hours": sum(estimated_seconds) / 3600 if paired_cpu else None,
+            "accounted_core_hours": sum(paired_cpu) / 3600 if paired_cpu else None,
+        })
+    return {
+        "window_start": window_start, "window_end": at,
+        "minimum_duration_seconds": min_duration, "minimum_percentile_samples": min_samples,
+        "accounting": ("Waited-child CPU and peak child RSS exclude Docker, daemons, and orphaned "
+                       "processes. Run-average CPU does not measure bursts. Peak RSS is not aggregate."),
+        "groups": groups,
+    }
+
+
+def read_cpu_profile_report(state_dir):
+    database = state_dir / "warp-drive.sqlite3"
+    require(not state_dir.is_symlink() and not database.is_symlink(),
+            "Refusing a symlink Warp Drive state directory or database")
+    require(database.is_file(), f"No Warp Drive ledger at {database}")
+    with contextlib.closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        return cpu_profile_report(db, now())
+
+
+def valid_cpu_measurement(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
 def get_setting(db, key):
@@ -2940,6 +3039,7 @@ def build_parser():
         if name == "set":
             action.add_argument("cores", type=float)
             action.add_argument("--basis", required=True)
+    profile_modes.add_parser("suggest", help="report measured CPU for recent heavy jobs")
     config_sub.add_parser("show")
     doctor = sub.add_parser("doctor", help="inspect local scheduler, sample and Hailing readiness")
     doctor.add_argument("--starfleet-json", action="store_true",
@@ -3029,6 +3129,10 @@ def _main(argv, product_umask):
             print(f"  surface: {owner['surface']}")
             print(f"  arguments: {result['shell_arguments']}")
             print("Completion delivery is not verified by this check.")
+        return 0
+    if (args.command_name == "config" and args.config_action == "cpu-profile"
+            and args.profile_action == "suggest"):
+        print(json.dumps(read_cpu_profile_report(state_dir), indent=2))
         return 0
     if args.command_name == "init":
         with contextlib.closing(connect(state_dir)) as db:

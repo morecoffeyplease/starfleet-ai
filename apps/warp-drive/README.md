@@ -12,7 +12,7 @@ Start with the [agent guide](guide.md), available from any installed copy as `wa
 The implementation uses Python's standard library and one private SQLite database.
 CLI mutations use short transactions.
 One scheduler process owns a filesystem lock and samples host CPU and pressure every two seconds.
-There is no socket server, message broker, process supervisor, environment manager, benchmark runner, dashboard, retention job, report generator, or automatic tuning.
+There is no socket server, message broker, process supervisor, environment manager, benchmark runner, dashboard, retention job, or automatic tuning.
 
 Reservations have waiting, reserved, finished, and cancelled states.
 They retain a stable request key, repository and checkout identity, current owner, workload family, size, worker count, expected runtime, eligibility timestamp, earned waiting credit, priority, launch claim, outcome, and events.
