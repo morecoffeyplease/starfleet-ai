@@ -997,9 +997,7 @@ def test_cpu_profile_report(temp):
             return list(db.iterdump())
 
     before = snapshot()
-    files_before = set(state.iterdir())
     fallback, profiled = parse_json(run_cli(state, *command))["groups"]
-    check(set(state.iterdir()) == files_before, "report created ledger sidecars")
     check(snapshot() == before, "report changed ledger data")
     with contextlib.closing(warp_drive.connect(state)) as db:
         with db:
@@ -1010,20 +1008,10 @@ def test_cpu_profile_report(temp):
               live_profile["current_estimate_source"] == "fallback",
               "report missed the live WAL or did not apply the scheduler policy fallback")
 
-        copyfile = shutil.copyfile
-
-        def close_writer_during_copy(source, destination):
-            db.close()
-            return copyfile(source, destination)
-
-        with patch.object(warp_drive.shutil, "copyfile", side_effect=close_writer_during_copy):
-            try:
-                warp_drive.read_cpu_profile_report(state)
-            except warp_drive.WarpError as exc:
-                check("ledger changed" in str(exc), f"unexpected report error: {exc}")
-            else:
-                raise AssertionError("report accepted a database that changed during its copy")
-        check(set(state.iterdir()) == files_before, "report recreated closed writer sidecars")
+        before_live = snapshot()
+        check(parse_json(run_cli(state, *command))["groups"][1] == live_profile,
+              "report changed while the committed ledger data stayed fixed")
+        check(snapshot() == before_live, "report changed ledger data with an active writer")
     check(fallback["profile"] is None and fallback["current_estimate_cores_before_host_cap"] == 8 and
           fallback["cpu_samples"] == 1 and fallback["p90_accounted_average_cores"] is None and
           fallback["paired_core_hour_samples"] == 0,

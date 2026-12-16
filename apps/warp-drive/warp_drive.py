@@ -20,7 +20,6 @@ import sqlite3
 from statistics import median
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import uuid
@@ -350,32 +349,10 @@ def read_cpu_profile_report(state_dir):
     require(not state_dir.is_symlink() and not database.is_symlink(),
             "Refusing a symlink Warp Drive state directory or database")
     require(database.is_file(), f"No Warp Drive ledger at {database}")
-    wal = database.with_name(database.name + "-wal")
-    sources = (database, wal)
-
-    def snapshot_identity(path):
-        try:
-            info = path.stat()
-        except FileNotFoundError:
-            return None
-        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-    # SQLite can create WAL coordination files even with a read-only connection.
-    # Copy a stable database and WAL together so any SQLite sidecars stay private.
-    with tempfile.TemporaryDirectory(prefix="warp-cpu-report-") as directory:
-        before = tuple(snapshot_identity(path) for path in sources)
-        for source, identity in zip(sources, before):
-            if identity is not None:
-                try:
-                    shutil.copyfile(source, Path(directory) / source.name)
-                except FileNotFoundError as exc:
-                    raise WarpError("Warp Drive ledger changed during the report. Retry the command.") from exc
-        require(before[0] is not None and before == tuple(snapshot_identity(path) for path in sources),
-                "Warp Drive ledger changed during the report. Retry the command.")
-        copy = Path(directory) / database.name
-        with contextlib.closing(sqlite3.connect(copy.as_uri() + "?mode=ro", uri=True)) as db:
-            db.row_factory = sqlite3.Row
-            return cpu_profile_report(db, now())
+    with contextlib.closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        return cpu_profile_report(db, now())
 
 
 def valid_cpu_measurement(value):
