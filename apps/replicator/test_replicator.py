@@ -85,7 +85,7 @@ class ReplicatorCliTests(unittest.TestCase):
             "    raise SystemExit(91)\n")
         cmux.chmod(0o700)
 
-        def run(step, owner, digest=None):
+        def run(step, owner, digest=None, extra=()):
             environment = {**self.environment,
                 "PATH": os.pathsep.join((str(self.bin_dir), str(Path(shutil.which("git")).parent))),
                 "FIXTURE_INVENTORY": json.dumps(inventory), "FIXTURE_RECORDS": json.dumps(records),
@@ -94,12 +94,43 @@ class ReplicatorCliTests(unittest.TestCase):
             args = [installation["command"], "handoff", step, "--scope", str(scope)]
             if digest is not None:
                 args.extend(("--plan-sha256", digest))
-            return subprocess.run(args, cwd=repo, env=environment, text=True, capture_output=True)
+            return subprocess.run([*args, *extra], cwd=repo, env=environment, text=True, capture_output=True)
 
         def result(step, owner, digest=None):
             completed = run(step, owner, digest)
             self.assertEqual(completed.returncode, 0, completed.stderr)
             return json.loads(completed.stdout)
+
+        for denied in (run("preview", outgoing), run("release", outgoing, "0" * 64)):
+            self.assertIn("requires the exact Pattern Buffer enrollment and notification lane", denied.stderr)
+        self.assertFalse((repo / ".git" / "replicator-handoff").exists())
+        enrollment = str(uuid.uuid4())
+        for name in ("standing", "checkpoint"):
+            document = self.root / (name + ".md")
+            document.write_text(f"Reviewed {name}.")
+            document.chmod(0o600)
+        scope_note["lane"] = "disposable"
+        scope_note["pattern_buffer"] = {
+            "enrollment_id": enrollment, "standing": str(self.root / "standing.md"),
+            "checkpoint": str(self.root / "checkpoint.md"), "returning": False,
+        }
+        scope.write_text(json.dumps(scope_note))
+        component_source = {
+            "hailing-frequencies": "--label", "away-mode": "--expect-owner",
+            "model-preferences": "--expect-owner", "warp-drive": "--completion-only",
+            "pattern-buffer": "--return-to-predecessor",
+        }
+        for name, marker in component_source.items():
+            fixture = self.bin_dir / name
+            fixture.write_text(
+                "#!" + sys.executable + "\nimport json, sys\n"
+                f"if '--help' in sys.argv:\n    print({marker!r}); raise SystemExit(0)\n"
+                f"assert {name!r} == 'pattern-buffer' and sys.argv[1] == 'enrollment-release'\n"
+                "def value(flag): return sys.argv[sys.argv.index(flag) + 1]\n"
+                "print(json.dumps({'state': 'released', 'history': [{'action': 'released', "
+                "'evidence': value('--evidence'), 'next_identity': {'session_id': value('--next-session'), "
+                "'harness': value('--next-harness')}}]}))\n")
+            fixture.chmod(0o700)
 
         before = self.tree_snapshot()
         preview = result("preview", outgoing)
@@ -122,6 +153,79 @@ class ReplicatorCliTests(unittest.TestCase):
         self.assertEqual(accepted["custody"], "pending_component_transfer")
         self.assertEqual(result("status", incoming)["record"], accepted)
 
+        inventory["items"].reverse()
+        records[incoming["session"]]["pid"] += 1
+        self.assertIn("plan changed", run("apply", incoming, digest).stderr)
+        fresh_digest = result("preview", incoming)["plan_sha256"]
+        refreshed_run = run("refresh", incoming, fresh_digest, (
+            "--previous-plan-sha256", digest, "--recovery-reference", "disposable renewal"))
+        self.assertEqual(refreshed_run.returncode, 0, refreshed_run.stderr)
+        refreshed = json.loads(refreshed_run.stdout)
+        self.assertTrue(refreshed["released"])
+        self.assertFalse(refreshed["accepted"])
+        self.assertEqual(refreshed["recoveries"][0]["previous_plan_sha256"], digest)
+        readmitted = result("accept", incoming, fresh_digest)
+        self.assertTrue(readmitted["accepted"])
+
+        inventory["items"].clear()
+        records.clear()
+        self.assertEqual(result("status", incoming)["record"], readmitted)
+
+    def test_checkpoint_publication_does_not_change_reviewed_input_on_retry(self):
+        import handoff
+
+        source = self.root / "reviewed.md"
+        source.write_text("Reviewed checkpoint.\n")
+        source.chmod(0o600)
+        incoming = {"harness": "codex", "session": str(uuid.uuid4())}
+        checkpoint_file = None
+        writes = []
+        adopted = False
+        scope = {"operation_id": str(uuid.uuid4()), "approval_reference": "fixture",
+                 "incoming": incoming, "pattern_buffer": {
+                     "enrollment_id": str(uuid.uuid4()),
+                     "standing": {"path": "/private/reviewed-context.md", "sha256": "standing-digest"},
+                     "checkpoint": handoff.reviewed_file(str(source)),
+                 }}
+
+        def component(_api, args):
+            nonlocal checkpoint_file, adopted
+            if args[1] == "enrollment-status":
+                return {"enrollment_id": scope["pattern_buffer"]["enrollment_id"],
+                        "state": "active" if adopted else "pending", "role": "orchestrator",
+                        "file_status": "valid", "source_sha256": "standing-digest"}
+            if args[1] == "enrollment-adopt":
+                adopted = True
+                return {"enrollment": {"state": "active"}, "checkpoint_setup_required": True,
+                        "existing_checkpoint": checkpoint_file is not None}
+            if args[1] == "checkpoint-read":
+                return {"initialized": True, "enabled": True, "published_at": "published",
+                        "note": checkpoint_file.read_text()}
+            self.assertEqual(args[1], "checkpoint-enroll")
+            checkpoint_file = Path(args[-1])
+            self.assertNotEqual(checkpoint_file, source)
+            self.assertEqual(checkpoint_file.read_text(), source.read_text())
+            checkpoint_file.write_text("---\n# context-injector publication metadata\n"
+                                       'kind: working-checkpoint\nharness: "codex"\n'
+                                       'session: "fixture"\npublished_at: "fixture"\n---\n' + source.read_text())
+            writes.append(checkpoint_file)
+            raise ValueError("lost response after publication")
+
+        with patch.object(handoff, "command_json", side_effect=component):
+            with self.assertRaisesRegex(ValueError, "lost response"):
+                handoff.apply_context(replicator, scope)
+            handoff.apply_context(replicator, scope)
+        self.assertEqual(writes, [checkpoint_file])
+        self.assertEqual(handoff.reviewed_file(str(source)), scope["pattern_buffer"]["checkpoint"])
+
+    def test_hailing_verification_refuses_an_unchanged_session_with_stale_process(self):
+        import handoff
+
+        incoming = {"session": str(uuid.uuid4())}
+        with patch.object(handoff, "command_json", return_value={"changed": False, "result": "different_process"}):
+            with self.assertRaisesRegex(ValueError, "live process generation"):
+                handoff.verify_hailing_generation(replicator, incoming)
+
     def test_component_retry_reconciles_exact_recorded_warp_transfer(self):
         import handoff
 
@@ -143,7 +247,8 @@ class ReplicatorCliTests(unittest.TestCase):
         def component(_api, args):
             nonlocal owner
             if args[:2] == ["warp-drive", "inspect"]:
-                return {"reservation": {"owner": owner, "state": "reserved", "launch_intent_at": 1}}
+                return {"reservation": {"owner": owner, "state": "reserved", "launch_intent_at": 1,
+                                        "worktree_path": str(self.root)}}
             if args[:2] == ["temporal-beacon", "transfer"]:
                 return {"timer_id": timer_id, "operation_id": operation,
                         "state": "retained", "reason": "prior delivery still requires its owner"}

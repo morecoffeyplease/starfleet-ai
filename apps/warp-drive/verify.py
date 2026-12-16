@@ -3904,7 +3904,7 @@ sys.exit(int(os.environ.get('FAKE_CMUX_EXIT', '0')))
     operation = uuid_text()
     transfer = ("transfer", request_id, *owner_args(new_owner), "--completion-only",
                 "--from-harness", old_owner["harness"], "--from-session", old_owner["session"],
-                "--operation-id", operation, "--reason", "verify routed wake")
+                "--from-worktree", worktree, "--operation-id", operation, "--reason", "verify routed wake")
     refusal = run_cli(state, *transfer, "--from-surface", uuid_text(), env=helper_env, ok=False)
     check("Exact predecessor no longer owns" in refusal.stderr, "wrong predecessor surface was accepted")
     transfer = (*transfer, "--from-surface", old_owner["surface"])
@@ -3936,7 +3936,8 @@ sys.exit(int(os.environ.get('FAKE_CMUX_EXIT', '0')))
           "retry after wake dispatch did not recognize the recorded transfer")
     refusal = run_cli(state, "transfer", request_id, *owner_args(old_owner), "--completion-only",
                       "--from-harness", new_owner["harness"], "--from-session", new_owner["session"],
-                      "--from-surface", new_owner["surface"], "--operation-id", uuid_text(),
+                      "--from-surface", new_owner["surface"], "--from-worktree", worktree,
+                      "--operation-id", uuid_text(),
                       "--reason", "cannot move a queued completion", env=helper_env, ok=False)
     check("completion dispatch has begun" in refusal.stderr, "already queued completion was transferred")
     check(log.read_text().count("\n") == 1, "reconciliation replayed a completion")

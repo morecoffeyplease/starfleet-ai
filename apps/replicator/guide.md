@@ -73,7 +73,7 @@ replicator handoff preview --scope /absolute/private/scope.json
 replicator handoff release --scope /absolute/private/scope.json --plan-sha256 PLAN_SHA256
 replicator handoff accept --scope /absolute/private/scope.json --plan-sha256 PLAN_SHA256
 replicator handoff apply --scope /absolute/private/scope.json --plan-sha256 PLAN_SHA256
-replicator handoff status --scope /absolute/private/scope.json
+replicator handoff status --operation-id OPERATION_UUID
 ```
 
 Preview is read-only and binds the checkout, both owners, the operation and the reviewed input digests.
@@ -85,7 +85,14 @@ A completed receipt identifies the incoming writer and lists the state, known ow
 Wait for that receipt before resuming product writes.
 The receipt does not certify delivery, fresh Policy Guard proof, PR readiness or authority to merge.
 
-After interruption, inspect status and repeat only the same step and digest.
+After interruption, run status from the same checkout to read the stored record even if the panes are gone.
+Status does not verify live ownership.
+Retry the same step and digest when both owner snapshots and the checkout are unchanged.
+If an exact live owner restarted after release, preview again and review the changed plan before running `handoff refresh --scope FILE --previous-plan-sha256 OLD --plan-sha256 NEW --recovery-reference REF` as the incoming owner.
+Refresh keeps the owner pair, scope and release and requires fresh acceptance.
+Before a completed release, the outgoing owner can archive a failed operation with `handoff abandon --scope FILE --plan-sha256 DIGEST --recovery-reference REF` after checking its context remains active.
+If a selected optional obligation is held and no move was confirmed, the incoming owner can record an explicit retention decision with `handoff retain --scope FILE --plan-sha256 DIGEST --resource TOOL:ID --recovery-reference REF`.
+Retention leaves accountability with the outgoing owner and preserves any uncertainty about the route.
 The journal retains the component dispositions and checks completed transfers against the underlying ownership route.
 Inspect any held resource before retrying and preserve uncertain prior submissions.
 For a return, create a new authorized operation with the two owners reversed, fresh reviewed inputs and `pattern_buffer.returning` set to true.

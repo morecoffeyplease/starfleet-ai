@@ -1395,6 +1395,8 @@ def rebind_owner(args):
                     continue
                 if state.get('phase') == 'removed':
                     continue
+                if current_scoped_pr(state):
+                    raise ValueError('A checkout has scoped PR custody; settle that attachment before transferring the permanent seat')
                 pr_bindings=state.get('pr_bindings',{})
                 if (not isinstance(pr_bindings,dict) or
                         any(not isinstance(url,str) or not isinstance(binding,dict)
@@ -5382,6 +5384,8 @@ def seat_action(seat_identifier, cwd, argv, *, event=None, published=False, via_
     if not seat:
         raise ValueError('Permanent Policy Guard seat registry is missing; preserve history and use recover --inspect')
     actual = lane_scope.native_identity(event=event)
+    if actual != seat.get('owner') and (actual['harness'] == 'opencode' or seat.get('owner', {}).get('harness') == 'opencode'):
+        raise ValueError('This Policy Guard seat belongs to another native session. Use an explicitly authorized rebind-owner handoff.')
     if actual['harness']=='opencode' and lane_scope.native_session_context(event)!=seat.get('owner_context',{}):
         raise ValueError('This Policy Guard seat belongs to a different OpenCode session API project or location. Use an explicitly authorized rebind-owner handoff.')
     anchor = active_operational_anchor(seat)
@@ -5402,7 +5406,7 @@ def seat_action(seat_identifier, cwd, argv, *, event=None, published=False, via_
     if current_root:
         ensure_no_upgrade_journal(current_root)
     checkout_state = session_store.state_for_root(current_root) if checkout and current_root else None
-    if (published and checkout_state and checkout_state.get('lane_owner')
+    if (published and actual == seat.get('owner') and checkout_state and checkout_state.get('lane_owner')
             and checkout_state.get('phase') == 'active'
             and not current_scoped_pr(checkout_state)):
         # The explicit seat gh entrypoint keeps published-branch discovery available.

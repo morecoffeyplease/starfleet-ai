@@ -2893,6 +2893,7 @@ def build_parser():
                           help="move only launched work or an unsent completion under an exact handoff")
     transfer.add_argument("--from-harness", choices=("claude", "codex", "opencode"))
     transfer.add_argument("--from-surface")
+    transfer.add_argument("--from-worktree", type=Path)
     transfer.add_argument("--operation-id", help="stable handoff operation UUID for reconciliation")
     order = sub.add_parser("order", help="place a worktree in manual service order")
     order.add_argument("worktree")
@@ -3180,9 +3181,9 @@ def _main(argv, product_umask):
                               "credit_seconds": row["credit_seconds"]}, indent=2))
         elif args.command_name == "transfer":
             owner = owner_from_args(args)
-            exact_options = (args.from_harness, args.from_surface, args.operation_id)
+            exact_options = (args.from_harness, args.from_surface, args.from_worktree, args.operation_id)
             require(all(exact_options) if args.completion_only else not any(exact_options),
-                    "--completion-only requires --from-harness, --from-surface and --operation-id together")
+                    "--completion-only requires --from-harness, --from-surface, --from-worktree and --operation-id")
             operation = None
             if args.completion_only:
                 predecessor = canonical_owner(args.from_harness, args.from_session, args.from_surface)
@@ -3192,6 +3193,9 @@ def _main(argv, product_umask):
                 row = current_request(db, args.request_id)
                 old = {"harness": row["owner_harness"], "session": row["owner_session"], "surface": row["owner_surface"]}
                 if operation is not None:
+                    require(args.from_worktree.is_absolute() and
+                            str(args.from_worktree.resolve(strict=True)) == row["worktree_path"],
+                            "Reservation is outside the exact handoff checkout")
                     transition = db.execute("""SELECT data_json FROM events
                         WHERE reservation_id=? AND kind='owner_transferred' ORDER BY id DESC LIMIT 1""",
                         (row["id"],)).fetchone()

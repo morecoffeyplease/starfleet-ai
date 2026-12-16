@@ -184,7 +184,7 @@ def snapshot(api, scope, actor=None):
     return {"checkout": checkout, "native": owners, "component_pins": component_pins(api, scope)}
 
 
-def reviewed_file(value):
+def reviewed_bytes(value):
     require(isinstance(value, str) and Path(value).is_absolute(), "Reviewed input path must be absolute")
     fd = os.open(value, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
@@ -193,7 +193,11 @@ def reviewed_file(value):
                 "Reviewed inputs must be regular owner-only files")
         data = stream.read(1024 * 1024 + 1)
     require(0 < len(data) <= 1024 * 1024, "Reviewed input is empty or too large")
-    return {"path": value, "sha256": hashlib.sha256(data).hexdigest()}
+    return data
+
+
+def reviewed_file(value):
+    return {"path": value, "sha256": hashlib.sha256(reviewed_bytes(value)).hexdigest()}
 
 
 def explicit_scope(value):
@@ -209,18 +213,19 @@ def explicit_scope(value):
     scope = {"operation_id": exact_uuid(value["operation_id"]), "outgoing": outgoing,
              "incoming": incoming, "resources": scope_resources(value["resources"]),
              "approval_reference": reference.strip()}
-    if "pattern_buffer" in value:
-        context = value["pattern_buffer"]
-        require(isinstance(context, dict)
-                and context.keys() == {"enrollment_id", "standing", "checkpoint", "returning"}
-                and isinstance(context["returning"], bool), "Pattern Buffer scope is invalid")
-        scope["pattern_buffer"] = {"enrollment_id": exact_uuid(context["enrollment_id"]),
-                                   "returning": context["returning"],
-                                   **{name: reviewed_file(context[name]) for name in ("standing", "checkpoint")}}
-    if "lane" in value:
-        require(isinstance(value["lane"], str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", value["lane"]),
-                "Expected an exact notification lane name")
-        scope["lane"] = value["lane"]
+    require("pattern_buffer" in value and "lane" in value,
+            "Component custody requires the exact Pattern Buffer enrollment and notification lane")
+    context = value["pattern_buffer"]
+    require(isinstance(context, dict)
+            and context.keys() == {"enrollment_id", "standing", "checkpoint", "returning"}
+            and isinstance(context["returning"], bool), "Pattern Buffer scope is invalid")
+    scope["pattern_buffer"] = {"enrollment_id": exact_uuid(context["enrollment_id"]),
+                               "returning": context["returning"],
+                               **{name: reviewed_file(context[name]) for name in ("standing", "checkpoint")}}
+    lane = value["lane"]
+    require(isinstance(lane, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", lane),
+            "Expected an exact notification lane name")
+    scope["lane"] = lane
     if "policy_guard" in value:
         policy = value["policy_guard"]
         require(isinstance(policy, dict) and policy.keys() == {"runtime_cli", "seat_id", "pr_url", "target"}
@@ -288,20 +293,68 @@ def pb_status(api, owner, enrollment_id):
 def release_context(api, scope):
     context = scope["pattern_buffer"]
     outgoing, incoming = scope["outgoing"], scope["incoming"]
-    state = pb_status(api, outgoing, context["enrollment_id"])
-    if state["state"] == "active":
-        command = ["pattern-buffer", "enrollment-release", *actor_args(outgoing),
-                   "--enrollment-id", context["enrollment_id"], "--next-harness", incoming["harness"],
-                   "--next-session", incoming["session"], "--evidence", operation_evidence(scope)]
-        if context["returning"]:
-            command.append("--return-to-predecessor")
-        state = command_json(api, command)
+    command = ["pattern-buffer", "enrollment-release", *actor_args(outgoing),
+               "--enrollment-id", context["enrollment_id"], "--next-harness", incoming["harness"],
+               "--next-session", incoming["session"], "--evidence", operation_evidence(scope)]
+    if context["returning"]:
+        command.append("--return-to-predecessor")
+    state = command_json(api, command)
     latest = state["history"][-1]
     require(state["state"] == "released" and latest["action"] == "released"
             and latest["evidence"] == operation_evidence(scope)
             and latest["next_identity"]["session_id"] == incoming["session"]
             and latest["next_identity"]["harness"] == incoming["harness"],
             "Could not confirm Pattern Buffer release for this operation")
+
+
+def prepared_checkpoint(scope):
+    approved = scope["pattern_buffer"]["checkpoint"]
+    source = Path(approved["path"])
+    target = source.with_name(f".replicator-{scope['operation_id']}-checkpoint.md")
+    data = reviewed_bytes(str(source))
+    require(hashlib.sha256(data).hexdigest() == approved["sha256"], "Reviewed checkpoint source changed")
+    with tempfile.NamedTemporaryFile(dir=target.parent) as staging:
+        staging.write(data)
+        staging.flush()
+        os.fsync(staging.fileno())
+        try:
+            os.link(staging.name, target)
+        except FileExistsError:
+            copy = reviewed_file(str(target))
+            require(copy["sha256"] == approved["sha256"], "Unpublished checkpoint staging bytes differ")
+    return str(target)
+
+
+def checkpoint_body(text):
+    if not isinstance(text, str):
+        return None
+    header = "---\n# context-injector publication metadata\nkind: working-checkpoint\n"
+    if not text.startswith(header):
+        return text
+    lines = text[len(header):].split("\n", 4)
+    require(len(lines) == 5 and lines[3] == "---", "Pattern Buffer checkpoint has an invalid publication envelope")
+    return lines[4]
+
+
+def checkpoint_matches(report, approved):
+    source = reviewed_bytes(approved["path"])
+    require(hashlib.sha256(source).hexdigest() == approved["sha256"], "Reviewed checkpoint source changed")
+    return (report.get("initialized") is True and report.get("published_at")
+            and not report.get("revision_mismatch") and not report.get("draft_pending")
+            and checkpoint_body(report.get("note")) == checkpoint_body(source.decode()))
+
+
+def verify_context(api, scope, checkpoint=True):
+    context, incoming = scope["pattern_buffer"], scope["incoming"]
+    binding = pb_status(api, incoming, context["enrollment_id"])
+    require(binding["state"] == "active" and binding["file_status"] == "valid"
+            and binding["source_sha256"] == context["standing"]["sha256"],
+            "Incoming standing context is missing or no longer matches the handoff")
+    if checkpoint and binding["role"] in ("orchestrator", "fleet-coordinator", "designer"):
+        report = command_json(api, ["pattern-buffer", "checkpoint-read", *actor_args(incoming)])
+        require(checkpoint_matches(report, context["checkpoint"]),
+                "Incoming checkpoint publication is missing, changed or stale")
+    return True
 
 
 def apply_context(api, scope):
@@ -314,13 +367,21 @@ def apply_context(api, scope):
                                 "--context-file", context["standing"]["path"],
                                 "--checkpoint-file", context["checkpoint"]["path"],
                                 "--evidence", operation_evidence(scope)])
-    require(result["enrollment"]["state"] == "active", "Pattern Buffer did not confirm the successor")
+    verify_context(api, scope, checkpoint=False)
     if result["checkpoint_setup_required"]:
-        mode = "checkpoint-save" if result["existing_checkpoint"] else "checkpoint-enroll"
-        command_json(api, ["pattern-buffer", mode, *exact, "--file", context["checkpoint"]["path"]])
-        checkpoint = command_json(api, ["pattern-buffer", "checkpoint-status", *exact])
-        require(checkpoint.get("initialized") is True, "Incoming checkpoint initialization is incomplete")
-        if checkpoint.get("enabled") is False:
+        if not result["existing_checkpoint"]:
+            checkpoint_file = prepared_checkpoint(scope)
+            command_json(api, ["pattern-buffer", "checkpoint-enroll", *exact, "--file", checkpoint_file])
+        else:
+            checkpoint = command_json(api, ["pattern-buffer", "checkpoint-read", *exact])
+            if not checkpoint_matches(checkpoint, context["checkpoint"]):
+                require(not checkpoint.get("draft_pending"),
+                        "Incoming checkpoint has an unpublished draft; inspect it before applying")
+                command_json(api, ["pattern-buffer", "checkpoint-save", *exact, "--file", context["checkpoint"]["path"]])
+        checkpoint = command_json(api, ["pattern-buffer", "checkpoint-read", *exact])
+        require(checkpoint_matches(checkpoint, context["checkpoint"]),
+                "Incoming checkpoint publication is missing, changed or stale")
+        if checkpoint.get("enabled") is False or checkpoint.get("reminders") is False:
             return "Successor adopted the enrollment and published its checkpoint with reminders still held"
     return "Exact successor adopted the enrollment and published its reviewed checkpoint"
 
@@ -334,6 +395,12 @@ def matches_owner(value, owner):
             and value[field].lower() == owner[field] for field in OWNER_FIELDS))
 
 
+def verify_hailing_generation(api, incoming):
+    report = command_json(api, ["hailing-frequencies", "generation-check", "--session", incoming["session"]])
+    require(report.get("result") == "same_process" and report.get("changed") is False,
+            "Incoming Hailing enrollment does not match the exact live process generation")
+
+
 def ensure_hailing(api, scope):
     outgoing, incoming = scope["outgoing"], scope["incoming"]
 
@@ -342,6 +409,7 @@ def ensure_hailing(api, scope):
 
     enrolled = targets()
     if any(matches_owner(target, incoming) for target in enrolled):
+        verify_hailing_generation(api, incoming)
         return "Exact successor already enrolled; predecessor receipts remain available"
     previous = next((target for target in enrolled if matches_owner(target, outgoing)), None)
     require(previous is not None, "Exact Hailing predecessor enrollment is unavailable")
@@ -350,6 +418,7 @@ def ensure_hailing(api, scope):
     command_json(api, ["hailing-frequencies", "enroll", *actor_args(incoming), "--surface",
                        incoming["surface"], "--label", previous["label"]])
     require(any(matches_owner(target, incoming) for target in targets()), "Hailing enrollment was not confirmed")
+    verify_hailing_generation(api, incoming)
     return "Exact successor enrolled; predecessor registration and receipts retained for its own obligations"
 
 
@@ -376,9 +445,10 @@ def apply_lane(api, scope, tool, root):
     return "Exact successor notification binding confirmed"
 
 
-def apply_warp(api, scope, key):
+def apply_warp(api, scope, key, root):
     outgoing, incoming = scope["outgoing"], scope["incoming"]
     inspected = command_json(api, ["warp-drive", "inspect", key])["reservation"]
+    require(inspected.get("worktree_path") == root, "Warp reservation is outside the handoff checkout")
     dispatch = inspected.get("wake_status")
     if all(str(inspected["owner"].get(field, "")).lower() == outgoing[field]
            for field in ("harness", "surface", "session")):
@@ -389,7 +459,8 @@ def apply_warp(api, scope, key):
     receipt = command_json(api, ["warp-drive", "transfer", key, "--completion-only", *actor_args(incoming),
                                  "--surface", incoming["surface"], "--from-harness", outgoing["harness"],
                                  "--from-session", outgoing["session"], "--from-surface", outgoing["surface"],
-                                 "--operation-id", scope["operation_id"], "--reason", operation_evidence(scope)])
+                                 "--from-worktree", root, "--operation-id", scope["operation_id"],
+                                 "--reason", operation_evidence(scope)])
     require(str(receipt.get("request_id")).lower() == key
             and str(receipt.get("operation_id")).lower() == scope["operation_id"],
             "Warp operation receipt does not match the selected reservation")
@@ -406,7 +477,8 @@ def apply_discord(api, scope, key):
     row = thread()
     outgoing, incoming = scope["outgoing"], scope["incoming"]
     if matches_owner(row["owner"], outgoing):
-        require(row["open"] and not row["remote_closed"], "Selected Discord thread is no longer open")
+        if not row["open"] or row["remote_closed"]:
+            return "retained", "Selected Discord thread closed; original owner retains history and receipts"
         command_json(api, ["discord-watch", "transfer", key, "--from-session", outgoing["session"],
                            "--from-generation", str(row["owner_generation"])])
     managed = command_json(api, ["discord-watch", "managed", key])
@@ -432,10 +504,10 @@ def apply_policy(api, scope, checkout):
 def verify_completed_resource(api, scope, checkout, name):
     incoming = scope["incoming"]
     if name == "pattern-buffer":
-        owner = pb_status(api, incoming, scope["pattern_buffer"]["enrollment_id"])
-        return owner["state"] == "active" and owner["source_sha256"] == scope["pattern_buffer"]["standing"]["sha256"]
+        return verify_context(api, scope)
     if name == "hailing-frequencies":
         targets = command_json(api, [name, "status"])["config"]["targets"]
+        verify_hailing_generation(api, incoming)
         return any(matches_owner(target, incoming) for target in targets)
     if name in ("away-mode", "model-preferences"):
         field = "lanes" if name == "away-mode" else "orchestrators"
@@ -444,9 +516,16 @@ def verify_completed_resource(api, scope, checkout, name):
     if name == "policy-guard":
         policy = scope["policy_guard"]
         status = command_json(api, [sys.executable, policy["runtime_cli"], "--cwd", checkout["root"],
-                                    "--seat-id", policy["seat_id"], "status"], timeout=90)
+                                    "status"], timeout=90)
         transfers = status.get("scoped_pr_transfers", [])
-        return bool(transfers and transfers[-1]["operation_id"] == scope["operation_id"])
+        owner = status.get("current_owner") or {}
+        latest = transfers[-1] if transfers else {}
+        request = latest.get("request", {})
+        expected = {"harness": incoming["harness"], "session_id": incoming["session"]}
+        return (latest.get("operation_id") == scope["operation_id"] and latest.get("state") == "applied"
+                and request.get("to") == expected and request.get("pr_url") == policy["pr_url"]
+                and status.get("product_root") == checkout["root"]
+                and owner.get("state") == "matches" and owner.get("actual") == expected)
     tool, key = name.split(":", 1)
     if tool == "warp-drive":
         owner = command_json(api, [tool, "inspect", key])["reservation"]["owner"]
@@ -479,7 +558,7 @@ def apply_components(api, record, save):
         if tool == "discord-watch":
             return apply_discord(api, scope, key)
         if tool == "warp-drive":
-            return apply_warp(api, scope, key)
+            return apply_warp(api, scope, key, plan["checkout"]["root"])
         if tool == "temporal-beacon":
             outgoing = scope["outgoing"]
             receipt = command_json(api, ["temporal-beacon", "transfer", key,
@@ -489,7 +568,7 @@ def apply_components(api, record, save):
             state = receipt.get("state")
             require(receipt.get("timer_id") == key and receipt.get("operation_id") == scope["operation_id"]
                     and state in ("moved", "retained"), "Temporal Beacon transfer receipt does not match")
-            return state, receipt.get("reason", "Timer ID, cadence and prior occurrences preserved")
+            return state, receipt.get("reason") or "Timer ID, cadence and prior occurrences preserved"
         launch = command_json(api, ["model-preferences", "launch-inspect", key])
         require(launch.get("launch") == key and matches_owner(launch.get("recorded_owner"), scope["outgoing"]),
                 "Review launch has no verified outgoing owner; reconcile its exact dispatch before handoff")
@@ -526,33 +605,84 @@ def apply_components(api, record, save):
         save()
 
 
+def recovery_reference(value):
+    require(isinstance(value, str) and 0 < len(value.strip()) <= 256 and "\n" not in value,
+            "An exact reviewed recovery reference is required")
+    return value.strip()
+
+
+def journal_status(api, args):
+    operation = exact_uuid(args.operation_id or private_json(args.scope, api.MAX_INPUT_BYTES).get("operation_id"))
+    root = Path.cwd().resolve(strict=True)
+    status, directories = api.git_directories("git", root)
+    require(status == "ready", "Run status from the recorded Git checkout")
+    gitdir = directories[0]
+    folder = gitdir / "replicator-handoff"
+    current = folder / "current.json"
+    record = private_json(current, api.MAX_INPUT_BYTES) if current.exists() else None
+    if record is None or record["plan"]["scope"]["operation_id"] != operation:
+        archive = folder / (operation + ".json")
+        record = private_json(archive, api.MAX_INPUT_BYTES) if archive.exists() else None
+    return {"record": record, "live_owner_validation": "not_requested"}
+
+
+def refresh_plan(record, plan, digest, args):
+    require(record and record["plan_sha256"] == args.previous_plan_sha256
+            and record["custody"] == "pending_component_transfer" and record["released"],
+            "Refresh requires the recorded release and its exact prior digest")
+    previous, current = record["plan"], plan
+    require(previous["scope"] == current["scope"], "Recovery cannot change the approved owner pair or resource scope")
+    old_checkout, new_checkout = previous["checkout"], current["checkout"]
+    require(all(old_checkout[field] == new_checkout[field] for field in ("root", "gitdir", "branch")),
+            "Recovery cannot move to a different checkout or branch")
+    require(old_checkout["head"] == new_checkout["head"] or not record.get("resources"),
+            "Candidate changed after component transfer started; restore the reviewed candidate")
+    require(digest != record["plan_sha256"], "Plan is already current")
+    record.setdefault("recoveries", []).append({"previous_plan_sha256": record["plan_sha256"],
+        "plan_sha256": digest, "evidence": recovery_reference(args.recovery_reference), "at": timestamp()})
+    record.update(plan=plan, plan_sha256=digest, accepted=False)
+    record.pop("accepted_at", None)
+
+
 def execute(api, args):
+    action = args.handoff_action
+    if action == "status":
+        require(args.operation_id or args.scope, "Status requires --operation-id or --scope")
+        return journal_status(api, args)
     scope = explicit_scope(private_json(args.scope, api.MAX_INPUT_BYTES))
-    actor = {"release": "outgoing", "accept": "incoming", "apply": "incoming"}.get(args.handoff_action)
+    actor = {"release": "outgoing", "accept": "incoming", "apply": "incoming",
+             "refresh": "incoming", "retain": "incoming", "abandon": "outgoing"}.get(action)
     observed = snapshot(api, scope, actor)
     plan = {"version": 1, "scope": scope, **observed}
     digest = sha256(plan)
-    if args.handoff_action == "preview":
+    if action == "preview":
         return {"plan": plan, "plan_sha256": digest, "custody": "unchanged"}
     gitdir = Path(observed["checkout"]["gitdir"])
-    if args.handoff_action == "status":
-        path = gitdir / "replicator-handoff" / "current.json"
-        previous = private_json(path, api.MAX_INPUT_BYTES) if path.exists() else None
-        if previous and previous["plan"]["scope"]["operation_id"] != scope["operation_id"]:
-            archive = path.with_name(scope["operation_id"] + ".json")
-            previous = private_json(archive, api.MAX_INPUT_BYTES) if archive.exists() else None
-        return {"record": previous, "matches_current_plan": bool(previous and previous["plan_sha256"] == digest)}
     require(args.plan_sha256 == digest, "Handoff plan changed; review a fresh preview")
     with locked_journal(gitdir) as path:
         require(snapshot(api, scope, actor) == observed, "Native owner or checkout changed before recording handoff")
         record = private_json(path, api.MAX_INPUT_BYTES) if path.exists() else None
-        if args.handoff_action == "release":
+        if action == "refresh":
+            refresh_plan(record, plan, digest, args)
+            write_record(path, record)
+            return record
+        if action == "abandon":
+            require(record is not None and record["plan_sha256"] == digest and not record["released"],
+                    "Only an operation without a completed release can be abandoned")
+            current = pb_status(api, scope["outgoing"], scope["pattern_buffer"]["enrollment_id"])
+            require(current["state"] == "active" and current["file_status"] == "valid",
+                    "Outgoing context is not safely active; recover its exact release")
+            record.update(custody="abandoned", abandonment_reference=recovery_reference(args.recovery_reference))
+            archive = path.with_name(scope["operation_id"] + ".json")
+            write_record(archive, record)
+            path.unlink()
+            return record
+        if action == "release":
             if record is not None and record["plan_sha256"] != digest and record["custody"] == "transferred":
                 former = record["plan"]["scope"]
                 require(former["incoming"] == scope["outgoing"] and former["operation_id"] != scope["operation_id"],
                         "New outgoing owner does not match the completed handoff")
-                archive = path.with_name(former["operation_id"] + ".json")
-                write_record(archive, record)
+                write_record(path.with_name(former["operation_id"] + ".json"), record)
                 record = None
             if record is None:
                 require(not path.with_name(scope["operation_id"] + ".json").exists(), "Handoff operation was superseded")
@@ -561,19 +691,26 @@ def execute(api, args):
                 write_record(path, record)
             require(record["plan_sha256"] == digest, "A different handoff already holds this checkout")
             if not record["released"]:
-                if "pattern_buffer" in scope:
-                    release_context(api, scope)
+                release_context(api, scope)
                 record.update(released=True, released_at=timestamp())
                 write_record(path, record)
-        else:
-            require(record is not None and record["plan_sha256"] == digest and record["released"],
-                    "Acceptance requires the exact recorded outgoing release")
-            if args.handoff_action == "accept" and not record["accepted"]:
-                record.update(accepted=True, accepted_at=timestamp())
+            return record
+        require(record is not None and record["plan_sha256"] == digest and record["released"],
+                "Acceptance requires the exact recorded outgoing release")
+        if action == "accept" and not record["accepted"]:
+            record.update(accepted=True, accepted_at=timestamp())
+            write_record(path, record)
+        if action in ("apply", "retain") and record["custody"] != "transferred":
+            require(record["accepted"], "Apply or retain requires the exact recorded incoming acceptance")
+            if action == "retain":
+                selected = {f"{item['tool']}:{item['id']}" for item in scope["resources"]}
+                outcome = record.get("resources", {}).get(args.resource)
+                require(args.resource in selected and outcome and outcome["state"] == "held"
+                        and not outcome.get("previously_moved"),
+                        "Only a selected, held obligation whose transfer was never confirmed may be retained")
+                record["resources"][args.resource] = {**outcome, "state": "retained",
+                    "accountable_owner": scope["outgoing"], "retention_reference": recovery_reference(args.recovery_reference)}
                 write_record(path, record)
-            if args.handoff_action == "apply" and record["custody"] != "transferred":
-                require(record["accepted"], "Apply requires the exact recorded incoming acceptance")
-                require("pattern_buffer" in scope and "lane" in scope,
-                        "Component custody requires the exact Pattern Buffer enrollment and notification lane")
+            else:
                 apply_components(api, record, lambda: write_record(path, record))
         return record

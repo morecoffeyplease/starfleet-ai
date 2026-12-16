@@ -4877,6 +4877,13 @@ class LaneInstallTest(unittest.TestCase):
                                                preview['plan_sha256'], env=incoming_env).stdout)
         self.assertTrue(repeated['idempotent'])
         self.assertEqual(len(json.loads(current_path.read_text())['owner_history']), 1)
+        seat_transfer = self.call_source(runtime, '--seat-id', seat_id, 'rebind-owner',
+                                         '--from-harness', 'claude', '--from-session', claude,
+                                         '--confirm-handoff', env=incoming_env, ok=False)
+        self.assertIn('checkout has scoped PR custody', seat_transfer.stderr)
+        self.assertEqual((path / 'seat.json').read_bytes(), seat_before)
+        self.assertEqual(sibling_path.read_bytes(), sibling_before)
+        self.assertEqual(json.loads(current_path.read_text()), moved)
 
         original_denied = self.call_source(runtime, '--seat-id', seat_id, 'gh', '--', 'pr', 'ready', self.url,
                                            env=outgoing_env, ok=False)

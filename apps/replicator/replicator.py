@@ -655,11 +655,22 @@ def build_parser():
     retirement.add_argument("--json", action="store_true", help="print exact bindings and evidence as JSON")
     handoff = commands.add_parser("handoff", help="review and record an exact session handoff")
     handoff_actions = handoff.add_subparsers(dest="handoff_action", required=True)
-    for action in ("preview", "release", "accept", "apply", "status"):
+    for action in ("preview", "release", "accept", "apply", "refresh", "retain", "abandon", "status"):
         step = handoff_actions.add_parser(action)
-        step.add_argument("--scope", type=Path, required=True)
-        if action in ("release", "accept", "apply"):
+        if action == "status":
+            lookup = step.add_mutually_exclusive_group(required=True)
+            lookup.add_argument("--scope", type=Path)
+            lookup.add_argument("--operation-id")
+        else:
+            step.add_argument("--scope", type=Path, required=True)
+        if action not in ("preview", "status"):
             step.add_argument("--plan-sha256", required=True)
+        if action in ("refresh", "retain", "abandon"):
+            step.add_argument("--recovery-reference", required=True)
+        if action == "refresh":
+            step.add_argument("--previous-plan-sha256", required=True)
+        if action == "retain":
+            step.add_argument("--resource", required=True)
     restart = commands.add_parser("restart", help="restart an existing local Claude or Codex session in a new CMUX tab")
     restart.add_argument("--session", required=True, metavar="UUID")
     restart.add_argument("--cwd", type=Path, metavar="PATH", help="restart in a different local working directory")

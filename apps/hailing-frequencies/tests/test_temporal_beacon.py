@@ -120,6 +120,14 @@ class TemporalBeaconTests(unittest.TestCase):
             retained = self.beacon.transfer(submitted["id"], *old, operation, "approved fixture")
             self.assertEqual(retained["state"], "retained")
         self.assertEqual(self.status(submitted["id"]), ("active", ["submitted"]))
+        with contextlib.closing(self.beacon.database()) as db:
+            db.execute("UPDATE timer_occurrences SET status='received' WHERE timer_id=?", (submitted["id"],))
+        with patch.dict(os.environ, env):
+            repeated = self.beacon.transfer(submitted["id"], *old, operation, "approved fixture")
+        self.assertEqual(repeated, {**retained, "idempotent": True})
+        # Keep the old occurrence blocked so the send below isolates the moved timer.
+        with contextlib.closing(self.beacon.database()) as db:
+            db.execute("UPDATE timer_occurrences SET status='submitted' WHERE timer_id=?", (submitted["id"],))
         self.beacon.tick()
         self.assertEqual([target["session"] for target, _ in self.host.sent], [successor["session"]])
         with patch.dict(os.environ, env):
