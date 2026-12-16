@@ -957,6 +957,61 @@ def test_scheduler_refreshes_policy_version(temp):
           "policy label refresh rewrote history or emitted the wrong current event version")
 
 
+def test_cpu_profile_report(temp):
+    state = temp / "cpu-profile-report"
+    missing = temp / "missing-cpu-profile-report"
+    command = ("config", "cpu-profile", "suggest")
+    result = run_cli(missing, *command, ok=False)
+    check("No Warp Drive ledger" in result.stderr and not missing.exists(),
+          "report initialized missing state")
+    run_cli(state, "init")
+    check(parse_json(run_cli(state, *command))["groups"] == [], "empty report has groups")
+
+    owner = {"harness": "codex", "session": uuid_text(), "surface": uuid_text()}
+    with contextlib.closing(warp_drive.connect(state)) as db, db:
+        warp_drive.set_setting(db, "policy_version", policy.POLICY_VERSION)
+        warp_drive.set_setting(db, "cpu_profiles", {"fixture": {"2": {"cores": 6, "basis": "fixture"}}})
+    spec = ["--size", "heavy", "--family", "e2e", "--workers", "2", "--expected-runtime", "120",
+            "--worktree", str(state)]
+    cases = [(i, 120, "fixture", "succeeded", 60) for i in range(1, 11)]
+    cases.extend([(1, 120, None, "succeeded", 60), (None, 120, "fixture", "succeeded", 60),
+                  (1, 59, "fixture", "succeeded", 60), (1, None, "fixture", "succeeded", 60),
+                  (1, 120, "fixture", "failed", 60), (1, 120, "fixture", "succeeded", 8 * 86400)])
+    at = time.time()
+    for i, (cores, duration, profile, outcome, age) in enumerate(cases):
+        profile_args = ["--cpu-profile", profile] if profile else []
+        submission = run_cli(state, "submit", "--key", f"report-{i}", *owner_args(owner), *spec,
+                             *profile_args, "--", "/bin/true")
+        request_id = parse_json(submission)["request_id"]
+        with contextlib.closing(warp_drive.connect(state)) as db, db:
+            db.execute("UPDATE reservations SET state='finished',outcome=?,ended_at=? WHERE id=?",
+                       (outcome, at - age, request_id))
+            if profile:
+                warp_drive.event(db, "granted", request_id, estimated_cores=6)
+            warp_drive.event(db, "finished", request_id, duration_seconds=duration,
+                             child_cpu_seconds=cores * duration if cores and duration else None,
+                             peak_memory_bytes=i + 1)
+
+    def snapshot():
+        with contextlib.closing(sqlite3.connect(state / "warp-drive.sqlite3")) as db:
+            return list(db.iterdump())
+
+    before = snapshot()
+    fallback, profiled = parse_json(run_cli(state, *command))["groups"]
+    check(snapshot() == before, "report changed ledger data")
+    check(fallback["profile"] is None and fallback["current_estimate_cores_before_host_cap"] == 8 and
+          fallback["cpu_samples"] == 1 and fallback["p90_accounted_average_cores"] is None and
+          fallback["paired_core_hour_samples"] == 0,
+          "fallback, sparse sample, or missing grant was misreported")
+    check(profiled["profile"] == "fixture" and profiled["current_estimate_cores_before_host_cap"] == 6 and
+          profiled["successful_runs"] == 13 and profiled["cpu_samples"] == 10 and
+          profiled["excluded"] == {"duration_missing": 1, "short_run": 1, "cpu_missing": 1} and
+          profiled["median_accounted_average_cores"] == 5.5 and profiled["p90_accounted_average_cores"] == 9 and
+          profiled["p90_peak_child_rss_bytes"] == 9 and profiled["paired_core_hour_samples"] == 10 and
+          profiled["estimated_core_hours"] == 2 and profiled["accounted_core_hours"] == 6600 / 3600,
+          f"profile report has unexpected coverage or statistics: {profiled}")
+
+
 def test_local_cpu_profiles(temp):
     state = temp / "local-cpu-profiles"
     owner = {"harness": "codex", "session": uuid_text(), "surface": uuid_text()}
@@ -4669,6 +4724,7 @@ def main():
             test_attempt_metadata(temp)
             test_builtin_preflight(temp)
             test_local_cpu_profiles(temp)
+            test_cpu_profile_report(temp)
             test_owner_args_cli(temp)
             test_owner_args_anonymous_codex_feed(temp)
             test_new_recipient_enrollment_guard(temp)
