@@ -182,7 +182,8 @@ The report shows each p90 only when at least ten corresponding measurements are 
 Estimated and accounted core-hours use the same runs with both a recorded grant estimate and child CPU measurements.
 Peak child RSS is a per-run maximum, and both measurements exclude Docker, daemons, and orphaned processes.
 Use the report to choose estimates to test with comparable startup and service load.
-The command reads the existing ledger without changing settings or reservations.
+The command reads a temporary copy of the database and any WAL on disk and deletes that copy after use.
+If the source changes while the copy is taken, the command asks you to retry.
 
 The target defaults to 95 percent and can be changed by the configured operator with `warp-drive config target 0.90 --actor OPERATOR_ID`.
 New grants stay in projected load until a host sample arrives at least ten seconds after their helper start or grant time.

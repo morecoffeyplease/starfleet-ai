@@ -1009,6 +1009,21 @@ def test_cpu_profile_report(temp):
         check(live_profile["current_estimate_cores_before_host_cap"] == 8 and
               live_profile["current_estimate_source"] == "fallback",
               "report missed the live WAL or did not apply the scheduler policy fallback")
+
+        copyfile = shutil.copyfile
+
+        def close_writer_during_copy(source, destination):
+            db.close()
+            return copyfile(source, destination)
+
+        with patch.object(warp_drive.shutil, "copyfile", side_effect=close_writer_during_copy):
+            try:
+                warp_drive.read_cpu_profile_report(state)
+            except warp_drive.WarpError as exc:
+                check("ledger changed" in str(exc), f"unexpected report error: {exc}")
+            else:
+                raise AssertionError("report accepted a database that changed during its copy")
+        check(set(state.iterdir()) == files_before, "report recreated closed writer sidecars")
     check(fallback["profile"] is None and fallback["current_estimate_cores_before_host_cap"] == 8 and
           fallback["cpu_samples"] == 1 and fallback["p90_accounted_average_cores"] is None and
           fallback["paired_core_hour_samples"] == 0,

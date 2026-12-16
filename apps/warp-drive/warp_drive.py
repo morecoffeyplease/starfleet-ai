@@ -20,6 +20,7 @@ import sqlite3
 from statistics import median
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -350,26 +351,31 @@ def read_cpu_profile_report(state_dir):
             "Refusing a symlink Warp Drive state directory or database")
     require(database.is_file(), f"No Warp Drive ledger at {database}")
     wal = database.with_name(database.name + "-wal")
-    shm = database.with_name(database.name + "-shm")
-    before = database.stat()
-    live = wal.exists() or shm.exists()
-    if live:
-        require(wal.is_file() and shm.is_file(),
-                "Warp Drive ledger sidecars are incomplete. Retry after the ledger settles.")
-    # Use the checkpointed database directly when SQLite has closed both sidecars.
-    # A writer opening the ledger during the report invalidates that observation.
-    uri = database.as_uri() + ("?mode=ro" if live else "?mode=ro&immutable=1")
-    with contextlib.closing(sqlite3.connect(uri, uri=True)) as db:
-        db.row_factory = sqlite3.Row
-        db.execute("BEGIN")
-        report = cpu_profile_report(db, now())
-    if not live:
-        after = database.stat()
-        require((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
-                == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
-                and not wal.exists() and not shm.exists(),
+    sources = (database, wal)
+
+    def snapshot_identity(path):
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return None
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    # SQLite can create WAL coordination files even with a read-only connection.
+    # Copy a stable database and WAL together so any SQLite sidecars stay private.
+    with tempfile.TemporaryDirectory(prefix="warp-cpu-report-") as directory:
+        before = tuple(snapshot_identity(path) for path in sources)
+        for source, identity in zip(sources, before):
+            if identity is not None:
+                try:
+                    shutil.copyfile(source, Path(directory) / source.name)
+                except FileNotFoundError as exc:
+                    raise WarpError("Warp Drive ledger changed during the report. Retry the command.") from exc
+        require(before[0] is not None and before == tuple(snapshot_identity(path) for path in sources),
                 "Warp Drive ledger changed during the report. Retry the command.")
-    return report
+        copy = Path(directory) / database.name
+        with contextlib.closing(sqlite3.connect(copy.as_uri() + "?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            return cpu_profile_report(db, now())
 
 
 def valid_cpu_measurement(value):
