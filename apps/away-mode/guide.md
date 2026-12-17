@@ -34,6 +34,21 @@ Use ordinary `context` for operator inspection outside an enrolled OpenCode owne
 An enrolled lane binds one exact workspace, surface, native session, harness and worktree.
 Confirm those identities from the native runtime before enrollment.
 Do not replace another owner, force input, restart a session or change trust settings to hide a delivery failure.
+Any agent trusted to operate this Starfleet instance can remove a stale Away Mode enrollment from another lane, even when the old owner has exited.
+Read `away-mode status` and save the exact owner from the named lane before attempting cleanup.
+
+```sh
+lane=example-lane
+expected=$(away-mode status | jq -ce --arg lane "$lane" \
+  '.lanes[$lane] | {workspace, surface, session, harness, worktree} | select(.session != null)')
+away-mode unenroll "$lane" --expect-owner "$expected"
+```
+
+Review the saved owner before running the last command.
+If the lane has changed, the command leaves the replacement in place and tells you to read status again.
+If the lane is already absent, the command reports `already_absent`.
+Only the named enrollment is removed.
+Presence and historical delivery and acknowledgment records are preserved.
 Queued native messages are not evidence of receipt, wake, reading or action.
 Reports preserve their time window and roster and distinguish lane-reported evidence, observed delivery, verification and shipped outcomes.
 Keep unknown progress estimates unknown, explain scope changes and show missing lanes or incomplete roadmap coverage.

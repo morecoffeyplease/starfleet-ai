@@ -800,7 +800,10 @@ def parser():
     s.add_argument("--expect-owner", help="compare the exact previous lane owner under the state lock")
     s.add_argument("--allow-shared-surface", action="store_true",
                    help="Confirmed Claude owner may share its terminal with workers; never enables a forced wake.")
-    s = sub.add_parser("unenroll"); s.add_argument("name")
+    s = sub.add_parser("unenroll", help="Remove a named lane from this trusted Starfleet instance")
+    s.add_argument("name")
+    s.add_argument("--expect-owner", metavar="JSON",
+                   help="Remove only if the lane still matches workspace, surface, session, harness and worktree from status")
     s = sub.add_parser("track-worktree"); s.add_argument("path")
     sub.add_parser("status")
     doctor = sub.add_parser("doctor", help="Read local setup without acquiring the Away Mode lock")
@@ -994,7 +997,19 @@ def execute(args, app=None):
             result = {"enrolled": args.name, "recipient": recipient, "presence": state["presence"],
                       "next": "Read context and relay the current transition if present."}
         elif command == "unenroll":
-            require(args.name in state["lanes"], "Unknown lane.")
+            expected = None
+            if args.expect_owner is not None:
+                expected = json.loads(args.expect_owner)
+                require(isinstance(expected, dict)
+                        and expected.keys() == {"workspace", "surface", "session", "harness", "worktree"}
+                        and all(isinstance(value, str) and value for value in expected.values()),
+                        "--expect-owner must contain workspace, surface, session, harness and worktree from status.")
+            previous = state["lanes"].get(args.name)
+            if previous is None:
+                return {"lane": args.name, "status": "already_absent"}
+            if expected is not None:
+                require(mp.same_recipient(previous, expected) and previous.get("worktree") == expected["worktree"],
+                        "Away Mode lane owner changed. Read away-mode status again before removing it.")
             del state["lanes"][args.name]
             result = {"removed": args.name}
         elif command == "track-worktree":

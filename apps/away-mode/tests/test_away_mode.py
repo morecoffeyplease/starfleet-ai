@@ -115,6 +115,24 @@ class AwayTest(unittest.TestCase):
             sender.assert_not_called()
         self.assertEqual(result["recipients"]["fixture"]["status"], "unreachable")
 
+    def test_unenroll_compares_owner_without_contacting_the_lane(self):
+        expected = self.app.read()["lanes"]["fixture"]
+        state = self.app.read()
+        state["lanes"]["fixture"]["session"] = "replacement-session"
+        self.app.save(state)
+        with patch.object(am.App, "current", side_effect=AssertionError("unexpected CMUX lookup")):
+            with self.assertRaisesRegex(am.Error, "owner changed"):
+                self.call("unenroll", "fixture", "--expect-owner", json.dumps(expected))
+            self.assertEqual(self.app.read(), state)
+
+            current_owner = json.dumps(state["lanes"]["fixture"])
+            self.assertEqual(self.call("unenroll", "fixture", "--expect-owner", current_owner),
+                             {"removed": "fixture"})
+            self.assertEqual(self.call("unenroll", "fixture", "--expect-owner", current_owner),
+                             {"lane": "fixture", "status": "already_absent"})
+        del state["lanes"]["fixture"]
+        self.assertEqual(self.app.read(), state)
+
     def test_owner_checks_schema_and_fixed_roster(self):
         rid = self.request()
         source = self.root / "bad.json"
