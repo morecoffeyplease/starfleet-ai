@@ -1511,6 +1511,16 @@ def rebind_owner(args):
                 owner.update(identity)
                 owner.update(new_context)
                 pre_state['source_versions'] = copy.deepcopy(incoming_versions)
+                if previous['harness'] != identity['harness']:
+                    if target_hooks_installed:
+                        pre_state.update(manages_claude_hooks=True, hook_install_needed=False,
+                            groups=copy.deepcopy(target_groups), settings=target_settings['path'],
+                            settings_sha256=target_settings['sha256'], settings_existed=target_settings['existed'],
+                            settings_mode=target_settings['mode'], settings_backup=target_settings['backup'],
+                            original_had_hooks=target_settings['original_had_hooks'],
+                            original_hook_events=copy.deepcopy(target_settings['original_hook_events']))
+                    else:
+                        pre_state.update(manages_claude_hooks=False, hook_install_needed=False, groups={})
                 bindings=lane_scope.expand(pre_state)
                 records={}
                 for binding in bindings:
@@ -1637,9 +1647,9 @@ def rebind_owner(args):
             'notice':'Explicit delivery-only ownership rebind; no hook activation or expanded enforcement.'}
 
 
-def hook_groups(cwd, session_root=None, *, seat_identifier=None, runtime_cli=None):
+def hook_groups(cwd, session_root=None, *, seat_identifier=None, runtime_cli=None, interpreter=None):
     if seat_identifier and runtime_cli:
-        command = shlex.join([sys.executable, str(runtime_cli), '--seat-id', seat_identifier])
+        command = shlex.join([interpreter or sys.executable, str(runtime_cli), '--seat-id', seat_identifier])
     else:
         command = shlex.join([sys.executable, str(SELF), '--cwd', str(root(cwd))])
         if session_root and root(session_root) != root(cwd):
@@ -3185,6 +3195,55 @@ def apply_retire_seat_plan(plan):
             'notice': 'The exact seat adapter and owned hook groups were removed on disk. Native hook refresh and detachment remain unobserved.'}
 
 
+def legacy_codex_hook_preimage(state, seat_manifest, anchor):
+    if not seat_manifest or seat_manifest['owner']['harness'] != 'codex':
+        return None
+    if (state.get('manages_claude_hooks') is False and not state.get('groups') and
+            not state.get('hook_install_needed')):
+        return None
+
+    refusal = 'Codex attachment has inconsistent Claude hook metadata; inspect the exact seat handoff'
+    owner = seat_manifest['owner']
+    seat_history = seat_manifest.get('owner_history', [])
+    attachment_history = state.get('owner_history', [])
+    transition = seat_history[-1] if isinstance(seat_history, list) and seat_history else None
+    if (seat_manifest.get('groups') != {} or seat_manifest.get('hooks_installed') is not False or
+            state.get('manages_claude_hooks') is not True or not isinstance(transition, dict) or
+            not isinstance(transition.get('from'), dict) or
+            not isinstance(attachment_history, list) or not attachment_history or
+            attachment_history[-1] != transition or transition.get('to') != owner or
+            transition['from'].get('harness') != 'claude'):
+        raise ValueError(refusal)
+
+    seat_settings = seat_manifest.get('settings') or {}
+    path = Path(anchor) / '.claude/settings.local.json'
+    if str(path) != seat_settings.get('path') or state.get('settings') != str(path):
+        raise ValueError(refusal)
+    try:
+        command = state['groups']['PreToolUse']['hooks'][0]['command']
+        interpreter = shlex.split(command)[0]
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+        raise ValueError(refusal) from None
+    if not Path(interpreter).is_absolute():
+        raise ValueError(refusal)
+    runtime_cli = Path(seat_manifest['runtime']['path']) / 'lane.py'
+    groups = hook_groups(anchor, seat_identifier=state['seat_id'], runtime_cli=runtime_cli,
+                         interpreter=interpreter)
+    if state['groups'] != groups:
+        raise ValueError(refusal)
+
+    _, raw, current_settings = settings(anchor)
+    preimage = capture_text(path, seat_settings.get('mode', 0o600))
+    if raw != preimage['text'] or preimage['mode'] != seat_settings.get('mode'):
+        raise ValueError('Unmanaged settings changed during legacy Codex metadata review')
+    if any(state['seat_id'] in command
+           for groups in current_settings.get('hooks', {}).values()
+           if isinstance(groups, list)
+           for group in groups for command in hook_commands(group)):
+        raise ValueError('Unmanaged settings still contain a hook for this Codex seat')
+    return preimage
+
+
 def build_upgrade_plan(cwd, *, replacement_seat_root=None, release_anchor_seat=None, exact_seat_id=None):
     product = root(cwd)
     ensure_no_upgrade_journal(product)
@@ -3258,7 +3317,8 @@ def build_upgrade_plan(cwd, *, replacement_seat_root=None, release_anchor_seat=N
                         if runtime_plan else adapter_script(product))
     new_adapter_hash = text_digest(new_adapter_text)
 
-    manages_hooks = state.get('manages_claude_hooks', True)
+    legacy_settings = legacy_codex_hook_preimage(state, seat_manifest_before, seat) if not anchor_transition else None
+    manages_hooks = state.get('manages_claude_hooks', True) and legacy_settings is None
     old_groups = state.get('groups', {}) if manages_hooks else {}
     if not isinstance(old_groups, dict):
         raise ValueError('Recorded managed hook groups are malformed; inspect state before upgrade')
@@ -3433,6 +3493,15 @@ def build_upgrade_plan(cwd, *, replacement_seat_root=None, release_anchor_seat=N
                 raise ValueError('An active seat checkout source pin is unavailable; preserve it and recover before upgrade')
             bindings.extend(upgrade_binding_summary(prior))
             next_state=upgraded_state(prior,new_source,new_groups,new_adapter_hash)
+            prior_legacy_settings = legacy_codex_hook_preimage(
+                prior, seat_manifest_before, seat) if not anchor_transition else None
+            if prior_legacy_settings:
+                if legacy_settings is not None and prior_legacy_settings != legacy_settings:
+                    raise ValueError('Unmanaged settings changed during legacy Codex metadata review')
+                legacy_settings = prior_legacy_settings
+                next_state.update(manages_claude_hooks=False, hook_install_needed=False, groups={})
+                metadata_repairs.append({'checkout': str(product_path), 'field': 'manages_claude_hooks',
+                                         'before': True, 'after': False})
             if anchor_transition:
                 next_state = apply_anchor_transition_state(
                     next_state, anchor_transition, settings_after_text, settings_after_mode,
@@ -3579,6 +3648,9 @@ def build_upgrade_plan(cwd, *, replacement_seat_root=None, release_anchor_seat=N
                      'command': upgrade_recovery_command(product),
                      'strategy': 'Keep the journal guard until exact owned preimages are restored.'},
         'migration_metadata_recovery': metadata_repairs}
+    if legacy_settings is not None:
+        review['preimages']['legacy_codex_settings'] = {
+            key: legacy_settings[key] for key in ('path', 'exists', 'sha256', 'mode')}
     review['plan_sha256'] = text_digest(json.dumps(review, sort_keys=True, separators=(',', ':')))
     payload = {'root': str(product), 'state': state, 'state_path': str(state_path),
                'state_before': state_file, 'state_installing_text': installing_state_text,
@@ -3718,6 +3790,11 @@ def upgrade(args):
         try:
             # This is the first managed-file replacement. The new adapter blocks covered
             # actions whenever the journal exists, including selector-less actions.
+            legacy_settings = current_review['preimages'].get('legacy_codex_settings')
+            if legacy_settings:
+                current = capture_text(legacy_settings['path'], legacy_settings['mode'])
+                if any(current[key] != value for key, value in legacy_settings.items()):
+                    raise ValueError('Unmanaged settings changed after planning; stop and recover before retrying')
             write(payload['adapter_before']['path'], payload['adapter_after_text'],
                   payload['adapter_after_mode'])
             for row in payload['checkout_states']:

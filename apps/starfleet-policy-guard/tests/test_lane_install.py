@@ -5019,6 +5019,110 @@ class LaneInstallTest(unittest.TestCase):
         self.assertEqual(value['verification']['coverage_commands'][0]['root'], str(self.repo.resolve()))
         self.assertEqual(json.loads(active_state_path.read_text())['lane_owner']['harness'], 'codex')
 
+    def test_cross_harness_rebind_repairs_legacy_codex_hook_metadata_on_reviewed_upgrade(self):
+        fixture = self.prepare_seat_with_retired_attachment('codex-hook-upgrade')
+        seat_id = fixture['seat_id']
+        runtime = fixture['runtime']
+        seat = lane_runtime.session_store.load_seat(seat_id)
+        anchor = Path(seat['seat_root'])
+        claude = dict(self.env, CMUX_AGENT_LAUNCH_KIND='claude',
+                      CLAUDE_CODE_SESSION_ID=seat['owner']['session_id'])
+        claude.pop('CODEX_THREAD_ID', None)
+        sibling = self.base / 'codex-hook-upgrade sibling'
+        self.add_native_seat_attachment(runtime, anchor, sibling, claude, 'feature/261-sibling')
+        rows = lane_runtime.session_store.all_checkouts(seat_id)
+        active = [row for row in rows if row['state']['phase'] == 'active']
+        retired = next(row for row in rows if row['state']['phase'] == 'removed')
+        retired_path = Path(retired['checkout_dir']) / 'state.json'
+        retired_bytes = retired_path.read_bytes()
+        paths = [Path(row['checkout_dir']) / 'state.json' for row in active]
+        original = [
+            self.seed_attachment_pr_history(seat_id, row['checkout_id'], path, first_pr=910 + 10 * index)
+            for index, (row, path) in enumerate(zip(active, paths))
+        ]
+        manifest = lane_runtime.session_store.load_seat(seat_id)
+        compatible = {'required_version': 2, 'legacy_prs': sorted(manifest['prs'])}
+        manifest['scope_decision_policy'] = compatible
+        lane_runtime.session_store.save_seat(manifest)
+
+        source = self.source_checkout('codex-hook-upgrade-new')
+        settings_path = anchor / '.claude/settings.local.json'
+        claude_settings = settings_path.read_bytes()
+        groups = json.loads(claude_settings)
+        groups['hooks']['PreToolUse'].remove(manifest['groups']['PreToolUse'])
+        settings_path.write_text(json.dumps(groups))
+        missing = self.call_source(source, '--seat-id', seat_id, 'upgrade-plan', env=claude, ok=False)
+        self.assertIn('Managed PreToolUse hook is missing or duplicated', missing.stderr)
+        groups['hooks']['PreToolUse'].extend([manifest['groups']['PreToolUse']] * 2)
+        settings_path.write_text(json.dumps(groups))
+        duplicated = self.call_source(source, '--seat-id', seat_id, 'upgrade-plan', env=claude, ok=False)
+        self.assertIn('Managed PreToolUse hook is missing or duplicated', duplicated.stderr)
+        settings_path.write_bytes(claude_settings)
+
+        codex = dict(self.env, CMUX_AGENT_LAUNCH_KIND='codex', CODEX_THREAD_ID='codex-261-fixture')
+        codex.pop('CLAUDE_CODE_SESSION_ID', None)
+        self.call_seat_rebind(runtime, seat_id, 'claude', manifest['owner']['session_id'], codex)
+        args = ('--seat-id', seat_id)
+        normal = json.loads(self.call_source(source, *args, 'upgrade-plan', env=codex).stdout)
+        self.assertEqual(normal['migration_metadata_recovery'], [])
+        self.assertFalse(normal['replacements']['settings']['managed'])
+        for path, old in zip(paths, original):
+            rebound = json.loads(path.read_text())
+            self.assertFalse(rebound['manages_claude_hooks'])
+            self.assertFalse(rebound['hook_install_needed'])
+            self.assertEqual(rebound['groups'], {})
+            for name in ('manages_claude_hooks', 'hook_install_needed', 'groups'):
+                rebound[name] = old[name]
+            path.write_text(json.dumps(rebound))
+
+        settings_bytes = settings_path.read_bytes()
+        legacy_bytes = [path.read_bytes() for path in paths]
+        plan = json.loads(self.call_source(source, *args, 'upgrade-plan', env=codex).stdout)
+        self.assertFalse(plan['replacements']['settings']['managed'])
+        self.assertEqual(plan['preimages']['legacy_codex_settings']['sha256'],
+                         hashlib.sha256(settings_bytes).hexdigest())
+        self.assertEqual(len(plan['migration_metadata_recovery']), 2)
+        self.assertEqual([path.read_bytes() for path in paths], legacy_bytes)
+        upgrade_args = (*args, 'upgrade', '--plan-sha256', plan['plan_sha256'])
+        settings_path.write_bytes(settings_bytes + b'\n')
+        stale = self.call_source(source, *upgrade_args, env=codex, ok=False)
+        self.assertIn('bound preimage changed', stale.stderr)
+        self.assertEqual([path.read_bytes() for path in paths], legacy_bytes)
+        settings_path.write_bytes(settings_bytes)
+
+        residue = json.loads(settings_bytes)
+        residue['hooks']['PreToolUse'].append(manifest['groups']['PreToolUse'])
+        settings_path.write_text(json.dumps(residue))
+        denied = self.call_source(source, *args, 'upgrade-plan', env=codex, ok=False)
+        self.assertIn('still contain a hook for this Codex seat', denied.stderr)
+        settings_path.write_bytes(settings_bytes)
+        self.call_source(source, *upgrade_args, env=codex)
+        for path, old in zip(paths, original):
+            after = json.loads(path.read_text())
+            self.assertFalse(after['manages_claude_hooks'])
+            self.assertEqual(after['groups'], {})
+            for url, binding in after['pr_bindings'].items():
+                self.assertNotIn('receipt', binding)
+                self.assertEqual(binding['history'],
+                                 old['pr_bindings'][url]['history'] + [old['pr_bindings'][url]['receipt']])
+        self.assertEqual(retired_path.read_bytes(), retired_bytes)
+        self.assertEqual(settings_path.read_bytes(), settings_bytes)
+        self.assertEqual(lane_runtime.session_store.load_seat(seat_id)['scope_decision_policy'], compatible)
+        current_bytes = [path.read_bytes() for path in paths]
+        duplicate = self.call_source(source, *upgrade_args, env=codex, ok=False)
+        self.assertIn('already uses the executing source pin', duplicate.stderr)
+        self.assertEqual([path.read_bytes() for path in paths], current_bytes)
+
+        new_pin = Path(plan['executing_source_after']['path'])
+        self.call_seat_rebind(new_pin, seat_id, 'codex', codex['CODEX_THREAD_ID'], claude)
+        restored = lane_runtime.session_store.load_seat(seat_id)
+        for path in paths:
+            state = json.loads(path.read_text())
+            self.assertTrue(state['manages_claude_hooks'])
+            self.assertEqual(state['groups'], restored['groups'])
+            self.assertEqual(state['settings'], restored['settings']['path'])
+        self.assertEqual(retired_path.read_bytes(), retired_bytes)
+
     def test_cross_harness_rebind_reports_recorded_runtime_and_distinguishes_stale_active_pin(self):
         fixture = self.prepare_seat_with_retired_attachment('cross-harness-runtime-hint')
         seat_id = fixture['seat_id']
