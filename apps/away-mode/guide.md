@@ -41,12 +41,20 @@ Read `away-mode status` and save the exact owner from the named lane before atte
 lane=example-lane
 expected=$(away-mode status | jq -ce --arg lane "$lane" \
   '.lanes[$lane] | {workspace, surface, session, harness, worktree} | select(.session != null)')
-away-mode unenroll "$lane" --expect-owner "$expected"
+printf '%s\n' "$expected"
 ```
 
-Review the saved owner before running the last command.
+Check that the saved owner is the stale binding you intend to remove.
+An empty result leaves nothing to remove.
+
+```sh
+if [ -n "$expected" ]; then
+  away-mode unenroll "$lane" --expect-owner "$expected"
+fi
+```
+
 If the lane has changed, the command leaves the replacement in place and tells you to read status again.
-If the lane is already absent, the command reports `already_absent`.
+If a retry uses a saved owner and the lane is already absent, the command reports `already_absent`.
 Only the named enrollment is removed.
 Presence and historical delivery and acknowledgment records are preserved.
 Queued native messages are not evidence of receipt, wake, reading or action.
