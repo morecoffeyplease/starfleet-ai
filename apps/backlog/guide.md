@@ -17,7 +17,12 @@ In the canonical Backlog view, keep milestone and numeric priority ahead of stat
 Keep Status visible and turn off Show hierarchy so every delivery issue has its own Backlog row.
 Use the configured Trackers view for umbrella issues.
 Use `backlog next [--lane NAME] [--count N] [--json]` to see issue-eligible work and dependency read gaps.
-`backlog next` reads the board and live issue dependencies only.
+`backlog next` excludes tracker cards, including umbrella trackers.
+Candidates must be open, Ready, unheld, unassigned, and free of open native GitHub blockers.
+An open native blocker on a tracker ancestor also withholds its delivery issues.
+Candidates need a numbered delivery milestone and a numeric priority.
+Pickup order is ascending milestone number, then ascending priority within that milestone.
+Incomplete tracker-label, ancestry and native dependency reads withhold the affected issue.
 `--lane` sets the intended recipient context for unassigned candidates.
 Fleet checks lane, worktree, and all-work holds before handoff, and a lane context does not prove availability.
 Use `backlog check [--json]` to report the nine backlog hygiene rules.

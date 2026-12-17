@@ -20,7 +20,7 @@ Issue arguments accept a positive issue number or `OWNER/REPO#NUMBER` when confi
 | `backlog milestone rename NAME --name NEW` | Renames an option and resubmits every option with its existing id. |
 | `backlog milestone describe NAME --text TEXT` | Changes the milestone option description. |
 | `backlog milestone order NAME...` | Reorders every milestone option while retaining its id and item values. |
-| `backlog next [--lane NAME] [--count N] [--json]` | Lists Ready, unheld, unassigned, unblocked, non-tracker candidates for the requested lane context and reports incomplete dependency reads. |
+| `backlog next [--lane NAME] [--count N] [--json]` | Lists ranked, open, Ready, unheld, unassigned delivery issues by milestone number and then numeric priority. Excludes trackers and open blockers on an issue or its tracker ancestors. Reports incomplete label, ancestry or dependency reads. |
 | `backlog check [--json]` | Reports missing ranks, duplicate ranks, ordering errors, cycles, stale blockers, undocumented holds, icebox blockers, missing lanes, and status mismatches. |
 | `backlog check --fix [--dry-run] [--json]` | Writes only Blocked by values whose native dependency read is complete. |
 | `backlog migrate preview --out FILE` | Writes a Markdown or JSON row-by-row migration preview and companion undo manifest. |
@@ -33,6 +33,6 @@ Milestone option names begin with a two-digit order prefix.
 Priority numbers are spaced by one hundred within a milestone.
 Priority renumbering affects only the destination milestone and happens only when insertion has no integer gap.
 Trackers use the configured label, which defaults to `tracker`.
-`backlog next` reads only the board and live issue dependencies, so Fleet checks lane, worktree, and all-work holds before handoff.
+`backlog next` reads the board, tracker labels and live issue dependencies, so Fleet checks lane, worktree, and all-work holds before handoff.
 Issue holds live in Hold and Notes.
 Lane, worktree, all-work, merge-only, and production-only holds remain in Fleet's own records.

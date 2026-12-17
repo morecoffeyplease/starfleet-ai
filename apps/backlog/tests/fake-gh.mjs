@@ -30,7 +30,7 @@ const repoIssues = (owner, name) => state.repositories[`${owner}/${name}`] || []
 const asIssue = (issue) => ({
   ...issue,
   state: issue.state || "OPEN",
-  labels: { nodes: (issue.labels || []).map((name) => ({ name })), pageInfo: { hasNextPage: false, endCursor: null } },
+  labels: { nodes: (issue.labels || []).map((name) => ({ name })), pageInfo: { hasNextPage: Boolean(issue.labelsIncomplete), endCursor: null } },
   subIssues: { nodes: (issue.subIssues || []).map((number) => ({ number })), pageInfo: { hasNextPage: false, endCursor: null } },
   blockedBy: { nodes: issue.blockedBy || [], pageInfo: { hasNextPage: Boolean(issue.blockedByIncomplete), endCursor: null } },
 });

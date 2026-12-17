@@ -181,6 +181,50 @@ test("next orders eligible work and reports trackers, holds, assigned lanes, blo
   assert.match(result.note, /intended recipient context/);
 });
 
+test("next picks ranked delivery issues by milestone number and then numeric priority", (t) => {
+  const runner = makeRunner(t);
+  const fixture = state([
+    ranked(1, 20),
+    ranked(2, 3, { fields: { "Priority milestone": "02 Beta" } }),
+    ranked(3, 10, { parent: 8, blockedBy: [{ number: 90, state: "CLOSED" }] }),
+    ranked(4, 1, { blockedBy: [{ number: 91, state: "OPEN" }] }),
+    ranked(5, 2, { fields: { Status: "In Progress" } }),
+    ranked(6, null),
+    ranked(7, 1, { fields: { "Priority milestone": null } }),
+    ranked(8, 0, { labels: ["tracker"], subIssues: [3, 9] }),
+    ranked(9, 0, { labels: ["tracker"], parent: 8 }),
+  ]);
+  fixture.project.items.push(ranked(10, 0));
+  fixture.project.items.at(-1).issue.labelsIncomplete = true;
+  fixture.project.fields.nodes.find((field) => field.name === "Priority milestone").options.reverse();
+  runner.setState(fixture);
+
+  const result = runner.json("next", "--count", "10", "--json");
+  assert.deepEqual(result.candidates.map((row) => row.number), [3, 1, 2]);
+  assert.ok(result.excluded.some((row) => row.number === 6 && row.reason === "missing numeric priority"));
+  assert.ok(result.excluded.some((row) => row.number === 7 && row.reason === "missing numbered milestone"));
+  assert.ok(result.excluded.some((row) => row.number === 8 && row.reason === "tracker"));
+  assert.ok(result.excluded.some((row) => row.number === 9 && row.reason === "tracker"));
+  assert.deepEqual(result.unknown.map(({ number, reason }) => [number, reason]), [
+    [10, "label read is incomplete"],
+  ]);
+});
+
+test("next withholds a delivery when a tracker ancestor has an open native blocker", (t) => {
+  const runner = makeRunner(t);
+  runner.setState(state([
+    ranked(1, 1, { parent: 8 }),
+    ranked(2, 2),
+    ranked(8, 0, { labels: ["tracker"], parent: 9 }),
+  ], [
+    issue(9, { labels: ["tracker"], blockedBy: [{ number: 90, state: "OPEN" }] }),
+  ]));
+
+  const result = runner.json("next", "--json");
+  assert.deepEqual(result.candidates.map((row) => row.number), [2]);
+  assert.ok(result.excluded.some((row) => row.number === 1 && row.reason === "tracker #9 blocked by #90"));
+});
+
 test("check reports all nine hygiene rules and fix changes only Blocked by from complete reads", (t) => {
   const runner = makeRunner(t);
   runner.setState(state([

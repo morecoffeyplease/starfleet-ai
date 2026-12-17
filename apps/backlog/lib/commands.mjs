@@ -176,9 +176,40 @@ async function list(gh, config, args) {
   emit(args.json ? rows : rows.map((row) => `${row.milestone || "Unmilestoned"} | ${row.priority ?? "unranked"} | ${row.status || "no status"} | ${row.hold || "no hold"} | ${row.blockersComplete ? row.blockers.map((n) => `#${n}`).join(", ") || "unblocked" : "blockers unknown"} | ${row.lane || "no lane"} | ${issueReference(row.repository, row.number)} ${row.title}`).join("\n") || "No board items.", args.json);
 }
 
+async function trackerPickupGate(gh, config, issue, issuesByKey) {
+  const visited = new Set();
+  for (let parent = issue.parent; parent; ) {
+    const repository = parent.repository?.nameWithOwner;
+    const key = issueReference(repository, parent.number);
+    if (!repository || visited.has(key)) return { unknown: true, reason: "tracker ancestry could not be verified" };
+    visited.add(key);
+    if (!issuesByKey.has(key)) {
+      const [owner, repo] = repository.split("/");
+      try {
+        issuesByKey.set(key, await gh.issue(owner, repo, parent.number));
+      } catch {
+        issuesByKey.set(key, null);
+      }
+    }
+    const ancestor = issuesByKey.get(key);
+    if (!ancestor?.labelsComplete) return { unknown: true, reason: `parent #${parent.number} label read is incomplete` };
+    if (ancestor.labels.includes(config.trackerLabel)) {
+      if (!ancestor.blockedByComplete) return { unknown: true, reason: `tracker #${parent.number} blocked-by read is incomplete` };
+      const open = ancestor.blockedBy.filter((row) => String(row.state).toUpperCase() !== "CLOSED" && row.url !== issue.url);
+      if (open.length) return { reason: `tracker #${parent.number} blocked by ${open.map((row) => `#${row.number}`).join(", ")}` };
+    }
+    parent = ancestor.parent;
+  }
+  return null;
+}
+
 async function next(gh, config, args) {
   const [project, items] = await Promise.all([gh.project(), gh.projectItems()]);
   const ordered = orderedItems(items, project, config);
+  const milestoneRanks = new Map(milestones(project, config).map(({ name }) => [
+    name, Number(name.match(/^\d+(?=\s)/)?.[0]),
+  ]));
+  const issuesByKey = new Map(items.map((item) => [issueKey(item), item.issue]));
   const candidates = [];
   const unknown = [];
   const excluded = [];
@@ -195,17 +226,29 @@ async function next(gh, config, args) {
       continue;
     }
     if (fieldValue(item, config, "hold")) { excluded.push({ repository, number, reason: `held by ${fieldValue(item, config, "hold")}` }); continue; }
+    if (!item.issue.labelsComplete) { unknown.push({ repository, number, reason: "label read is incomplete" }); continue; }
     if (!item.blockedByComplete) { unknown.push({ repository, number, reason: "blocked-by read is incomplete" }); continue; }
     const open = item.issue.blockedBy.filter((row) => String(row.state).toUpperCase() !== "CLOSED");
     if (open.length) { excluded.push({ repository, number, reason: `blocked by ${open.map((row) => `#${row.number}`).join(", ")}` }); continue; }
-    candidates.push({ repository: item.issue.repository?.nameWithOwner, number, title: item.issue.title, url: item.issue.url, milestone: fieldValue(item, config, "milestone"), priority: fieldValue(item, config, "priority"), lane: null, requestedLane: args.lane || null });
+    const milestone = fieldValue(item, config, "milestone");
+    const priority = fieldValue(item, config, "priority");
+    if (!Number.isSafeInteger(milestoneRanks.get(milestone))) { excluded.push({ repository, number, reason: "missing numbered milestone" }); continue; }
+    if (!Number.isFinite(priority)) { excluded.push({ repository, number, reason: "missing numeric priority" }); continue; }
+    const trackerGate = await trackerPickupGate(gh, config, item.issue, issuesByKey);
+    if (trackerGate) {
+      (trackerGate.unknown ? unknown : excluded).push({ repository, number, reason: trackerGate.reason });
+      continue;
+    }
+    candidates.push({ repository, number, title: item.issue.title, url: item.issue.url, milestone, priority, lane: null, requestedLane: args.lane || null });
   }
+  candidates.sort((a, b) => milestoneRanks.get(a.milestone) - milestoneRanks.get(b.milestone)
+    || a.priority - b.priority || a.number - b.number);
   const count = args.count === undefined ? 5 : Number(args.count);
   if (!Number.isSafeInteger(count) || count < 1) throw new Error("--count must be a positive integer.");
   const result = { candidates: candidates.slice(0, count), unknown, excluded,
-    note: "This reads only the board and live issue dependencies. --lane sets the intended recipient context for unassigned candidates; Fleet must still check lane, worktree, and all-work holds before handoff." };
+    note: "This reads the board, tracker labels and live issue dependencies. --lane sets the intended recipient context for unassigned candidates; Fleet must still check lane, worktree, and all-work holds before handoff." };
   emit(args.json ? result : ["Eligible candidates:", ...result.candidates.map((row) => `- ${issueReference(row.repository, row.number)} ${row.title} (${row.milestone}, ${row.priority})`),
-    "Withheld because dependency reads are incomplete:", ...(unknown.map((row) => `- ${issueReference(row.repository, row.number)}: ${row.reason}`)),
+    "Withheld because GitHub reads are incomplete:", ...(unknown.map((row) => `- ${issueReference(row.repository, row.number)}: ${row.reason}`)),
     "Excluded:", ...excluded.map((row) => `- ${issueReference(row.repository, row.number)}: ${row.reason}`), result.note].join("\n"), args.json);
 }
 

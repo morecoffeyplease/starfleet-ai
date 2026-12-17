@@ -37,7 +37,9 @@ export function issue(number, options = {}) {
     id: `issue-node-${repositoryKey}-${number}`, databaseId: databaseOffset + number, number, title: options.title || `Issue ${number}`,
     url: `https://example.invalid/${repository}/issues/${number}`, repo: repository, state: options.state || "OPEN",
     closedAt: options.state === "CLOSED" ? "2026-12-01T00:00:00Z" : null, body: options.body || "",
-    labels: options.labels || [], parent: options.parent ? { number: options.parent } : null,
+    labels: options.labels || [], parent: options.parent ? {
+      number: options.parent, repository: { nameWithOwner: options.parentRepo || options.repo || "example-org/trailhead" },
+    } : null,
     subIssues: options.subIssues || [], blockedBy: options.blockedBy || [], blockedByIncomplete: Boolean(options.blockedByIncomplete),
   };
 }

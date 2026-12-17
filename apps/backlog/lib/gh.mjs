@@ -69,6 +69,7 @@ export class GitHub {
       const data = this.graphql(`query BacklogItems($owner: String!, $number: Int!, $after: String) {
         owner: repositoryOwner(login: $owner) { ... on Organization { projectV2(number: $number) { items(first: 100, after: $after) {
           nodes { id content { __typename ... on Issue { id number title url state closedAt body repository { nameWithOwner }
+            parent { number repository { nameWithOwner } }
             labels(first: 100) { nodes { name } pageInfo { hasNextPage endCursor } }
             blockedBy(first: 100) { nodes { number title state url } pageInfo { hasNextPage endCursor } }
           } }
@@ -79,6 +80,7 @@ export class GitHub {
         } pageInfo { hasNextPage endCursor } } } }
         ... on User { projectV2(number: $number) { items(first: 100, after: $after) {
           nodes { id content { __typename ... on Issue { id number title url state closedAt body repository { nameWithOwner }
+            parent { number repository { nameWithOwner } }
             labels(first: 100) { nodes { name } pageInfo { hasNextPage endCursor } }
             blockedBy(first: 100) { nodes { number title state url } pageInfo { hasNextPage endCursor } }
           } }
@@ -100,7 +102,7 @@ export class GitHub {
   async issue(owner, repo, number) {
     const data = this.graphql(`query BacklogIssue($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) { issue(number: $number) {
-        id databaseId number title url state closedAt body parent { number }
+        id databaseId number title url state closedAt body parent { number repository { nameWithOwner } }
         labels(first: 100) { nodes { name } pageInfo { hasNextPage endCursor } }
         subIssues(first: 100) { nodes { number } pageInfo { hasNextPage endCursor } }
         blockedBy(first: 100) { nodes { number state title url } pageInfo { hasNextPage endCursor } }
