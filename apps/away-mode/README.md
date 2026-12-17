@@ -38,6 +38,7 @@ The `away-mode presence away|back --request-id STABLE_INTENT_ID` command records
 
 An enrolled lane binds an exact workspace, surface, session, harness and worktree.
 Verify those identities in the native session before enrolling, and preserve the existing owner and human holds.
+For stale enrollment cleanup from another trusted lane, use the [exact-owner removal procedure](guide.md#enrollment-and-reporting).
 Shared Claude surfaces require explicit confirmation; queued messages do not prove receipt, wake or action.
 Read current context before responding to a transition, and use acknowledgments and event records only from the exact enrolled owner.
 Reports keep the requested time window, roster, detailed source reports and evidence status visible.
