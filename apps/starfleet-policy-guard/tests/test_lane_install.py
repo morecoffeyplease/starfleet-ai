@@ -5075,14 +5075,28 @@ class LaneInstallTest(unittest.TestCase):
                 rebound[name] = old[name]
             path.write_text(json.dumps(rebound))
 
+        successor = dict(codex, CODEX_THREAD_ID='codex-261-successor')
+        self.call_seat_rebind(runtime, seat_id, 'codex', codex['CODEX_THREAD_ID'], successor)
+        codex = successor
+        migrated = json.loads(paths[-1].read_text())
+        del migrated['runtime']
+        paths[-1].write_text(json.dumps(migrated))
         settings_bytes = settings_path.read_bytes()
         legacy_bytes = [path.read_bytes() for path in paths]
         plan = json.loads(self.call_source(source, *args, 'upgrade-plan', env=codex).stdout)
         self.assertFalse(plan['replacements']['settings']['managed'])
         self.assertEqual(plan['preimages']['legacy_codex_settings']['sha256'],
                          hashlib.sha256(settings_bytes).hexdigest())
-        self.assertEqual(len(plan['migration_metadata_recovery']), 2)
+        self.assertCountEqual([item['field'] for item in plan['migration_metadata_recovery']],
+                              ['manages_claude_hooks', 'manages_claude_hooks', 'runtime'])
         self.assertEqual([path.read_bytes() for path in paths], legacy_bytes)
+
+        mismatched = json.loads(legacy_bytes[-1])
+        del mismatched['owner_history'][-2]
+        paths[-1].write_text(json.dumps(mismatched))
+        denied = self.call_source(source, *args, 'upgrade-plan', env=codex, ok=False)
+        self.assertIn('inconsistent Claude hook metadata', denied.stderr)
+        paths[-1].write_bytes(legacy_bytes[-1])
         upgrade_args = (*args, 'upgrade', '--plan-sha256', plan['plan_sha256'])
         settings_path.write_bytes(settings_bytes + b'\n')
         stale = self.call_source(source, *upgrade_args, env=codex, ok=False)

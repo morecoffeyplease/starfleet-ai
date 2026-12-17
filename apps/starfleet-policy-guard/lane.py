@@ -3195,6 +3195,22 @@ def apply_retire_seat_plan(plan):
             'notice': 'The exact seat adapter and owned hook groups were removed on disk. Native hook refresh and detachment remain unobserved.'}
 
 
+def matching_claude_to_codex_history(seat_history, attachment_history, owner):
+    if not isinstance(seat_history, list) or not isinstance(attachment_history, list):
+        return False
+    for index, transition in enumerate(reversed(seat_history), start=1):
+        if not isinstance(transition, dict) or transition.get('to') != owner:
+            return False
+        owner = transition.get('from')
+        if not isinstance(owner, dict) or not owner.get('session_id'):
+            return False
+        if owner.get('harness') == 'claude':
+            return attachment_history[-index:] == seat_history[-index:]
+        if owner.get('harness') != 'codex':
+            return False
+    return False
+
+
 def legacy_codex_hook_preimage(state, seat_manifest, anchor):
     if not seat_manifest or seat_manifest['owner']['harness'] != 'codex':
         return None
@@ -3204,15 +3220,9 @@ def legacy_codex_hook_preimage(state, seat_manifest, anchor):
 
     refusal = 'Codex attachment has inconsistent Claude hook metadata; inspect the exact seat handoff'
     owner = seat_manifest['owner']
-    seat_history = seat_manifest.get('owner_history', [])
-    attachment_history = state.get('owner_history', [])
-    transition = seat_history[-1] if isinstance(seat_history, list) and seat_history else None
     if (seat_manifest.get('groups') != {} or seat_manifest.get('hooks_installed') is not False or
-            state.get('manages_claude_hooks') is not True or not isinstance(transition, dict) or
-            not isinstance(transition.get('from'), dict) or
-            not isinstance(attachment_history, list) or not attachment_history or
-            attachment_history[-1] != transition or transition.get('to') != owner or
-            transition['from'].get('harness') != 'claude'):
+            state.get('manages_claude_hooks') is not True or not matching_claude_to_codex_history(
+                seat_manifest.get('owner_history'), state.get('owner_history'), owner)):
         raise ValueError(refusal)
 
     seat_settings = seat_manifest.get('settings') or {}
@@ -3512,7 +3522,7 @@ def build_upgrade_plan(cwd, *, replacement_seat_root=None, release_anchor_seat=N
                 metadata_repairs.append({'checkout':str(product_path),'field':'runtime',
                     'before':None,'after':{'version':runtime_plan['version'],'path':runtime_plan['path']}})
                 prior_mode_repair = None
-                if prior.get('manages_claude_hooks', True):
+                if prior.get('manages_claude_hooks', True) and prior_legacy_settings is None:
                     prior_settings_path = prior.get('settings')
                     if not settings_before or (not anchor_transition and prior_settings_path != settings_before['path']):
                         raise ValueError('Migrated checkout settings path differs from the permanent seat; preserve it and inspect status')
