@@ -292,6 +292,18 @@ An operator-approved adoption can assign an enumerated existing timer to the ver
 The operation is implemented by `discord-watch custody-adoption` and is documented in the [Discord Watch guide](../discord-watch/guide.md#explicit-current-generation-custody-adoption).
 If the exact Claude or Codex session resumed on a new pane in the same workspace, the explicit retired-pane mode retains selected timer IDs and still requires the original canonical worktree.
 It records distinct old and current identities and never claims historical process continuity.
+For an exact approved handoff between two enrolled Claude or Codex sessions in the same worktree, the incoming owner can transfer an active ordinary timer before wake submission.
+
+```sh
+temporal-beacon transfer TIMER_UUID --from-session OLD_SESSION_UUID \
+  --from-surface OLD_SURFACE_UUID --from-workspace OLD_WORKSPACE_UUID \
+  --operation-id HANDOFF_UUID --approval-reference EXACT_APPROVAL_REFERENCE
+```
+
+The timer ID, cadence, deadlines and occurrence history remain intact.
+Idle, replaceable and quota timers stay with their original owner, as do submitted and uncertain occurrences.
+Repeat the exact operation to inspect a prior transfer without changing the timer again.
+
 The timer owner includes its canonical Git worktree.
 A move to a different worktree cannot adopt that timer through generation custody.
 Before moving, settle outstanding timers through the [session relocation checklist](../replicator/relocate-session.md) and retain uncertain occurrences without replay.

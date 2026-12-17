@@ -93,6 +93,50 @@ class TemporalBeaconTests(unittest.TestCase):
         with patch.dict("os.environ", self.env):
             return self.beacon.set(continuation="Continue the bounded task", **kwargs)
 
+    def test_handoff_keeps_due_timer_and_retains_submitted_occurrence(self):
+        ordinary = self.set_timer(after="1s")["timer"]
+        submitted = self.set_timer(after="1s")["timer"]
+        successor = {**self.target, "surface": uid(), "session": uid(), "harness": "codex"}
+        config = self.app.config()
+        config["targets"].append(successor)
+        hf.atomic_json(self.root / "config.json", config)
+        hf.atomic_json(self.root / "codex-hook-sessions.json", {"sessions": {successor["session"]: {
+            "surfaceId": successor["surface"], "workspaceId": successor["workspace"],
+            "startedAt": successor["started_at"], "cwd": str(self.root)}}})
+        self.clock.value += 2
+        self.beacon.tick(send=False)
+        with contextlib.closing(self.beacon.database()) as db:
+            db.execute("INSERT INTO timer_occurrences(id,timer_id,sequence,due_at,status,continuation) "
+                       "VALUES(?,?,?,?,?,?)", (str(uuid.uuid4()), submitted["id"], 1,
+                                               self.clock.value, "submitted", submitted["continuation"]))
+        env = {"CMUX_AGENT_LAUNCH_KIND": "codex", "CODEX_THREAD_ID": successor["session"],
+               "CMUX_SURFACE_ID": successor["surface"]}
+        operation = str(uuid.uuid4())
+        old = (self.target["session"], self.target["surface"], self.target["workspace"])
+        with patch.dict(os.environ, env):
+            moved = self.beacon.transfer(ordinary["id"], *old, operation, "approved fixture")
+            self.assertEqual(moved["state"], "moved")
+            self.assertTrue(self.beacon.transfer(ordinary["id"], *old, operation, "approved fixture")["idempotent"])
+            retained = self.beacon.transfer(submitted["id"], *old, operation, "approved fixture")
+            self.assertEqual(retained["state"], "retained")
+        self.assertEqual(self.status(submitted["id"]), ("active", ["submitted"]))
+        with contextlib.closing(self.beacon.database()) as db:
+            db.execute("UPDATE timer_occurrences SET status='received' WHERE timer_id=?", (submitted["id"],))
+        with patch.dict(os.environ, env):
+            repeated = self.beacon.transfer(submitted["id"], *old, operation, "approved fixture")
+        self.assertEqual(repeated, {**retained, "idempotent": True})
+        # Keep the old occurrence blocked so the send below isolates the moved timer.
+        with contextlib.closing(self.beacon.database()) as db:
+            db.execute("UPDATE timer_occurrences SET status='submitted' WHERE timer_id=?", (submitted["id"],))
+        self.beacon.tick()
+        self.assertEqual([target["session"] for target, _ in self.host.sent], [successor["session"]])
+        with patch.dict(os.environ, env):
+            target, key, _ = self.beacon.owner()
+            observed = self.beacon.inspect(key, ordinary["id"])
+        self.assertEqual(observed["timer"]["id"], ordinary["id"])
+        self.assertEqual(observed["timer"]["due_at"], ordinary["due_at"])
+        self.assertEqual(target["session"], successor["session"])
+
     def status(self, timer_id):
         with self.beacon.locked(), contextlib.closing(self.beacon.database()) as db:
             db.execute("BEGIN")

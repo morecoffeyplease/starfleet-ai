@@ -845,6 +845,35 @@ Shared hooks and the seat adapter remain installed for other attachments.
 If the seat is now drained, use [the drained-seat retirement workflow](#retire-a-drained-durable-seat) to detach its exact hooks and adapter.
 Use the existing owner-bound `uninstall` workflow for legacy per-worktree installations, whose registrations and hook ownership do not use the permanent-seat transaction.
 
+## Transfer one draft PR checkout
+
+Use `transfer-pr` for a reviewed PR and checkout handoff between two live Claude or Codex owners.
+Leave the permanent seat, its settings and sibling checkouts with their current owners.
+The named PR needs one registered checkout, and that checkout must contain only the named PR binding.
+The outgoing owner must be idle in CMUX and confirm that writes and external actions on this scope have settled.
+An unresolved readiness or merge action holds custody even on an open draft PR.
+
+From the exact incoming native owner, use the seat's recorded immutable runtime and reviewed release and acceptance evidence:
+
+```sh
+python3 /path/to/runtime/lane.py --cwd /exact/checkout --seat-id SEAT_ID transfer-pr \
+  --pr-url https://github.com/OWNER/REPO/pull/123 --candidate CANDIDATE_SHA --target TARGET_SHA \
+  --from-harness claude --from-session OLD_SESSION --operation-id OPERATION_UUID \
+  --evidence REVIEWED_RELEASE_AND_ACCEPTANCE_REF
+```
+
+The preview binds both native owner registrations, checkout and Gitdir, candidate and target, published draft, existing runtime and local preimages to `plan_sha256`.
+It checks the hosted candidate and target read-only.
+The command records the evidence reference without authenticating its authority.
+Repeat the exact command with `--apply --plan-sha256 PLAN_SHA256` after review.
+If apply is interrupted, retry the same operation and digest from the same incoming owner.
+An already applied operation returns its receipt, while a later transfer makes the old operation stale.
+The incoming owner records a fresh report and invokes the seat `gh` adapter by its recorded absolute path for covered delivery.
+A return is a new operation against the then-current state and evidence.
+The Claude return uses the already configured seat hook route and requires its existing native trust.
+This transition preserves the prior report in history with existing proofs, publication references and approvals.
+It grants no readiness, merge or runtime activation authority.
+
 ## Inspect, hand off, and recover
 
 Run `python3 /path/to/current/starfleet-ai/apps/starfleet-policy-guard/lane.py --seat-id SEAT_ID status` to inspect a permanent seat even when product checkouts are unavailable.

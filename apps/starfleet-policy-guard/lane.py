@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from urllib.parse import urlsplit
 
 import delivery
@@ -1128,6 +1129,8 @@ def discover(cwd):
         lane_scope.check_owner(state);check_lane_scope(state,cwd)
         if state['lane_owner']!=initial['lane_owner'] or branch(cwd)!=current:
             raise ValueError('Lane owner or product branch changed during discovery; retry')
+        if current_scoped_pr(state) and state['pr_url'] != ref['url']:
+            raise ValueError('Scoped PR custody cannot discover a different PR on this attachment')
         if state.get('seat_id') and ref['url'] not in state.get('pr_bindings', {}):
             historical=[]
             for item in session_store.all_checkouts(state['seat_id']):
@@ -1149,6 +1152,210 @@ def discover(cwd):
         result=copy.deepcopy(state)
     return {'discovered':True,'pr_url':ref['url'],'branch':current,'base_ref':base_ref,'state':result,
             'notice':'Binding only; no verification, report, fix-round reset, readiness or merge approval.'}
+
+
+def scoped_native_owners(outgoing, incoming, cwd):
+    """Observe two distinct exact CMUX owners, never a restored or inferred pane."""
+    observed = subprocess.run(['cmux', 'current', '--json', '--limit', '200'],
+                              check=True, capture_output=True, text=True, timeout=5)
+    inventory = json.loads(observed.stdout)
+    if (not isinstance(inventory, dict) or inventory.get('truncated') is not False
+            or inventory.get('owner_availability', {}).get('agent_sessions') != 'available'
+            or not isinstance(inventory.get('items'), list)):
+        raise ValueError('Complete current CMUX agent inventory is required for PR custody')
+    result = {}
+    for label, owner in (('from', outgoing), ('to', incoming)):
+        hits = []
+        for item in inventory['items']:
+            if item.get('placement', {}).get('kind') != 'local':
+                continue
+            agents = [agent for agent in item.get('agents', []) if agent.get('state') != 'ended']
+            matches = [agent for agent in agents if agent.get('kind') == owner['harness']
+                       and str(agent.get('session_id', '')).casefold() == owner['session_id'].casefold()]
+            if not matches:
+                continue
+            omitted = item.get('omitted', {})
+            projection = item.get('projections', [])
+            if (len(agents) != 1 or len(projection) != 1
+                    or item.get('freshness', {}).get('state') != 'current'
+                    or omitted.get('agents') != 0 or omitted.get('projections') != 0
+                    or item.get('possible_human_obligations')
+                    or not isinstance(item.get('cwd'), str)
+                    or root(item['cwd']) != cwd
+                    or matches[0].get('state') not in (('idle',) if label == 'from' else ('idle', 'working'))):
+                raise ValueError('PR custody requires one exact ready owner per pane and the outgoing owner idle')
+            pane = projection[0]
+            hits.append({**owner, 'surface': str(uuid.UUID(pane['panel_id'])),
+                         'workspace': str(uuid.UUID(pane['workspace_id']))})
+        if len(hits) != 1:
+            raise ValueError('PR custody owner is missing or ambiguous in CMUX')
+        binding = hits[0]
+        hook_report = subprocess.run(
+            ['cmux', 'sessions', 'list', '--agent', owner['harness'], '--session',
+             owner['session_id'], '--all', '--json'],
+            check=True, capture_output=True, text=True, timeout=5,
+        )
+        records = json.loads(hook_report.stdout).get('sessions', [])
+        if len(records) != 1:
+            raise ValueError('Expected one saved native session registration for PR custody')
+        record = records[0]
+        if (str(record.get('session_id', '')).casefold() != owner['session_id'].casefold()
+                or str(record.get('surface_id', '')).lower() != binding['surface']
+                or str(record.get('workspace_id', '')).lower() != binding['workspace']
+                or record.get('stored_pid_exists') is not True
+                or type(record.get('pid')) is not int or record['pid'] < 1
+                or not isinstance(record.get('started_at'), str) or not record['started_at']):
+            raise ValueError('Saved hook process identity is missing or stale for PR custody')
+        result[label] = {**binding, 'pid': record['pid'], 'started_at': record['started_at']}
+    current = result['to']
+    for key, env in (('surface', 'CMUX_SURFACE_ID'), ('workspace', 'CMUX_WORKSPACE_ID')):
+        if current[key] != os.environ.get(env, '').lower():
+            raise ValueError('Run PR custody from the exact incoming native pane and workspace')
+    if result['from']['surface'] == current['surface'] or result['from']['pid'] == current['pid']:
+        raise ValueError('PR custody requires two distinct native panes and processes')
+    return result
+
+
+def current_scoped_pr(state):
+    """Read a completed scoped transition without widening seat-wide ownership."""
+    history = state.get('scoped_pr_transfers', []) if state else []
+    if not isinstance(history, list) or any(not isinstance(receipt, dict) for receipt in history):
+        raise ValueError('Recorded scoped PR custody history is invalid')
+    if not history:
+        return None
+    receipt = history[-1]
+    request = receipt.get('request')
+    owner = {key: state['lane_owner'].get(key) for key in ('harness', 'session_id')}
+    if (receipt.get('state') != 'applied' or not isinstance(request, dict)
+            or request.get('pr_url') != state.get('pr_url') or request.get('checkout') != state.get('root')
+            or request.get('to') != owner or request.get('operation_id') != receipt.get('operation_id')):
+        raise ValueError('Scoped PR custody receipt does not match the current attachment')
+    reviewed = {key: receipt.get(key) for key in ('operation_id', 'request', 'owners', 'preimage')}
+    if text_digest(json.dumps(reviewed, sort_keys=True)) != receipt.get('plan_sha256'):
+        raise ValueError('Scoped PR custody receipt digest changed')
+    return receipt
+
+
+def scoped_pr_plan(args, cwd, request):
+    if not args.seat_id:
+        raise ValueError('PR custody requires the exact --seat-id')
+    seat = session_store.load_seat(args.seat_id)
+    found = session_store.lookup_checkout(cwd)
+    if not seat or not found or found['seat']['seat_id'] != args.seat_id:
+        raise ValueError('PR custody requires the selected seat and attached checkout')
+    ensure_no_upgrade_journal(cwd)
+    runtime = permanent_handoff_runtime(seat)
+    if Path(runtime['path']) / 'lane.py' != SELF:
+        raise ValueError('Run PR custody through the exact installed Policy Guard runtime')
+    path = found['checkout_dir'] / 'state.json'
+    state = read(cwd)
+    if not active(state, cwd) or state['pr_url'] != request['pr_url']:
+        raise ValueError('The named PR is not the active binding of the exact checkout')
+    check_lane_scope(state, cwd)
+    if [binding['pr_url'] for binding in lane_scope.expand(state)] != [request['pr_url']]:
+        raise ValueError('The checkout has sibling PR bindings; scoped custody cannot isolate their owner')
+    links = seat.get('prs', {}).get(request['pr_url'], {}).get('checkout_ids')
+    if links != [found['checkout_id']]:
+        raise ValueError('The named PR needs one exact unambiguous checkout registration')
+    if managed_adapter_status(seat)['state'] != 'intact':
+        raise ValueError('The installed seat adapter is unavailable or changed')
+    latest = current_scoped_pr(state)
+    history = state.get('scoped_pr_transfers', [])
+    existing = next((receipt for receipt in history
+                     if receipt.get('operation_id') == request['operation_id']), None)
+    owner = {key: state['lane_owner'][key] for key in ('harness', 'session_id')}
+    if existing is not None:
+        if (existing != latest or owner != request['to'] or existing['request'] != request
+                or any(existing['owners']['to'][key] != os.environ.get(env, '').lower()
+                       for key, env in (('surface', 'CMUX_SURFACE_ID'), ('workspace', 'CMUX_WORKSPACE_ID')))):
+            raise ValueError('Recorded PR custody operation conflicts with the current request')
+        if args.apply and args.plan_sha256 != existing['plan_sha256']:
+            raise ValueError('Recorded PR custody operation has a different reviewed digest')
+        return path, state, {'state': 'applied', 'idempotent': True, **existing}
+    if owner != request['from']:
+        raise ValueError('Outgoing owner does not match the named PR checkout')
+    owners = scoped_native_owners(request['from'], request['to'], cwd)
+    if request['to']['harness'] == 'claude':
+        settings_meta = seat.get('settings') or {}
+        if seat.get('owner', {}).get('harness') != 'claude' or not seat.get('hooks_installed'):
+            raise ValueError('Incoming Claude needs the existing supported native seat hook route')
+        settings_path, _, settings_value = settings(active_operational_anchor(seat)['root'])
+        if (str(settings_path) != settings_meta.get('path') or not seat.get('groups')
+                or any(settings_value.get('hooks', {}).get(event, []).count(group) != 1
+                       for event, group in seat['groups'].items())):
+            raise ValueError('Recorded Claude route is missing or changed; no hook settings were changed')
+    snapshot = delivery.snapshot(cwd, state['base_ref'])
+    if (not snapshot['clean'] or snapshot['head'] != request['candidate']
+            or snapshot['base_head'] != request['target']):
+        raise ValueError('PR custody candidate, target or checkout changed')
+    executable = captured_gh(state)
+    reference, remote = remote_pr(cwd, state['pr_url'], state['base_ref'],
+                                  state.get('head_branch'), executable=executable)
+    if remote.get('draft') is not True or remote.get('auto_merge') is not None:
+        raise ValueError('Only a draft PR without an outstanding automated merge is eligible for scoped custody')
+    github.check_published_snapshot(reference, remote, snapshot, executable=executable)
+    if args.apply:
+        confirmed = delivery.snapshot(cwd, state['base_ref'])
+        if (scoped_native_owners(request['from'], request['to'], cwd) != owners
+                or any(confirmed[key] != snapshot[key] for key in ('head', 'tree', 'base_head', 'clean'))):
+            raise ValueError('PR custody changed while checking native and hosted state')
+    preimage = {**git_path_identity(cwd), 'checkout_id': found['checkout_id'],
+                'runtime': runtime['version'], 'checkout_sha256': delivery_runs.digest(path),
+                'seat_sha256': delivery_runs.digest(session_store.seat_dir(args.seat_id) / 'seat.json')}
+    reviewed = {'operation_id': request['operation_id'], 'request': request,
+                'owners': owners, 'preimage': preimage}
+    reviewed['plan_sha256'] = text_digest(json.dumps(reviewed, sort_keys=True))
+    return path, state, {'state': 'preview', **reviewed}
+
+
+def transfer_pr(args):
+    """Change only the exact PR checkout binding and its custody history."""
+    if args.apply != bool(args.plan_sha256):
+        raise ValueError('Applying scoped PR custody requires the exact reviewed plan digest')
+    cwd = root(args.cwd)
+    incoming = lane_scope.native_identity()
+    outgoing = {'harness': args.from_harness, 'session_id': args.from_session}
+    if incoming == outgoing or incoming['harness'] not in ('claude', 'codex'):
+        raise ValueError('PR custody requires different native Claude or Codex owners')
+    if not re.fullmatch(r'[A-Za-z0-9_.:-]{1,256}', args.from_session):
+        raise ValueError('Invalid outgoing native session ID')
+    if not all(re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', value)
+               for value in (args.candidate, args.target)):
+        raise ValueError('PR custody requires exact candidate and target commit IDs')
+    if not args.evidence.strip() or len(args.evidence) > 1024:
+        raise ValueError('Supply the exact reviewed handoff evidence reference')
+    if not args.seat_id:
+        raise ValueError('PR custody requires the exact --seat-id')
+    request = {'operation_id': str(uuid.UUID(args.operation_id)), 'pr_url': github.reference(args.pr_url, 'pull')['url'],
+               'candidate': args.candidate, 'target': args.target, 'evidence': args.evidence,
+               'checkout': str(cwd), 'from': outgoing, 'to': incoming}
+    if not args.apply:
+        _, _, receipt = scoped_pr_plan(args, cwd, request)
+        return receipt
+    with session_store.locked_seat(args.seat_id):
+        path, state, receipt = scoped_pr_plan(args, cwd, request)
+        if receipt['state'] == 'applied':
+            return receipt
+        if receipt['plan_sha256'] != args.plan_sha256:
+            raise ValueError('PR custody state changed; review a new preview before applying')
+        if delivery_runs.digest(path) != receipt['preimage']['checkout_sha256']:
+            raise ValueError('Checkout binding changed during PR custody')
+        stamp = time.time()
+        state.setdefault('owner_history', []).append(
+            {'from': outgoing, 'to': incoming, 'from_context': {}, 'to_context': {}, 'at': stamp,
+             'authority': 'caller explicitly confirms an authorized handoff; not independently authenticated',
+             'operation_id': request['operation_id']})
+        state['lane_owner'].update(incoming)
+        if 'receipt' in state:
+            state.setdefault('history', []).append(state.pop('receipt'))
+        state['pr_bindings'] = {request['pr_url']: {key: copy.deepcopy(state[key])
+                                 for key in lane_scope.BINDING_FIELDS if key in state}}
+        state['updated_at'] = stamp
+        receipt['state'] = 'applied'
+        state.setdefault('scoped_pr_transfers', []).append(receipt)
+        write(path, json.dumps(state, indent=2) + '\n')
+        return receipt
+
 
 
 def rebind_owner(args):
@@ -1188,6 +1395,8 @@ def rebind_owner(args):
                     continue
                 if state.get('phase') == 'removed':
                     continue
+                if current_scoped_pr(state):
+                    raise ValueError('A checkout has scoped PR custody; settle that attachment before transferring the permanent seat')
                 pr_bindings=state.get('pr_bindings',{})
                 if (not isinstance(pr_bindings,dict) or
                         any(not isinstance(url,str) or not isinstance(binding,dict)
@@ -4680,6 +4889,7 @@ def status(cwd, session_id=None, state=None, native_context=None):
                           if state and state.get('seat_id') else [])
     result = {'lane_enrolled':lane_enrolled,'lane_owner':(state or {}).get('lane_owner'),
             'owner_history':(state or {}).get('owner_history',[]),'installed_here': installed_here,
+            'scoped_pr_transfers': (state or {}).get('scoped_pr_transfers', []),
             'product_root': product_root, 'branch': current_branch,
             'attachment_state': attachment_state, 'phase': (state or {}).get('phase'),
             'binding_type': binding_type, 'current_owner': current_owner,
@@ -5165,7 +5375,7 @@ def seat_repository(seat, cwd, action):
     return matching, current_root, current_repo, checkout
 
 
-def seat_action(seat_identifier, cwd, argv, *, event=None, published=False):
+def seat_action(seat_identifier, cwd, argv, *, event=None, published=False, via_adapter=False):
     """Evaluate one documented readiness/merge path for a durable native seat."""
     argv, action, probe = parse_action(argv)
     if not action or action['exempt']:
@@ -5174,7 +5384,7 @@ def seat_action(seat_identifier, cwd, argv, *, event=None, published=False):
     if not seat:
         raise ValueError('Permanent Policy Guard seat registry is missing; preserve history and use recover --inspect')
     actual = lane_scope.native_identity(event=event)
-    if actual != seat.get('owner'):
+    if actual != seat.get('owner') and (actual['harness'] == 'opencode' or seat.get('owner', {}).get('harness') == 'opencode'):
         raise ValueError('This Policy Guard seat belongs to another native session. Use an explicitly authorized rebind-owner handoff.')
     if actual['harness']=='opencode' and lane_scope.native_session_context(event)!=seat.get('owner_context',{}):
         raise ValueError('This Policy Guard seat belongs to a different OpenCode session API project or location. Use an explicitly authorized rebind-owner handoff.')
@@ -5183,6 +5393,8 @@ def seat_action(seat_identifier, cwd, argv, *, event=None, published=False):
         raise ValueError('Policy Guard seat installation or migration is incomplete; preserve the journal and use recover --inspect')
     attached, current_root, current_repo, checkout = seat_repository(seat, cwd, action)
     if attached is None:
+        if actual != seat.get('owner'):
+            raise ValueError('This Policy Guard seat belongs to another native session')
         return None, argv, False, probe
     seat_journal = session_store.seat_dir(seat_identifier) / UPGRADE_JOURNAL
     if seat_journal.exists() or seat_journal.is_symlink():
@@ -5194,7 +5406,9 @@ def seat_action(seat_identifier, cwd, argv, *, event=None, published=False):
     if current_root:
         ensure_no_upgrade_journal(current_root)
     checkout_state = session_store.state_for_root(current_root) if checkout and current_root else None
-    if published and checkout_state and checkout_state.get('lane_owner') and checkout_state.get('phase') == 'active':
+    if (published and actual == seat.get('owner') and checkout_state and checkout_state.get('lane_owner')
+            and checkout_state.get('phase') == 'active'
+            and not current_scoped_pr(checkout_state)):
         # The explicit seat gh entrypoint keeps published-branch discovery available.
         # Native hook evaluation remains local in check_action.
         discover(current_root)
@@ -5254,6 +5468,15 @@ def seat_action(seat_identifier, cwd, argv, *, event=None, published=False):
                          'Use plan/install --lane from the actual owner session to attach the checkout, then discover its PR.')
     state = candidates[0]
     product = state['root']
+    scoped = current_scoped_pr(state)
+    if scoped:
+        lane_scope.check_owner(state, event=event)
+        if not published:
+            if not via_adapter:
+                raise ValueError('A PR under scoped custody requires the explicit seat gh adapter')
+            return state, argv, False, probe
+    elif actual != seat.get('owner'):
+        raise ValueError('This Policy Guard seat belongs to another native session. Use an explicitly authorized rebind-owner handoff.')
     if state['phase'] == 'installing':
         raise ValueError('Delivery installation is incomplete; inspect status and finish recovery before PR actions')
     if not active(state, product):
@@ -5262,7 +5485,7 @@ def seat_action(seat_identifier, cwd, argv, *, event=None, published=False):
     try:
         check_lane_scope(state, product)
         observation=None
-        if published:
+        if published and not scoped:
             observation=seat_cleanup.observe_pr(state['seat_id'],state['pr_url'])
             if observation['terminal']:
                 raise ValueError('Published PR is closed or merged. Its terminal state was recorded locally; no readiness or merge action was forwarded.')
@@ -5270,7 +5493,7 @@ def seat_action(seat_identifier, cwd, argv, *, event=None, published=False):
         if published:
             executable = captured_gh(state) if state.get('attestation_required') is True else None
             ref, remote = remote_pr(product, state['pr_url'], state['base_ref'], state.get('head_branch'),
-                                    observed=observation.get('_remote'), executable=executable)
+                                    observed=(observation or {}).get('_remote'), executable=executable)
             github.check_published_snapshot(ref, remote, report['snapshot'], executable=executable)
     except Exception as error:
         error.delivery_state = state
@@ -5360,7 +5583,19 @@ def seat_gh(args, *, require_coverage=False):
     if checked:
         trace(state['root'], {'hook_event_name': 'Adapter', 'session_id':
                               lane_scope.native_identity()['session_id']}, action, probe, 'pass', '')
-    result = subprocess.call([real_gh, *forwarded], cwd=args.cwd)
+    if checked:
+        # Serialize the final owner recheck and forwarded action with custody writes.
+        with session_store.locked_seat(args.seat_id) as writer:
+            current = read(state['root'])
+            if not current or any(current.get(key) != state.get(key) for key in
+                                  ('lane_owner', 'pr_url', 'branch', 'base_ref',
+                                   'receipt', 'scoped_pr_transfers', 'source_versions')):
+                raise ValueError('PR custody or proof changed before forwarding; rerun the owner check')
+            require(current, current['root'])
+            result = subprocess.call([real_gh, *forwarded], cwd=args.cwd,
+                                     pass_fds=(writer.fileno(),))
+    else:
+        result = subprocess.call([real_gh, *forwarded], cwd=args.cwd)
     if result == 0 and state and action and action.get('action') == 'merge':
         try:
             # A successful covered merge is a normal lifecycle boundary where
@@ -5472,7 +5707,9 @@ def hook(args):
         if not argv or Path(argv[0]).name != 'gh':
             return 0
         try:
-            state, _, checked, probe = seat_action(args.seat_id, target, argv[1:], event=event)
+            adapter = session_store.seat_dir(args.seat_id) / 'bin' / 'gh'
+            state, _, checked, probe = seat_action(args.seat_id, target, argv[1:], event=event,
+                                                   via_adapter=Path(argv[0]) == adapter)
         except Exception as error:
             failed = getattr(error, 'delivery_state', None)
             if failed and active(failed, failed['root']):
@@ -6510,6 +6747,16 @@ def build_parser():
     p.add_argument('--from-harness',choices=('claude','codex','opencode'),required=True)
     p.add_argument('--from-session',required=True)
     p.add_argument('--confirm-handoff',action='store_true',required=True)
+    p = sub.add_parser('transfer-pr', help='Preview or apply custody of one exact draft PR checkout')
+    p.add_argument('--pr-url', required=True)
+    p.add_argument('--candidate', required=True)
+    p.add_argument('--target', required=True)
+    p.add_argument('--from-harness', choices=('claude', 'codex'), required=True)
+    p.add_argument('--from-session', required=True)
+    p.add_argument('--operation-id', required=True)
+    p.add_argument('--evidence', required=True, help='Exact reviewed release and acceptance reference')
+    p.add_argument('--apply', action='store_true')
+    p.add_argument('--plan-sha256')
     status_help = 'Inspect attachment, owner, source and report state, with one read-only setup recommendation'
     p = sub.add_parser('status', help=status_help, description=status_help)
     p.add_argument('--session-id', help='Select activation observations for this actual session; does not identify the acting owner')
@@ -6651,6 +6898,8 @@ def dispatch(args):
             result=discover(args.cwd);result.pop('state');print(json.dumps(result,indent=2))
         elif args.action == 'rebind-owner':
             print(json.dumps(rebind_owner(args),indent=2))
+        elif args.action == 'transfer-pr':
+            print(json.dumps(transfer_pr(args), indent=2))
         elif args.action == 'uninstall':
             print(json.dumps(uninstall(args.cwd), indent=2))
         elif args.action == 'record':

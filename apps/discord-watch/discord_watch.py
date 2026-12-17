@@ -1164,11 +1164,11 @@ class Watch:
         return {"thread": thread_id, "message": message_id, "ingested": inserted,
                 "rest_cursor_advanced": False}
 
-    def transfer(self, thread_id, from_session, session_hint=None):
+    def transfer(self, thread_id, from_session, session_hint=None, *, from_generation=None):
         thread_id = snowflake(thread_id, "thread ID")
         old_session = hf.session_identity(from_session)
         current = self._identity_owner(session_hint=session_hint)
-        self._update_thread_owner(thread_id, current, old_session)
+        self._update_thread_owner(thread_id, current, old_session, from_generation=from_generation)
         return {"thread": thread_id, "transferred": True, "from_session": old_session,
                 "to_session": current["session"], "pending_preserved": True}
 
@@ -1183,7 +1183,7 @@ class Watch:
         return {"thread": thread_id, "recovered": updated, "owner_session": current["session"],
                 "pending_preserved": True}
 
-    def _update_thread_owner(self, thread_id, current, old_session=None):
+    def _update_thread_owner(self, thread_id, current, old_session=None, *, from_generation=None):
         now = self.clock()
         with contextlib.closing(self.database(create=False)) as db:
             with db:
@@ -1205,6 +1205,8 @@ class Watch:
                             owner["started_at"] == current["started_at"],
                             "Session generation changed; use custody-adoption")
                     require(owner["session"] == old_session, "--from-session does not match the registered owner")
+                    require(from_generation is None or thread["owner_generation"] == from_generation,
+                            "Discord thread owner generation changed before transfer")
                     require(owner != current, "Thread already belongs to this exact session")
                     db.execute("UPDATE messages SET state='pending',wake_attempts=0,last_wake_at=NULL,submitted_at=NULL "
                                "WHERE thread_id=? AND group_id IS NULL AND state='awaiting_receipt'", (thread_id,))
@@ -3208,6 +3210,7 @@ def parser():
     transfer = sub.add_parser("transfer", help="Explicitly hand an open thread to this exact current owner")
     transfer.add_argument("thread")
     transfer.add_argument("--from-session", required=True)
+    transfer.add_argument("--from-generation", type=int, help="require the observed owner generation")
     transfer.add_argument("--session", help="Select an exact OpenCode ses_ owner when the surface is ambiguous")
     recover = sub.add_parser("recover", help="Refresh this thread after its same native session moves panes")
     recover.add_argument("thread")
@@ -3277,7 +3280,7 @@ def main(argv=None):
             result = app.close(args.thread, args.session)
     elif args.command == "transfer":
         with app.locked():
-            result = app.transfer(args.thread, args.from_session, args.session)
+            result = app.transfer(args.thread, args.from_session, args.session, from_generation=args.from_generation)
     elif args.command == "recover":
         with app.locked():
             result = app.recover(args.thread)

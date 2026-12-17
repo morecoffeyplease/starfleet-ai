@@ -3248,12 +3248,15 @@ def session_command(root, gitdir, args):
                                reviewed_update=args.reviewed_update, evidence=args.evidence, from_role=from_role)
     elif args.command == "enrollment-release":
         require_own_session(args.harness, args.session)
-        previous = store.lookup(root, gitdir, args.harness, args.session)
-        if previous is None or previous.enrollment_id != args.enrollment_id:
-            raise ValueError("outgoing enrollment does not match this exact session")
+        release_args = (root, gitdir, args.enrollment_id, args.harness, args.session,
+                        args.next_harness, args.next_session, args.evidence)
+        if args.abandon:
+            return store.release(*release_args, timers_safe=True, returning=args.return_to_predecessor, mode="abandon")
+        needs_checkpoint_cleanup = store.release(
+            *release_args, timers_safe=True, returning=args.return_to_predecessor, mode="preview")
         helper = checkpoints()
         state_path_ = helper._state_path(gitdir, args.harness, args.session)
-        if state_path_.exists() and previous.state == "active":
+        if needs_checkpoint_cleanup and state_path_.exists():
             from types import SimpleNamespace
             _, prior = helper._load_state(sys.modules[__name__], root, gitdir, args.harness, args.session)
             result = helper.handle_cli(sys.modules[__name__], root, gitdir, SimpleNamespace(
@@ -3265,8 +3268,7 @@ def session_command(root, gitdir, args):
                 raise ValueError("outgoing checkpoint disabled, but idle-timer cancellation is unresolved; preserve its identity")
             if args.harness == "claude" and (prior.get("idle_warning_minutes") or prior.get("idle_timer")):
                 clear_owned_idle_timers(root, helper)
-        binding = store.release(root, gitdir, args.enrollment_id, args.harness, args.session,
-                                args.next_harness, args.next_session, args.evidence, timers_safe=True)
+        binding = store.release(*release_args, timers_safe=True, returning=args.return_to_predecessor)
     elif args.command == "enrollment-adopt":
         require_own_session(args.harness, args.session)
         role = args.role
@@ -3289,18 +3291,22 @@ def session_command(root, gitdir, args):
         binding = store.adopt(root, gitdir, args.enrollment_id, args.harness, args.session,
                               args.context_file, role, args.evidence,
                               validator)
-        # Successor checkpoints are initialized through their normal exact-owner enrollment,
-        # not by copying the predecessor's private metadata or timers.
+        exact = ["--harness", args.harness, "--session", args.session]
+        checkpoint_exists = needs_checkpoint and helper._state_path(gitdir, args.harness, args.session).exists()
+        if needs_checkpoint:
+            checkpoint_command = "checkpoint-save" if checkpoint_exists else "checkpoint-enroll"
+            next_args = [checkpoint_command, *exact, "--file", args.checkpoint_file]
+        else:
+            next_args = ["preview", *exact]
         record_event(root, "enrollment." + args.command, args.harness, args.session,
                      binding.enrollment_id, binding.state)
+        prefix = ["pattern-buffer", "--cwd", str(root)]
         return {"enrollment": binding_report(binding),
                 "standing_context_budgets": validator.last_report,
                 "reviewed_checkpoint_file": args.checkpoint_file,
                 "checkpoint_setup_required": needs_checkpoint,
-                "next_command": (shlex.join(["pattern-buffer", "--cwd", str(root), "checkpoint-enroll",
-                    "--harness", args.harness, "--session", args.session, "--file", args.checkpoint_file])
-                    if needs_checkpoint else shlex.join(["pattern-buffer", "--cwd", str(root),
-                        "preview", "--harness", args.harness, "--session", args.session])),
+                "next_command": shlex.join([*prefix, *next_args]),
+                "existing_checkpoint": checkpoint_exists,
                 "authority_note": "Adoption preserves existing authority only; reception is unverified."}
     record_event(root, "enrollment." + args.command, args.harness, args.session,
                  binding.enrollment_id, binding.state)
@@ -3924,6 +3930,10 @@ def main():
         if name == "enrollment-release":
             cmd.add_argument("--next-harness", choices=("claude", "codex"), required=True)
             cmd.add_argument("--next-session", required=True)
+            cmd.add_argument("--return-to-predecessor", action="store_true",
+                             help="explicitly release back to this enrollment's exact retired predecessor")
+            cmd.add_argument("--abandon", action="store_true",
+                             help="record abandonment only before any exact release marker or custody change")
         if name == "enrollment-adopt":
             cmd.add_argument("--checkpoint-file", help="fresh reviewed incoming note; required for checkpoint-eligible roles")
     cmd = sub.add_parser("reliability", help="summarize bounded local lifecycle events, not model comprehension")

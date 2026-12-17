@@ -64,6 +64,101 @@ class SessionIntegrationTests(unittest.TestCase):
             "hook_event_name": event, "source": "compact", "cwd": str(self.root), "session_id": session})
         return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
 
+    def test_checkpointed_release_recovers_after_marker_write(self):
+        enrollment = self.enroll()
+        exact = ("--harness", "codex", "--session", self.session)
+        note = self.home / "note.md"
+        note.write_text(NOTE)
+        self.cli("checkpoint-init", *exact, "--compact-at", "91")
+        self.cli("checkpoint-save", *exact, "--file", str(note))
+        args = ("enrollment-release", *exact, "--enrollment-id", enrollment["enrollment_id"],
+                "--next-harness", "codex", "--next-session", self.other, "--evidence", "reviewed-interruption")
+        crashed = self.interrupt_release(args, "registry")
+        self.assertEqual(crashed.returncode, 71, crashed.stderr)
+        released = json.loads(self.cli(*args).stdout)
+        self.assertEqual(released["state"], "released")
+        self.assertEqual(json.loads(self.cli(*args).stdout), released)
+        successor = self.cli("enrollment-status", "--harness", "codex", "--session", self.other)
+        self.assertEqual(json.loads(successor.stdout)["state"], "pending")
+
+    def test_abandonment_keeps_a_release_with_an_incoming_marker_recoverable(self):
+        enrollment = self.enroll()
+        exact = ("--harness", "codex", "--session", self.session)
+        arguments = ("enrollment-release", *exact, "--enrollment-id", enrollment["enrollment_id"],
+                     "--next-harness", "codex", "--next-session", self.other)
+        canceled = (*arguments, "--evidence", "never-issued")
+        first = json.loads(self.cli(*canceled, "--abandon").stdout)
+        self.assertEqual(first["state"], "abandoned")
+        self.assertEqual(json.loads(self.cli(*canceled, "--abandon").stdout), first)
+        self.assertIn("evidence was already abandoned", self.cli(*canceled, success=False).stderr)
+
+        release = (*arguments, "--evidence", "exact-interrupted-release")
+        crashed = self.interrupt_release(release, "outgoing-marker")
+        self.assertEqual(crashed.returncode, 71, crashed.stderr)
+        outgoing = json.loads(self.cli("enrollment-status", *exact).stdout)
+        self.assertEqual(outgoing["state"], "active")
+        self.assertEqual(outgoing["file_status"], "valid")
+        refusal = self.cli(*release, "--abandon", success=False)
+        self.assertIn("recover the original operation", refusal.stderr)
+        self.assertEqual(json.loads(self.cli("enrollment-status", *exact).stdout), outgoing)
+        released = json.loads(self.cli(*release).stdout)
+        self.assertEqual(released["state"], "released")
+        self.assertEqual([event["action"] for event in released["history"]],
+                         ["enrolled", "release_abandoned", "released"])
+        receipt = json.loads(self.cli("enrollment-status", "--harness", "codex", "--session", self.other).stdout)
+        self.assertEqual(receipt["state"], "pending")
+
+    def test_abandonment_accepts_independently_enrolled_successors(self):
+        enrollment = self.enroll()
+        self.enroll(self.other, self.beta)
+        status = ("enrollment-status", "--harness", "codex", "--session")
+        independent = json.loads(self.cli(*status, self.other).stdout)
+        outgoing = ("--harness", "codex", "--session", self.session)
+        release = ("enrollment-release", *outgoing, "--enrollment-id", enrollment["enrollment_id"],
+                   "--next-harness", "codex")
+
+        ineligible = (*release, "--next-session", self.other, "--evidence", "ineligible-successor")
+        self.assertIn("already bound", self.cli(*ineligible, success=False).stderr)
+        self.assertEqual(json.loads(self.cli(*ineligible, "--abandon").stdout)["state"], "abandoned")
+
+        later_session = str(uuid.uuid4())
+        later = (*release, "--next-session", later_session, "--evidence", "lost-abandonment-receipt")
+        receipt = json.loads(self.cli(*later, "--abandon").stdout)
+        self.enroll(later_session, self.beta)
+        later_binding = json.loads(self.cli(*status, later_session).stdout)
+        self.assertEqual(json.loads(self.cli(*later, "--abandon").stdout), receipt)
+        self.assertIn("evidence was already abandoned", self.cli(*later, success=False).stderr)
+
+        corrected = (*release, "--next-session", str(uuid.uuid4()), "--evidence", "corrected-successor")
+        self.assertEqual(json.loads(self.cli(*corrected).stdout)["state"], "released")
+        for binding in (independent, later_binding):
+            current = self.cli(*status, binding["session_id"])
+            self.assertEqual(json.loads(current.stdout), binding)
+
+    def interrupt_release(self, args, boundary):
+        interrupt = """
+import os
+import runpy
+import sys
+
+boundary = sys.argv.pop(1)
+def trace(frame, event, arg):
+    if event == "call":
+        name = frame.f_code.co_name
+        if boundary == "registry" and name == "_write_registry":
+            os._exit(71)
+        if boundary == "outgoing-marker" and name == "_write_marker" and frame.f_locals["state"] == "released":
+            os._exit(71)
+    return trace
+
+sys.settrace(trace)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        return subprocess.run([sys.executable, "-c", interrupt, boundary, str(SCRIPT),
+                               "--cwd", str(self.root), *args], env=self.env,
+                              capture_output=True, text=True)
+
     def test_two_sessions_receive_distinct_missions_without_mutating_default(self):
         original = self.default.read_bytes()
         first = self.enroll()
@@ -194,6 +289,48 @@ print(json.dumps({"event_key":sys.argv[-1],"outcome":"submitted","attempted":Tru
         self.assertEqual(adoption_events[0]["enrollment_id"], binding["enrollment_id"])
         self.assertIn("BETA_MISSION", self.hook(self.other))
         self.assertIn("STOP:", self.hook())
+
+    def test_reviewed_return_reactivates_only_the_exact_predecessor(self):
+        key = self.enroll()["enrollment_id"]
+        owner = {"CODEX_THREAD_ID": self.session}
+        successor = {"CODEX_THREAD_ID": self.other}
+        note = self.home / "handoff.md"
+        note.write_text(NOTE)
+
+        def release(source, target, evidence, *extra, success=True):
+            return self.cli("enrollment-release", "--harness", "codex",
+                            "--session", source["CODEX_THREAD_ID"], "--enrollment-id", key,
+                            "--next-harness", "codex", "--next-session", target["CODEX_THREAD_ID"],
+                            "--evidence", evidence, *extra, env=source, success=success)
+
+        def adopt(target, source, evidence):
+            return json.loads(self.cli("enrollment-adopt", "--harness", "codex",
+                                       "--session", target["CODEX_THREAD_ID"], "--enrollment-id", key,
+                                       "--context-file", str(source), "--checkpoint-file", str(note),
+                                       "--evidence", evidence, env=target).stdout)
+
+        release(owner, successor, "reviewed-outbound")
+        adopt(successor, self.beta, "adopt-outbound")
+        refused = release(successor, owner, "reviewed-return", success=False)
+        self.assertIn("successor identity is already bound or reserved", refused.stderr)
+        release(successor, owner, "reviewed-return", "--return-to-predecessor")
+        release(successor, owner, "reviewed-return", "--return-to-predecessor")
+        self.assertIn("named pending successor", self.hook(self.session))
+        self.assertIn("STOP:", self.hook(self.other))
+        self.alpha.write_text(self.context("RETURN_MISSION"))
+        note.write_text(NOTE + "\nReturn uses the new checkpoint.\n")
+        returned = adopt(owner, self.alpha, "adopt-return")
+        self.assertEqual(returned["enrollment"]["enrollment_id"], key)
+        self.assertEqual(adopt(owner, self.alpha, "adopt-return")["enrollment"], returned["enrollment"])
+        self.assertIn("RETURN_MISSION", self.hook(self.session))
+        self.assertIn("STOP:", self.hook(self.other))
+        stale = release(owner, successor, "reviewed-outbound", success=False)
+        self.assertIn("new release requires fresh evidence", stale.stderr)
+        self.assertIn("RETURN_MISSION", self.hook(self.session))
+        release(owner, successor, "reviewed-next-return", "--return-to-predecessor")
+        adopt(successor, self.beta, "adopt-next-return")
+        self.assertIn("BETA_MISSION", self.hook(self.other))
+        self.assertIn("STOP:", self.hook(self.session))
 
     def test_designer_exact_session_handoff_preserves_role_and_checkpoint_requirement(self):
         self.alpha.write_text(self.context("INITIAL") + "# designer\nFirst design assignment.\n")

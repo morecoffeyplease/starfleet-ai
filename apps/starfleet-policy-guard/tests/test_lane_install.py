@@ -4771,6 +4771,183 @@ class LaneInstallTest(unittest.TestCase):
         self.assertFalse(fixture['birth_root'].exists())
         self.assertFalse(fixture['birth_gitdir'].exists())
 
+    def test_scoped_pr_custody_round_trip_preserves_seat_proofs_and_siblings(self):
+        owner, original_env = self.native_owner_fixture()
+        source = self.source_checkout_same_fingerprints('scoped-pr-custody')
+        attachment = self.add_native_seat_attachment(source, owner, self.repo, original_env)
+        sibling = self.base / 'unchanged sibling'
+        second = self.add_native_seat_attachment(source, owner, sibling, original_env, 'feature/sibling')
+        store = lane_runtime.session_store
+        seat_id = attachment['seat_id']
+        path = store.seat_dir(seat_id)
+        current_path = path / 'checkouts' / attachment['checkout_id'] / 'state.json'
+        sibling_path = path / 'checkouts' / second['checkout_id'] / 'state.json'
+        runtime = Path(attachment['seat_runtime_path'])
+        self.remote['draft'] = True
+        self.remote_path.write_text(json.dumps(self.remote))
+        discover = self.call_source(runtime, '--seat-id', seat_id, 'discover', env=original_env)
+        self.assertEqual(json.loads(discover.stdout)['pr_url'], self.url)
+        state = json.loads(current_path.read_text())
+        state['history'] = [{'candidate_proof': self.head}]
+        state['receipt'] = {'outgoing_receipt': self.head}
+        current_path.write_text(json.dumps(state))
+        self.seed_attachment_pr_history(seat_id, second['checkout_id'], sibling_path, first_pr=902)
+
+        claude_workspace = '00000000-0000-4000-8000-000000000021'
+        codex_workspace = '00000000-0000-4000-8000-000000000022'
+        claude_surface = '00000000-0000-4000-8000-000000000023'
+        codex_surface = '00000000-0000-4000-8000-000000000024'
+        claude = original_env['CLAUDE_CODE_SESSION_ID']
+        codex = '00000000-0000-4000-8000-000000000025'
+        cmux_path = self.base / 'cmux-custody.json'
+        fake_cmux = self.base / 'bin/cmux'
+        fake_cmux.write_text(
+            '#!' + sys.executable + '\nimport json, os, sys\nfrom pathlib import Path\n'
+            'data = json.loads(Path(os.environ["FAKE_CUSTODY_CMUX"]).read_text())\n'
+            'if sys.argv[1] == "sessions":\n'
+            ' session = sys.argv[sys.argv.index("--session")+1]\n'
+            ' data = {"sessions": [row for row in data["hooks"] if row["session_id"] == session]}\n'
+            'print(json.dumps(data))\n')
+        fake_cmux.chmod(0o755)
+
+        def native(kind, session, surface, workspace, state='idle'):
+            return {'placement': {'kind': 'local'}, 'cwd': str(self.repo),
+                    'freshness': {'state': 'current'}, 'omitted': {'agents': 0, 'projections': 0},
+                    'agents': [{'kind': kind, 'session_id': session, 'state': state}],
+                    'projections': [{'panel_id': surface, 'workspace_id': workspace}]}
+
+        inventory = {'truncated': False, 'owner_availability': {'agent_sessions': 'available'},
+                     'items': [native('claude', claude, claude_surface, claude_workspace),
+                               native('codex', codex, codex_surface, codex_workspace)],
+                     'hooks': [{'session_id': session, 'surface_id': surface, 'workspace_id': workspace,
+                                'pid': pid, 'stored_pid_exists': True,
+                                'started_at': '2026-12-16T20:00:00Z'}
+                               for session, surface, workspace, pid in
+                               ((claude, claude_surface, claude_workspace, 100),
+                                (codex, codex_surface, codex_workspace, 200))]}
+        cmux_path.write_text(json.dumps(inventory))
+        outgoing_env = dict(original_env, FAKE_CUSTODY_CMUX=str(cmux_path),
+                            CMUX_WORKSPACE_ID=claude_workspace, CMUX_SURFACE_ID=claude_surface)
+        incoming_env = dict(self.env, FAKE_CUSTODY_CMUX=str(cmux_path), CMUX_AGENT_LAUNCH_KIND='codex',
+                            CODEX_THREAD_ID=codex, CMUX_WORKSPACE_ID=codex_workspace,
+                            CMUX_SURFACE_ID=codex_surface)
+        incoming_env.pop('CLAUDE_CODE_SESSION_ID', None)
+        args = ('--seat-id', seat_id, 'transfer-pr', '--pr-url', self.url,
+                '--candidate', self.head, '--target', self.head)
+        outbound = (*args, '--from-harness', 'claude', '--from-session', claude, '--operation-id',
+                    '00000000-0000-4000-8000-000000000031', '--evidence', 'fixture release and acceptance')
+        before = current_path.read_bytes()
+        settings_before = (owner / '.claude/settings.local.json').read_bytes()
+        sibling_before = sibling_path.read_bytes()
+        seat_before = (path / 'seat.json').read_bytes()
+        inventory['items'][0]['agents'][0]['state'] = 'working'
+        cmux_path.write_text(json.dumps(inventory))
+        busy = self.call_source(runtime, *outbound, env=incoming_env, ok=False)
+        self.assertNotEqual(busy.returncode, 0)
+        self.assertIn('outgoing owner idle', busy.stderr)
+        self.assertEqual(current_path.read_bytes(), before)
+        inventory['items'][0]['agents'][0]['state'] = 'idle'
+        inventory['hooks'][0]['stored_pid_exists'] = False
+        cmux_path.write_text(json.dumps(inventory))
+        stale_process = self.call_source(runtime, *outbound, env=incoming_env, ok=False)
+        self.assertIn('Saved hook process identity is missing or stale', stale_process.stderr)
+        self.assertEqual(current_path.read_bytes(), before)
+        inventory['hooks'][0]['stored_pid_exists'] = True
+        cmux_path.write_text(json.dumps(inventory))
+        preview = json.loads(self.call_source(runtime, *outbound, env=incoming_env).stdout)
+        self.assertEqual(preview['state'], 'preview')
+        self.assertEqual(current_path.read_bytes(), before)
+        with store.locked_seat(seat_id):
+            locked = self.call_source(runtime, *outbound, '--apply', '--plan-sha256',
+                                      preview['plan_sha256'], env=incoming_env, ok=False)
+        self.assertIn('seat is busy', locked.stderr)
+        self.assertEqual(current_path.read_bytes(), before)
+        refused = self.call_source(runtime, *outbound, '--apply', '--plan-sha256',
+                                   '0' * 64, env=incoming_env, ok=False)
+        self.assertIn('changed', refused.stderr)
+        self.assertEqual(current_path.read_bytes(), before)
+        applied = json.loads(self.call_source(runtime, *outbound, '--apply', '--plan-sha256',
+                                              preview['plan_sha256'], env=incoming_env).stdout)
+        self.assertEqual(applied['state'], 'applied')
+        moved = json.loads(current_path.read_text())
+        self.assertEqual(moved['lane_owner']['session_id'], codex)
+        self.assertNotIn('receipt', moved)
+        self.assertEqual(moved['history'], [{'candidate_proof': self.head}, {'outgoing_receipt': self.head}])
+        repeated = json.loads(self.call_source(runtime, *outbound, '--apply', '--plan-sha256',
+                                               preview['plan_sha256'], env=incoming_env).stdout)
+        self.assertTrue(repeated['idempotent'])
+        self.assertEqual(len(json.loads(current_path.read_text())['owner_history']), 1)
+        seat_transfer = self.call_source(runtime, '--seat-id', seat_id, 'rebind-owner',
+                                         '--from-harness', 'claude', '--from-session', claude,
+                                         '--confirm-handoff', env=incoming_env, ok=False)
+        self.assertIn('checkout has scoped PR custody', seat_transfer.stderr)
+        self.assertEqual((path / 'seat.json').read_bytes(), seat_before)
+        self.assertEqual(sibling_path.read_bytes(), sibling_before)
+        self.assertEqual(json.loads(current_path.read_text()), moved)
+
+        original_denied = self.call_source(runtime, '--seat-id', seat_id, 'gh', '--', 'pr', 'ready', self.url,
+                                           env=outgoing_env, ok=False)
+        self.assertIn('belongs to another native session', original_denied.stderr)
+        incoming_requires_proof = self.call_source(runtime, '--seat-id', seat_id, 'gh', '--', 'pr', 'ready', self.url,
+                                                    env=incoming_env, ok=False)
+        self.assertIn('No recorded delivery report', incoming_requires_proof.stderr)
+        packet = json.loads(self.packet.read_text())
+        packet['base_ref'] = 'refs/remotes/origin/main'
+        self.packet.write_text(json.dumps(packet))
+        self.call_source(runtime, '--seat-id', seat_id, 'record', '--evidence', self.packet, env=incoming_env)
+        probe = self.call_source(runtime, '--seat-id', seat_id, 'gh', '--', 'pr', 'ready',
+                                 self.url, '--starfleet-probe', env=incoming_env)
+        self.assertFalse(json.loads(probe.stdout)['executed'])
+        self.assertFalse(self.forwarded.exists())
+        incoming_proof = json.loads(current_path.read_text())['receipt']
+
+        reverse = (*args, '--from-harness', 'codex', '--from-session', codex, '--operation-id',
+                   '00000000-0000-4000-8000-000000000032', '--evidence', 'fixture reviewed return')
+        preview_reverse = json.loads(self.call_source(runtime, *reverse, env=outgoing_env).stdout)
+        self.call_source(runtime, *reverse, '--apply', '--plan-sha256',
+                         preview_reverse['plan_sha256'], env=outgoing_env)
+        returned = json.loads(current_path.read_text())
+        self.assertEqual(returned['lane_owner']['session_id'], claude)
+        self.assertEqual(returned['history'], [*moved['history'], incoming_proof])
+        self.assertEqual(len(returned['owner_history']), 2)
+        self.assertEqual((path / 'seat.json').read_bytes(), seat_before)
+        self.assertEqual(sibling_path.read_bytes(), sibling_before)
+        self.assertEqual((owner / '.claude/settings.local.json').read_bytes(), settings_before)
+        payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'session_id': claude,
+                   'cwd': str(self.repo), 'tool_input': {'command': 'gh pr ready ' + self.url}}
+        direct = subprocess.run([sys.executable, str(runtime / 'lane.py'), '--cwd', str(self.repo),
+                                 '--seat-id', seat_id, 'hook'], input=json.dumps(payload),
+                                text=True, capture_output=True, env=outgoing_env)
+        self.assertNotEqual(direct.returncode, 0)
+        self.assertIn('requires the explicit seat gh adapter', direct.stderr)
+        payload['tool_input']['command'] = shlex.quote(str(path / 'bin' / 'gh')) + ' pr ready ' + self.url
+        adapter_hook = subprocess.run(direct.args, input=json.dumps(payload),
+                                      text=True, capture_output=True, env=outgoing_env)
+        self.assertEqual(adapter_hook.returncode, 0, adapter_hook.stderr)
+        self.assertFalse(self.forwarded.exists())
+        stale = self.call_source(runtime, *outbound, '--apply', '--plan-sha256',
+                                 preview['plan_sha256'], env=incoming_env, ok=False)
+        self.assertIn('conflicts', stale.stderr)
+        self.assertEqual(json.loads(current_path.read_text()), returned)
+
+        next_transfer = (*args, '--from-harness', 'claude', '--from-session', claude,
+                         '--operation-id', '00000000-0000-4000-8000-000000000033',
+                         '--evidence', 'fixture new scoped grant')
+        self.remote['head']['sha'] = 'f' * 40
+        self.remote_path.write_text(json.dumps(self.remote))
+        stale_head = self.call_source(runtime, *next_transfer, env=incoming_env, ok=False)
+        self.assertIn('candidate or target changed', stale_head.stderr)
+        self.assertEqual(json.loads(current_path.read_text()), returned)
+        self.remote['head']['sha'] = self.head
+        self.remote_path.write_text(json.dumps(self.remote))
+        other = copy.deepcopy(returned['pr_bindings'][self.url])
+        other['pr_url'] = self.url.replace('/901', '/999')
+        returned['pr_bindings'][other['pr_url']] = other
+        current_path.write_text(json.dumps(returned))
+        sibling_refusal = self.call_source(runtime, *next_transfer, env=incoming_env, ok=False)
+        self.assertIn('sibling PR bindings', sibling_refusal.stderr)
+        self.assertEqual(json.loads(current_path.read_text()), returned)
+
     def test_issue121_cross_harness_rebind_reports_exact_changes_and_retained_history(self):
         owner, owner_env = self.native_owner_fixture()
         source = self.source_checkout_same_fingerprints('issue121-cross-harness')

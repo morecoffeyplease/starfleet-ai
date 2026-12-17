@@ -79,7 +79,11 @@ class OnboardingTest(unittest.TestCase):
             with self.assertRaises(mp.PreferenceError):
                 self.call("enroll-self", "lane")
             self.assertEqual(self.app.state("orchestrators", {})["lane"], outgoing)
-            result = self.call("enroll-self", "lane", "--replace")
+            wrong = dict(outgoing, surface=str(uuid.uuid4()))
+            with self.assertRaisesRegex(mp.PreferenceError, "Exact previous.*owner changed"):
+                self.call("enroll-self", "lane", "--replace", "--expect-owner", json.dumps(wrong))
+            self.assertEqual(self.app.state("orchestrators", {})["lane"], outgoing)
+            result = self.call("enroll-self", "lane", "--replace", "--expect-owner", json.dumps(outgoing))
         self.assertEqual(result["replaced"], outgoing)
         self.assertEqual(self.app.state("orchestrators", {})["lane"], self.recipient)
         self.assertTrue(all(c.args[0][-1] == "identify" for c in identity.call_args_list))

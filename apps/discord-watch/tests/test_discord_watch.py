@@ -2657,7 +2657,9 @@ class DiscordWatchTests(unittest.TestCase):
         os.environ["CODEX_THREAD_ID"] = SESSION_B
         with self.assertRaisesRegex(ValueError, "does not match"):
             self.app.transfer(THREAD, SESSION_B)
-        result = self.app.transfer(THREAD, SESSION_A)
+        with self.assertRaisesRegex(ValueError, "generation changed"):
+            self.app.transfer(THREAD, SESSION_A, from_generation=2)
+        result = self.app.transfer(THREAD, SESSION_A, from_generation=1)
         self.assertEqual(result["to_session"], SESSION_B)
         self.assertEqual(self.messages()[0][1:3], ("awaiting_receipt", 1))
         self.assertEqual(self.messages()[0][3], "Configured user reply")

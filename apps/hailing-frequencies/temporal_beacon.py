@@ -121,6 +121,12 @@ class TemporalBeacon:
           before_digest TEXT NOT NULL, after_preserved_digest TEXT NOT NULL,
           committed_at REAL NOT NULL, PRIMARY KEY(operation_id,resource_kind,resource_id)
         );
+        CREATE TABLE IF NOT EXISTS timer_transfers (
+          sequence INTEGER PRIMARY KEY, timer_id TEXT NOT NULL REFERENCES timers(id),
+          operation_id TEXT NOT NULL, previous_owner TEXT NOT NULL, current_owner TEXT NOT NULL,
+          evidence_sha256 TEXT NOT NULL, transferred_at REAL NOT NULL, disposition TEXT NOT NULL,
+          reason TEXT, UNIQUE(timer_id, operation_id)
+        );
         CREATE TABLE IF NOT EXISTS timer_cancellations (
           timer_id TEXT PRIMARY KEY REFERENCES timers(id), canceled_by_session TEXT NOT NULL,
           canceled_by_owner_key TEXT NOT NULL, reason TEXT NOT NULL, canceled_at REAL NOT NULL
@@ -619,6 +625,72 @@ class TemporalBeacon:
             if cancellation is not None:
                 result["coordinator_cancellation"] = cancellation
             return result
+
+    def transfer(self, timer_id, from_session, from_surface, from_workspace, operation_id, evidence):
+        """Move an unsent ordinary timer, preserving its cadence and occurrence history."""
+        import hailing_frequencies as hf
+
+        timer_id = str(uuid.UUID(timer_id))
+        operation_id = str(uuid.UUID(operation_id))
+        previous = (hf.session_identity(from_session), hf.identity(from_surface), hf.identity(from_workspace))
+        require(isinstance(evidence, str) and 0 < len(evidence.strip()) <= 512,
+                "Exact timer handoff evidence is required")
+        digest = hashlib.sha256(evidence.strip().encode()).hexdigest()
+        target, owner_key, worktree = self.owner()
+        require(worktree is not None and target["session"] != previous[0]
+                and target["harness"] in ("claude", "codex"),
+                "Transfer requires two distinct native owners in a known worktree")
+        with self.locked(), contextlib.closing(self.database()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            timer = self._timer(db, timer_id)
+            previous_targets = [item for item in self.app.config()["targets"]
+                                if (item["session"], item["surface"], item["workspace"]) == previous]
+            require(len(previous_targets) == 1, "Exact timer predecessor is no longer enrolled")
+            old_target = previous_targets[0]
+            previous_key = self.owner_key(old_target, worktree)
+            receipt = {"timer_id": timer_id, "operation_id": operation_id}
+            last = db.execute("""SELECT operation_id,previous_owner,current_owner,evidence_sha256,disposition,reason
+                FROM timer_transfers WHERE timer_id=? ORDER BY sequence DESC LIMIT 1""", (timer_id,)).fetchone()
+            if last is not None and last[0] == operation_id:
+                state, reason = last[4:]
+                expected_owner = owner_key if state == "moved" else previous_key
+                require(last[:4] == (operation_id, previous_key, owner_key, digest)
+                        and timer["owner_key"] == expected_owner, "Recorded transfer conflicts with this timer handoff")
+                return {**receipt, "state": state, "reason": reason, "idempotent": True}
+            require(not db.execute("SELECT 1 FROM timer_transfers WHERE timer_id=? AND operation_id=?",
+                                   (timer_id, operation_id)).fetchone(), "A later timer transfer superseded this operation")
+            require(timer["owner_key"] == previous_key and timer["canonical_worktree"] == worktree
+                    and all(timer[field] == old_target[field] for field in
+                            ("harness", "session", "surface", "workspace", "started_at")),
+                    "Timer does not belong to the exact predecessor and worktree")
+            require(not self.app.custody_adoption_hold("temporal_timer", timer_id),
+                    "Timer has an existing custody hold")
+            reason = None
+            if (timer["status"] != "active" or timer["schedule"] == "idle" or timer["replacement_key"] is not None
+                    or "quota_provider" in json.loads(timer["schedule_spec"])):
+                reason = "Settled, idle, replaceable or quota timer"
+            elif db.execute("SELECT 1 FROM timer_occurrences WHERE timer_id=? AND status IN ('submitted','uncertain')",
+                            (timer_id,)).fetchone():
+                reason = "A prior delivery still requires its recorded owner"
+            if reason:
+                db.execute("""INSERT INTO timer_transfers(timer_id,operation_id,previous_owner,current_owner,
+                    evidence_sha256,transferred_at,disposition,reason) VALUES (?,?,?,?,?,?,'retained',?)""",
+                    (timer_id, operation_id, previous_key, owner_key, digest, self.clock(), reason))
+                db.commit()
+                return {**receipt, "state": "retained", "reason": reason, "idempotent": False}
+            self.binding(old_target, worktree)
+            rebound, rebound_key, _ = self.owner()
+            require(rebound == target and rebound_key == owner_key, "Successor timer binding changed")
+            updated = db.execute("""UPDATE timers SET owner_key=?, harness=?, session=?,
+                surface=?, workspace=?, started_at=? WHERE id=? AND owner_key=?""",
+                (owner_key, target["harness"], target["session"], target["surface"], target["workspace"],
+                 target["started_at"], timer_id, previous_key))
+            require(updated.rowcount == 1, "Timer owner changed during transfer")
+            db.execute("""INSERT INTO timer_transfers(timer_id,operation_id,previous_owner,current_owner,
+                evidence_sha256,transferred_at,disposition) VALUES (?,?,?,?,?,?,'moved')""",
+                (timer_id, operation_id, previous_key, owner_key, digest, self.clock()))
+            db.commit()
+            return {**receipt, "state": "moved", "idempotent": False}
 
     @staticmethod
     def _cancellation(db, timer_id):

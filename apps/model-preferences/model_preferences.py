@@ -1949,6 +1949,7 @@ def parser():
     for key in ("workspace", "surface", "session", "harness"):
         enroll.add_argument(f"--{key}", required=True)
     self_enroll = sub.add_parser("enroll-self"); self_enroll.add_argument("name")
+    self_enroll.add_argument("--expect-owner", help="compare the exact previous binding under the state lock")
     self_enroll.add_argument("--replace", action="store_true", help="Replace this lane's registration with the verified caller, without stopping its outgoing owner.")
     adopt = sub.add_parser("adopt"); adopt.add_argument("name"); adopt.add_argument("--selection", required=True)
     remove = sub.add_parser("unenroll"); remove.add_argument("name")
@@ -3206,6 +3207,12 @@ def execute(args):
             require(app.live(recipient, app.current()) == "active", "Cannot confirm this exact live session. Nothing enrolled.")
             return enroll_recipient(app, args.name, recipient)
         elif command == "enroll-self":
+            if args.expect_owner is not None:
+                expected = json.loads(args.expect_owner)
+                previous = app.state("orchestrators", {}).get(args.name)
+                require(args.replace and isinstance(expected, dict)
+                        and expected.keys() == {"harness", "session", "surface", "workspace"}
+                        and same_recipient(previous, expected), "Exact previous Model Preferences owner changed.")
             return enroll_recipient(app, args.name, app.caller(), replace=args.replace)
         elif command == "adopt":
             active = selection(config)
@@ -4164,8 +4171,14 @@ def launch_inspection(app, launch):
             next_commands = []
     evidence = {key: value for key, value in observation.items() if not key.startswith("_")}
     evidence["resume_lock"] = resume_lock
+    provenance = launch.get("recovery_provenance") or {}
+    recorded = provenance.get("owner") if isinstance(provenance, dict) else None
+    identity = recorded.get("identity") if isinstance(recorded, dict) and recorded.get("status") == "verified" else None
+    recorded_owner = ({key: identity.get(key) for key in ("harness", "session", "surface", "workspace")}
+                      if isinstance(identity, dict) else None)
     return {
         "launch": launch["id"],
+        "recorded_owner": recorded_owner,
         "status": status,
         "native_session_bound": isinstance(launch.get("native_session"), str),
         "native_exit_code": "unknown" if launch.get("exit_code") is None else launch.get("exit_code"),

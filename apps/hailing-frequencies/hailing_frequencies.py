@@ -2503,6 +2503,10 @@ def parser():
         command.add_argument("--provider", choices=("claude", "codex"), default="claude")
     inspect = temporal_sub.add_parser("inspect", help="Inspect a timer and its occurrence history")
     inspect.add_argument("timer_id")
+    timer_transfer = temporal_sub.add_parser("transfer", help="Transfer an exact unsent ordinary timer")
+    timer_transfer.add_argument("timer_id")
+    for field in ("from-session", "from-surface", "from-workspace", "operation-id", "approval-reference"):
+        timer_transfer.add_argument("--" + field, required=True)
     preflight = temporal_sub.add_parser("cancel-preflight", help="Review metadata for one timer as coordinator")
     preflight.add_argument("timer_id")
     cancel = temporal_sub.add_parser("cancel", help="Cancel a timer and any held occurrence")
@@ -2673,6 +2677,9 @@ def main(argv=None):
             return beacon.quota_status(args.provider)
         if args.temporal_command == "quota-stop":
             return beacon.quota_stop(args.provider)
+        if args.temporal_command == "transfer":
+            return beacon.transfer(args.timer_id, args.from_session, args.from_surface,
+                                   args.from_workspace, args.operation_id, args.approval_reference)
         target, owner_key, _worktree = beacon.owner()
         if args.temporal_command == "list":
             return beacon.list(owner_key)

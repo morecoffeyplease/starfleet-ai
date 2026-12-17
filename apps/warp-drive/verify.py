@@ -3943,7 +3943,8 @@ sys.exit(int(os.environ.get('FAKE_CMUX_EXIT', '0')))
                     f"gate=Path({str(release)!r}); "
                     "deadline=time.time()+15; "
                     "exec('while not gate.exists() and time.time()<deadline: time.sleep(0.02)')")
-    submitted = parse_json(run_cli(state, "submit", "--key", "transfer-active-command",
+    request_key = uuid_text().lower()
+    submitted = parse_json(run_cli(state, "submit", "--key", request_key,
         *owner_args(old_owner), "--size", "light", "--family", "verify", "--workers", "1",
         "--expected-runtime", "30", "--repo", worktree, "--worktree", worktree,
         "--", sys.executable, "-c", command_code, env=helper_env))
@@ -3969,9 +3970,18 @@ sys.exit(int(os.environ.get('FAKE_CMUX_EXIT', '0')))
             break
         time.sleep(0.05)
     check(started.exists(), "real helper did not start the harmless child")
-    run_cli(state, "transfer", request_id, *owner_args(new_owner),
-            "--from-session", old_owner["session"], "--reason", "verify routed wake",
-            env=helper_env)
+    operation = uuid_text()
+    transfer = ("transfer", request_id, *owner_args(new_owner), "--completion-only",
+                "--from-harness", old_owner["harness"], "--from-session", old_owner["session"],
+                "--from-worktree", worktree, "--operation-id", operation, "--reason", "verify routed wake")
+    refusal = run_cli(state, *transfer, "--from-surface", uuid_text(), env=helper_env, ok=False)
+    check("Exact predecessor no longer owns" in refusal.stderr, "wrong predecessor surface was accepted")
+    transfer = (*transfer, "--from-surface", old_owner["surface"])
+    alias = run_cli(state, "transfer", request_key, *transfer[2:], env=helper_env, ok=False)
+    check("requires the exact reservation ID" in alias.stderr, "UUID request key was accepted as a reservation ID")
+    receipt = parse_json(run_cli(state, *transfer, env=helper_env))
+    check(receipt["operation_id"] == operation and receipt["idempotent"] is False,
+          "new transfer did not record its stable operation")
     release.touch()
     stdout, stderr = helper.communicate(timeout=20)
     check(helper.returncode == 0, f"helper failed after transfer: {stdout}\n{stderr}")
@@ -3992,6 +4002,16 @@ sys.exit(int(os.environ.get('FAKE_CMUX_EXIT', '0')))
           "completion message omitted the stable event identity")
     result = parse_json(run_cli(state, "inspect", request_id))["reservation"]
     check(result["wake_status"] == "queued", "queued completion was not distinguished from receipt")
+    retry = parse_json(run_cli(state, *transfer, env=helper_env))
+    check(retry["idempotent"] is True and retry["operation_id"] == operation,
+          "retry after wake dispatch did not recognize the recorded transfer")
+    refusal = run_cli(state, "transfer", request_id, *owner_args(old_owner), "--completion-only",
+                      "--from-harness", new_owner["harness"], "--from-session", new_owner["session"],
+                      "--from-surface", new_owner["surface"], "--from-worktree", worktree,
+                      "--operation-id", uuid_text(),
+                      "--reason", "cannot move a queued completion", env=helper_env, ok=False)
+    check("completion dispatch has begun" in refusal.stderr, "already queued completion was transferred")
+    check(log.read_text().count("\n") == 1, "reconciliation replayed a completion")
 
     def assert_hailing_source(target, sender_surface, label):
         monitor = hailing.Monitor(temp / "transfer-hailing-fixture")

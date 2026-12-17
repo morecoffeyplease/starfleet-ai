@@ -99,6 +99,11 @@ Unresolved cancellation blocks release and must be reconciled without resubmissi
 pattern-buffer --cwd /absolute/worktree enrollment-release --harness codex --session OLD_SESSION --enrollment-id ENROLLMENT_ID --next-harness claude --next-session NEW_SESSION --evidence APPROVED_HANDOFF_REFERENCE
 ```
 
+To withdraw an unstarted release, the outgoing owner can repeat its exact command with `--abandon`.
+Pattern Buffer checks both release markers under the registry lock and keeps the original retry available if either marker shows a partial release.
+If neither marker was written and the outgoing binding is still valid, it records the abandonment and rejects a later release using the same evidence.
+The intended successor can have an independent enrollment, which the abandonment leaves intact.
+
 The named replacement then adopts from its own native session.
 Run `enrollment-status` and `enrollment-adopt` separately, naming your exact harness and session.
 The hooks permit these recovery operations when the successor has a pending binding, including when its own checkpoint was already set up.
@@ -116,6 +121,16 @@ pattern-buffer --cwd /absolute/worktree enrollment-status --harness claude --ses
 Adoption does not copy the predecessor's private checkpoint metadata, timers, native approvals or permissions.
 Follow the printed checkpoint setup command and verify configuration and eventual model reception separately.
 Do not close the predecessor's tab or restart another agent merely because release or adoption succeeded.
+
+## Return to the prior live session
+
+Treat a return as a new handoff with newly reviewed standing context, a fresh checkpoint and its own evidence.
+From the current active owner, add `--return-to-predecessor` to `enrollment-release` and name the exact prior session in the same enrollment.
+The prior session runs `enrollment-adopt` with the new reviewed inputs and follows its printed checkpoint command.
+For an existing checkpoint, save the fresh note and restore only the approved checkpoint settings.
+The durable enrollment and its event history stay with the work.
+During the pending release, both sessions are held until the named owner adopts.
+An ordinary release still refuses a previously bound successor.
 
 ## Retire an exact enrollment
 
