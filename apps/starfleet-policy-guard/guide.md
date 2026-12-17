@@ -744,6 +744,13 @@ Migration records the target settings mode and immutable runtime pin in each mig
 For an earlier migrated checkout with missing runtime metadata and a stale settings mode, `upgrade-plan` can propose recovery only when its source path and pinned fingerprints match the owning seat runtime and its live settings path, content hash, and mode match the durable seat metadata.
 Review each `migration_metadata_recovery` entry in the plan, then apply the exact plan hash with `upgrade`.
 For this metadata recovery path, changed settings content or mode, mismatched paths, invalid pins, and malformed runtime metadata remain refused.
+After a Claude-to-Codex rebind, an older checkout record can still describe the Claude hooks that the handoff removed.
+The exact Codex owner can preview recovery with `upgrade-plan` from an active attachment.
+When the recorded handoff, seat and attachments agree and the old hooks are absent, the plan identifies the affected attachments and includes the unmanaged settings preimage.
+The reviewed upgrade clears the stale managed-hook flag and its associated group and installation metadata.
+Review that digest and apply it with the normal upgrade command.
+The correction preserves attachment history and leaves unmanaged settings untouched.
+If hooks are still present for that seat or the recorded handoff and attachment metadata disagree, preserve the seat and inspect the discrepancy before attempting an upgrade.
 If an interrupted upgrade leaves a journal, use the reviewed source and same product checkout to restore the recorded preimages:
 
 ```sh
