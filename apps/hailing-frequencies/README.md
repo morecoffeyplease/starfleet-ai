@@ -301,7 +301,7 @@ Doctor checks the session, harness, surface, workspace, generation, send scope, 
 A known hold, an incomplete inbox for that session, or missing exact scan evidence blocks intended delivery.
 After updating the worker, allow it to complete a fresh scan before relying on the new exact-session evidence.
 Use `hailing-frequencies health` for the fleet-wide warning and `hailing-frequencies status` for the failed target rows.
-Inbox saturation holds the affected target and leaves the scan partially covered.
+Inbox saturation holds reminders and escalations originating from the affected inbox and leaves the scan partially covered.
 Other independently covered targets can continue receiving nudges.
 A scan-wide failure still blocks worker readiness.
 Intended delivery is setup evidence; use the actual message or timer receipt to confirm delivery.
@@ -349,7 +349,8 @@ The admitted user-message ID is API admission evidence only and does not prove t
 
 The monitor checks incoming queued and delivered-but-unread records for enrolled session generations, and exact reply metadata from a complete inbox snapshot.
 Outbound messages returned by CMUX inbox listing are excluded by exact recipient identity.
-An incomplete 1,000-message scan for any enrolled surface refuses all sends instead of silently missing older records.
+An incomplete 1,000-message scan holds the affected inbox instead of silently missing older records.
+A coordinator can still receive escalations about independently covered targets when its existing delivery guards pass.
 Unenrolled and retired surfaces do not fill an enrolled surface's scan budget.
 Read/native-delivery states are not proof that a request was acted on.
 The monitor never clears, claims, or edits native queue records.
