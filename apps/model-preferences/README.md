@@ -72,6 +72,8 @@ This statement records the operator's actual instruction and does not authentica
 Existing review plans, slot counts, scope and approval requirements still apply; when an operator authorizes a reviewer override, specify the exact slot and existing review plan when resolving and dispatching it.
 The override changes only that task's effective reviewer choice, leaving the frozen default and previous launch receipts intact.
 Existing running jobs and native sessions keep the original launch choice; a continuation of that launch retains its recorded choice.
+An overridden reviewer continuation must retain the original review plan and target.
+Cycle status reports the effective launch choice alongside the frozen default.
 
 ## Human approval authority
 

@@ -1383,8 +1383,13 @@ def cycle_summary(app, target, cycle):
     slots = []
     for slot in cycle["slots"]:
         status, launch_id = cycle_slot_status(app, target, cycle, slot)
-        slots.append({"number": slot["number"], "choice": slot["choice"],
-                      "status": status, "launch": launch_id})
+        summary = {"number": slot["number"], "choice": slot["choice"],
+                   "status": status, "launch": launch_id}
+        if launch_id:
+            launch = app.state(f"launches/{launch_id}", None)
+            if isinstance(launch, dict) and launch.get("choice") != slot["choice"]:
+                summary["effective_choice"] = launch["choice"]
+        slots.append(summary)
     return {"id": cycle["id"], "key": cycle["key"],
             "previous_cycle_id": cycle["previous_cycle_id"],
             "purpose": cycle.get("purpose", "initial" if cycle["previous_cycle_id"] is None else "later"),
@@ -2070,6 +2075,10 @@ def task_choice(config, args, default):
     family = getattr(args, "model_override", None)
     effort = getattr(args, "effort_override", None)
     authorization = getattr(args, "operator_authorization", None)
+    require(family is None or (isinstance(family, str) and family.strip()),
+            "Task model override cannot be empty.")
+    require(effort is None or (isinstance(effort, str) and effort.strip()),
+            "Task effort override cannot be empty.")
     if getattr(args, "complex", False):
         require(default["role"] == "implementer", "--complex applies only to implementer tasks.")
         configured = selection(config)["roles"].get("complex_implementer")
@@ -3488,7 +3497,10 @@ def execute(args):
                         "review_scope": plan["scope"], "proposal_sha256": plan.get("proposal_sha256"),
                         "approval_required": args.role == "skeptical_review",
                         "approval_status": review_guidance(app, config, plan)["approval_status"]}
-            if args.role == "standard_review" and "standard_review_policy" in active:
+            standard_instead_plan = (args.role == "standard_review" and args.review_plan
+                                     and saved_review_plan(app, args.review_plan).get("role") == "advanced_review")
+            if (args.role == "standard_review" and "standard_review_policy" in active
+                    and not standard_instead_plan):
                 if has_context:
                     require(args.review_target and args.review_cycle and args.review_plan,
                             "Contextual light review resolution requires --review-target, --review-cycle, and --review-plan.")
@@ -3505,12 +3517,13 @@ def execute(args):
                         "role": args.role, "selection_kind": "configured_candidates",
                         "configured_candidates": active["roles"]["standard_review"],
                         "contextual_cycle": None}
-            if args.role == "standard_review" and args.review_plan:
+            if args.role in ("standard_review", "advanced_review") and args.review_plan:
                 plan = saved_review_plan(app, args.review_plan)
-                require(plan.get("role") == "standard_review" and plan.get("selection") == active["selection"],
-                        "Standard reviewer resolution needs a current standard-review plan for the active selection.")
+                require((plan.get("role") == args.role or standard_instead_plan)
+                        and plan.get("selection") == active["selection"],
+                        "Reviewer resolution needs a current matching review plan for the active selection.")
                 require(args.review_target == plan.get("review_target") and not args.review_cycle,
-                        "Standard reviewer resolution must name the plan's exact target and no unsupported cycle.")
+                        "Reviewer resolution must name the plan's exact target and no unsupported cycle.")
                 require(review_freshness(config, plan)["status"] == "current",
                         "Review scope or profile selection is stale or unknown; create a fresh plan.")
                 return {**task_choice(config, args, resolve(active, args.role, args.slot)), "selection_kind": "review_plan",
@@ -3624,6 +3637,9 @@ def execute(args):
                         "Review target context and review-cycle context apply only to standard_review plans under claude-codex-light; retry applies only to supported saved review plans.")
                 choice = resolve(active, args.role, args.slot)
             choice = task_choice(config, args, choice)
+            task_review_override = ("operator_override" in choice and args.role.endswith("_review"))
+            if task_review_override and args.slot is None:
+                args.slot = 1
             require(args.role != "orchestrator" or choice["harness"] == "opencode",
                     "Fresh successor orchestration remains outside Model Preferences handoff authority.")
             task_bytes = Path(args.task_file).read_bytes()
@@ -3713,7 +3729,8 @@ def execute(args):
                 launch = {"id": launch_id, "choice": choice, "cwd": str(cwd), "created_at": now(),
                           "context_injector": adapter, "slot": args.slot,
                           "task_digest": task_digest, "status": "starting"}
-                if policy_review_role:
+                if policy_review_role or (task_review_override and not review_cycle):
+                    plan = saved_review_plan(app, args.review_plan)
                     launch["review_plan_binding"] = {
                         "plan_id": plan["id"], "purpose": plan["purpose"], "scope": plan["scope"],
                         "selection": plan["selection"], "role": plan["role"], "slot": args.slot,
@@ -4640,6 +4657,11 @@ def resume_launch(app, args):
                         and args.review_target == plan_binding.get("review_target")
                         and not args.review_cycle,
                         "Codex resume must name the launch's original review plan and target.")
+                plan = saved_review_plan(app, args.review_plan)
+                require(all(plan_binding.get(key) == plan.get(key) for key in
+                            ("purpose", "scope", "selection", "role", "review_target", "proposal_sha256"))
+                        and launch.get("slot") == plan_binding.get("slot"),
+                        "Recorded reviewer plan binding changed; use a fresh task dispatch.")
                 args.slot = plan_binding.get("slot")
             else:
                 require(not args.review_target and not args.review_cycle,
