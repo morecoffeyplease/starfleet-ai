@@ -1905,6 +1905,9 @@ class PreferencesTest(unittest.TestCase):
             self.call("resolve", "--role", "implementer", "--model-override", "", "--operator-authorization", "User")
         with self.assertRaisesRegex(mp.PreferenceError, "cannot be empty"):
             self.call("resolve", "--role", "implementer", "--effort-override", "", "--operator-authorization", "User")
+        for option in ("--model-override", "--effort-override", "--operator-authorization"):
+            with self.subTest(option=option), self.assertRaisesRegex(mp.PreferenceError, "exact reviewer slot"):
+                self.call("resolve", "--role", "standard_review", option, "")
 
     def test_override_reviewer_resume_keeps_exact_original_plan_and_target(self):
         self.activate("Codex-only")

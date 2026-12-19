@@ -3511,7 +3511,8 @@ def execute(args):
                 if args.slot is not None:
                     return {**task_choice(config, args, resolve(active, args.role, args.slot)),
                             "selection_kind": "configured_candidate", "slot": args.slot}
-                require(not (args.complex or args.model_override or args.effort_override or args.operator_authorization),
+                require(not args.complex and all(value is None for value in
+                        (args.model_override, args.effort_override, args.operator_authorization)),
                         "Select the exact reviewer slot before choosing a task override.")
                 return {"profile": active["profile"], "selection": active["selection"],
                         "role": args.role, "selection_kind": "configured_candidates",
