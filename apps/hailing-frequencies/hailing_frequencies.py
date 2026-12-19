@@ -66,12 +66,12 @@ class LockBusyError(ValueError):
     """A state operation already owns the monitor lock."""
 
 
-class InboxScanSaturatedError(ValueError):
-    """A native inbox reached the scan limit and cannot be evaluated safely."""
-
-
 class TargetInboxError(ValueError):
     """A native inbox lookup failed for one enrolled target."""
+
+
+class InboxScanSaturatedError(TargetInboxError):
+    """A native inbox reached the scan limit and cannot be evaluated safely."""
 
 
 class DeliveryHoldError(ValueError):
@@ -409,7 +409,7 @@ class Cmux:
         rows = self.rpc("agent.message.list", surface=target["surface"], limit=SCAN_LIMIT)["messages"]
         if len(rows) >= SCAN_LIMIT:
             raise InboxScanSaturatedError(
-                "Inbox scan saturated; no nudges sent. Reconcile native inboxes first.")
+                "Inbox scan saturated; target held. Reconcile its native inbox first.")
         return rows
 
     def native_process_snapshot(self, target):
