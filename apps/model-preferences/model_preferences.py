@@ -171,6 +171,10 @@ def example_config():
                       "standard_review": [sol_high], "advanced_review": [sol_high]},
     }
 
+    for name in ("Codex-only", "Claude-Codex", LIGHT_PROFILE):
+        profiles[name]["complex_implementer"] = choice("codex-sol", "high")
+    profiles["Claude-only"]["complex_implementer"] = choice("claude-sonnet", "high")
+
     def review_policy(complex_initial, skeptical):
         return {"version": REVIEW_POLICY_VERSION,
                 "complex_initial": [copy.deepcopy(choice) for choice in complex_initial],
@@ -254,7 +258,7 @@ def validate(config):
         else:
             require("provider_id" not in model, f"Only OpenCode models may define provider_id ({key}).")
     for name, profile in profiles.items():
-        metadata_keys = {key for key in ("standard_review_policy", "review_policy")
+        metadata_keys = {key for key in ("standard_review_policy", "review_policy", "complex_implementer")
                          if isinstance(profile, dict) and key in profile}
         expected_keys = set(ROLES) | metadata_keys
         require(isinstance(name, str) and name and isinstance(profile, dict) and set(profile) == expected_keys
@@ -307,6 +311,18 @@ def validate(config):
                         require(m["harness"] == "opencode" and entry["model"] == "local-qwen3.6-35b"
                                 and entry["effort"] == "max",
                                 f"{name}/{role} requires the exact local Qwen OpenCode model at max effort.")
+        if "complex_implementer" in profile:
+            entry = profile["complex_implementer"]
+            require(isinstance(entry, dict) and set(entry) == {"model", "effort"}
+                    and entry["model"] in models and entry["effort"] in models[entry["model"]]["efforts"],
+                    f"{name}/complex_implementer must use a configured model family and supported effort.")
+            model = models[entry["model"]]
+            require(entry["model"] in ("claude-sonnet", "codex-sol")
+                    and model["harness"] == ("claude" if entry["model"] == "claude-sonnet" else "codex"),
+                    f"{name}/complex_implementer must use Claude Sonnet or Codex Sol.")
+            if name in ("Codex-only", "Claude-only"):
+                require(model["harness"] == name.split("-")[0].lower(),
+                        f"{name}/complex_implementer must follow the profile's provider.")
         if "review_policy" in profile:
             policy = profile["review_policy"]
             require(name in REVIEW_POLICY_PROFILES,
@@ -369,6 +385,8 @@ def selection(config):
         roles[role] = resolved if group else resolved[0]
     result = {"profile": name, "roles": roles, "review_rules": config["review_rules"],
               "approval_authority": config["approval_authority"]}
+    if "complex_implementer" in profile:
+        result["roles"]["complex_implementer"] = resolve_policy_choice(config, name, profile["complex_implementer"])
     if "standard_review_policy" in profile:
         result["standard_review_policy"] = profile["standard_review_policy"]
     if "review_policy" in profile:
@@ -606,7 +624,7 @@ def capture_dispatch_owner(app):
 def optional_dispatch_owner(app, args):
     try:
         config = app.config()
-        choice = resolve(selection(config), args.role, args.slot)
+        choice = task_choice(config, args, resolve(selection(config), args.role, args.slot))
     except (PreferenceError, OSError, ValueError, TypeError, KeyError):
         return None
     if choice.get("harness") != "codex":
@@ -864,7 +882,7 @@ def policy_review_launches(app, plan):
                            "selection": plan.get("selection"), "role": plan.get("role"),
                            **choices[slot - 1]}
         require(all(binding.get(key) == value for key, value in expected.items())
-                and launch.get("choice") == expected_choice,
+                and choice_matches_default(launch.get("choice"), expected_choice),
                 "A review-plan launch record conflicts with its saved scope, purpose, selection, or proposal; inspect before continuing.")
         launches.append(launch)
     return sorted(launches, key=lambda item: (item.get("created_at", ""), item.get("id", ""))), "available"
@@ -1304,7 +1322,7 @@ def launch_for_link(app, target, cycle, slot, link):
     require(isinstance(launch, dict) and launch.get("id") == link["launch_id"] and
             membership == {"target_id": target["id"], "cycle_id": cycle["id"],
                            "plan_id": link["plan_id"], "slot": slot["number"]} and
-            launch.get("choice") == slot["choice"] and launch.get("slot") == slot["number"] and
+            choice_matches_default(launch.get("choice"), slot["choice"]) and launch.get("slot") == slot["number"] and
             isinstance(launch.get("task_digest"), str) and len(launch["task_digest"]) == 64,
             "Review cycle launch membership is missing or conflicting; inspect the target before continuing.")
     return launch
@@ -1582,7 +1600,7 @@ def make_light_review_plan(app, config, args, plan):
     return plan
 
 
-def reconcile_review_launch(app, target, cycle, slot, plan_id, task_digest):
+def reconcile_review_launch(app, target, cycle, slot, plan_id, task_digest, choice, retry_failed=False):
     links = [link for link in slot["launches"] if link["plan_id"] == plan_id]
     linked_ids = {link["launch_id"] for link in links}
     matches = []
@@ -1599,7 +1617,7 @@ def reconcile_review_launch(app, target, cycle, slot, plan_id, task_digest):
             "Multiple unlinked launches claim this target, cycle, plan, and slot; inspect before retrying.")
     if matches:
         launch = matches[0]
-        require(launch.get("choice") == slot["choice"] and launch.get("task_digest") == task_digest,
+        require(launch.get("choice") == choice and launch.get("task_digest") == task_digest,
                 "Unlinked review launch conflicts with the requested slot or task.")
         slot["launches"].append({"plan_id": plan_id, "launch_id": launch["id"]})
         save_target(app, target)
@@ -1609,6 +1627,10 @@ def reconcile_review_launch(app, target, cycle, slot, plan_id, task_digest):
     latest = launch_for_link(app, target, cycle, slot, links[-1])
     require(latest.get("task_digest") == task_digest,
             "This review slot already has a different task brief under the saved plan.")
+    require(latest.get("choice") == choice or (
+                retry_failed and latest.get("status") == "exited" and type(latest.get("exit_code")) is int
+                and latest["exit_code"] != 0 and "operator_override" in choice),
+            "This review slot already has a different task model choice under the saved plan.")
     if latest.get("status") != "exited" or type(latest.get("exit_code")) is not int:
         return latest
     if latest["exit_code"] == 0:
@@ -1912,6 +1934,7 @@ def parser():
     )
     preflight.add_argument("--role", choices=ROLES, required=True)
     preflight.add_argument("--slot", type=int, choices=(1, 2))
+    add_task_selection_arguments(preflight)
     preflight.add_argument("--cwd", required=True, help="Exact Git worktree root whose OpenCode config should be checked.")
     preflight.add_argument("--opencode-manifest", required=True, help="Private loopback OpenCode connection manifest.")
     preflight.add_argument("--require-plugin", action="append", default=[], metavar="ID",
@@ -1970,6 +1993,7 @@ def parser():
         s.add_argument("--review-target")
         s.add_argument("--review-cycle")
         s.add_argument("--review-plan")
+        add_task_selection_arguments(s)
         if name == "dispatch":
             s.add_argument("--cwd", required=True); s.add_argument("--task-file", required=True)
             s.add_argument("--retry-failed", action="store_true",
@@ -2029,6 +2053,77 @@ def parser():
         if name == "handoff-close":
             s.add_argument("--dependent-jobs-cleared", action="store_true", required=True)
     return p
+
+
+def add_task_selection_arguments(parser):
+    parser.add_argument("--complex", action="store_true",
+                        help="Use the configured complex implementer for an explicitly complex task.")
+    parser.add_argument("--model-override", metavar="FAMILY",
+                        help="Use this configured model family for this task only.")
+    parser.add_argument("--effort-override", metavar="EFFORT",
+                        help="Use this supported effort for this task only.")
+    parser.add_argument("--operator-authorization", metavar="EVIDENCE",
+                        help="Record the operator's explicit task-specific model or effort direction.")
+
+
+def task_choice(config, args, default):
+    family = getattr(args, "model_override", None)
+    effort = getattr(args, "effort_override", None)
+    authorization = getattr(args, "operator_authorization", None)
+    if getattr(args, "complex", False):
+        require(default["role"] == "implementer", "--complex applies only to implementer tasks.")
+        configured = selection(config)["roles"].get("complex_implementer")
+        require(configured is not None or family,
+                "No complex implementer configured; set a profile choice or record an operator model override.")
+        default = {**(replace_model(default, configured) if configured else default), "complexity": "complex"}
+    if family is None and effort is None:
+        require(authorization is None, "Operator authorization requires a task model or effort override.")
+        return default
+    require(isinstance(authorization, str) and authorization.strip(),
+            "A task override requires the operator's explicit --operator-authorization.")
+    family = family or default["family"]
+    model = config["models"].get(family)
+    require(model is not None, f"Unknown task override model family {family}; configure its exact model first.")
+    effort = effort or default["effort"]
+    require(effort in model["efforts"], f"Unsupported task override effort {effort} for {family}.")
+    effective = resolve_policy_choice(config, default["profile"], {"model": family, "effort": effort})
+    record = {"default": default, "effective": effective, "authority": config["approval_authority"]["label"],
+              "authorization": authorization.strip()}
+    return apply_recorded_override(default, record)
+
+
+def replace_model(choice, model):
+    context = {key: value for key, value in choice.items()
+               if key not in ("family", "harness", "model", "effort", "contributor_mode", "provider_id")}
+    return {**context, **model}
+
+
+def apply_recorded_override(default, record):
+    return {**replace_model(default, record["effective"]), "operator_override": record}
+
+
+def choice_matches_default(choice, default):
+    if choice == default:
+        return True
+    override = choice.get("operator_override") if isinstance(choice, dict) else None
+    return (isinstance(override, dict) and set(override) == {"default", "effective", "authority", "authorization"}
+            and override["default"] == default and isinstance(override["effective"], dict)
+            and set(override["effective"]) in (
+                {"family", "harness", "model", "effort", "contributor_mode"},
+                {"family", "harness", "model", "effort", "contributor_mode", "provider_id"})
+            and isinstance(override["authorization"], str) and bool(override["authorization"].strip())
+            and choice == apply_recorded_override(default, override))
+
+
+def recorded_default(config, launch):
+    choice = launch["choice"]
+    default = resolve(selection(config), choice["role"], launch.get("slot"))
+    if choice.get("complexity") == "complex":
+        configured = selection(config)["roles"].get("complex_implementer")
+        if configured is not None:
+            default = replace_model(default, configured)
+        default = {**default, "complexity": "complex"}
+    return default
 
 
 def resolve(snapshot, role, slot):
@@ -2164,7 +2259,7 @@ def opencode_preflight(app, args):
     try:
         active_selection = selection(config)
         profile = active_selection["profile"]
-        choice = resolve(active_selection, args.role, args.slot)
+        choice = task_choice(config, args, resolve(active_selection, args.role, args.slot))
     except PreferenceError:
         return _preflight_output(args, status="held", code="invalid_role_slot", profile=profile)
     if choice.get("harness") != "opencode":
@@ -3382,13 +3477,13 @@ def execute(args):
                     require(args.review_target and args.review_cycle,
                             "claude-codex-light complex initial resolution requires its exact --review-target and --review-cycle.")
                     target, cycle, plan, slot, choice = cycle_review_context(app, config, args)
-                    return {**choice, "selection_kind": "cycle", "review_target": target["id"],
+                    return {**task_choice(config, args, choice), "selection_kind": "cycle", "review_target": target["id"],
                             "review_cycle": cycle["id"], "review_plan": plan["id"],
                             "review_purpose": plan["purpose"], "slot": slot["number"]}
                 require(not args.review_cycle,
                         "Configured-purpose reviews outside a light initial cycle do not use a review-cycle ordinal.")
                 choice = resolve(active, args.role, args.slot)
-                return {**choice, "selection_kind": "review_plan", "review_plan": plan["id"],
+                return {**task_choice(config, args, choice), "selection_kind": "review_plan", "review_plan": plan["id"],
                         "review_purpose": plan["purpose"], "review_target": plan.get("review_target"),
                         "review_scope": plan["scope"], "proposal_sha256": plan.get("proposal_sha256"),
                         "approval_required": args.role == "skeptical_review",
@@ -3398,12 +3493,14 @@ def execute(args):
                     require(args.review_target and args.review_cycle and args.review_plan,
                             "Contextual light review resolution requires --review-target, --review-cycle, and --review-plan.")
                     target, cycle, plan, slot, choice = cycle_review_context(app, config, args)
-                    return {**choice, "selection_kind": "cycle", "review_target": target["id"],
+                    return {**task_choice(config, args, choice), "selection_kind": "cycle", "review_target": target["id"],
                             "review_cycle": cycle["id"], "review_plan": plan["id"],
                             "slot": slot["number"]}
                 if args.slot is not None:
-                    return {**resolve(active, args.role, args.slot),
+                    return {**task_choice(config, args, resolve(active, args.role, args.slot)),
                             "selection_kind": "configured_candidate", "slot": args.slot}
+                require(not (args.complex or args.model_override or args.effort_override or args.operator_authorization),
+                        "Select the exact reviewer slot before choosing a task override.")
                 return {"profile": active["profile"], "selection": active["selection"],
                         "role": args.role, "selection_kind": "configured_candidates",
                         "configured_candidates": active["roles"]["standard_review"],
@@ -3416,11 +3513,11 @@ def execute(args):
                         "Standard reviewer resolution must name the plan's exact target and no unsupported cycle.")
                 require(review_freshness(config, plan)["status"] == "current",
                         "Review scope or profile selection is stale or unknown; create a fresh plan.")
-                return {**resolve(active, args.role, args.slot), "selection_kind": "review_plan",
+                return {**task_choice(config, args, resolve(active, args.role, args.slot)), "selection_kind": "review_plan",
                         "review_plan": plan["id"], "review_target": plan.get("review_target"),
                         "review_purpose": plan.get("purpose"), "review_scope": plan["scope"]}
             require(not has_context, "Review target context applies only to standard reviews under claude-codex-light.")
-            return resolve(active, args.role, args.slot)
+            return task_choice(config, args, resolve(active, args.role, args.slot))
         elif command == "context":
             active = selection(config)
             result = {"active": active, "instruction": "Read saved preferences before new dispatches. Running tasks retain their recorded choice."}
@@ -3526,6 +3623,7 @@ def execute(args):
                         and (not args.review_target or args.review_plan),
                         "Review target context and review-cycle context apply only to standard_review plans under claude-codex-light; retry applies only to supported saved review plans.")
                 choice = resolve(active, args.role, args.slot)
+            choice = task_choice(config, args, choice)
             require(args.role != "orchestrator" or choice["harness"] == "opencode",
                     "Fresh successor orchestration remains outside Model Preferences handoff authority.")
             task_bytes = Path(args.task_file).read_bytes()
@@ -3543,7 +3641,7 @@ def execute(args):
                 task_digest = digest({"task_sha256": task_digest, "proposal_sha256": proposal["sha256"]})
             if review_cycle:
                 existing = reconcile_review_launch(app, target, cycle, review_slot,
-                                                   review_cycle["plan_id"], task_digest)
+                                                   review_cycle["plan_id"], task_digest, choice, args.retry_failed)
                 if args.retry_failed:
                     require(existing and existing.get("status") == "exited"
                             and type(existing.get("exit_code")) is int and existing["exit_code"] != 0,
@@ -3565,6 +3663,11 @@ def execute(args):
                     existing = slot_launches[-1]
                     require(existing.get("task_digest") == task_digest,
                             "This exact review-plan slot already has a different task or proposal; create a fresh plan.")
+                    require(existing.get("choice") == choice or (
+                                args.retry_failed and existing.get("status") == "exited"
+                                and type(existing.get("exit_code")) is int and existing["exit_code"] != 0
+                                and "operator_override" in choice),
+                            "This exact review-plan slot already has a different task model choice.")
                     if existing.get("status") != "exited" or type(existing.get("exit_code")) is not int:
                         raise PreferenceError(f"Review launch {existing['id']} is active or uncertain; inspect it before retrying.")
                     if existing["exit_code"] == 0 or not args.retry_failed:
@@ -3741,7 +3844,7 @@ def validate_review(app, config, args, choice, cwd):
                     "Complex initial reviewer does not match the saved light target cycle slot.")
         else:
             expected = resolve(active, choice["role"], getattr(args, "slot", None))
-        require(choice == expected,
+        require(choice_matches_default(choice, expected),
                 "Reviewer does not match the active profile's saved initial-complex policy.")
         return
     if plan["role"] == "advanced_review":
@@ -3756,7 +3859,7 @@ def validate_review(app, config, args, choice, cwd):
             require(args.review_target and args.review_cycle,
                     "claude-codex-light standard reviews require their exact target and cycle.")
             target, cycle, bound_plan, slot, contextual_choice = cycle_review_context(app, config, args, cwd)
-            require(bound_plan["id"] == plan["id"] and contextual_choice == choice
+            require(bound_plan["id"] == plan["id"] and choice_matches_default(choice, contextual_choice)
                     and getattr(args, "slot", None) == slot["number"],
                     "Resolved reviewer does not match the saved target, cycle, plan, and slot.")
             launch_id = getattr(args, "review_launch_id", None)
@@ -4365,7 +4468,7 @@ def resume_opencode_launch(app, args, brief):
             choice = launch["choice"]
             active = selection(config)
             require(choice.get("selection") == active["selection"] and
-                    resolve(active, choice["role"], launch.get("slot")) == choice,
+                    choice_matches_default(choice, recorded_default(config, launch)),
                     "Current profile choice conflicts with this OpenCode session; nothing sent.")
             require(connection.parent_task_id == launch.get("parent_task_id")
                     and connection.api_origin == launch.get("api_origin")
@@ -4543,7 +4646,7 @@ def resume_launch(app, args):
                         "This launch has no review-target membership.")
             active = selection(config)
             require(choice["selection"] == active["selection"], "Current profile instructions conflict with this launch; use a fresh dispatch or coordinate the profile first.")
-            require(resolve(active, choice["role"], launch.get("slot")) == choice, "Recorded role choice changed; nothing resumed.")
+            require(choice_matches_default(choice, recorded_default(config, launch)), "Recorded role choice changed; nothing resumed.")
             cwd = Path(launch["cwd"])
             require(cwd.is_dir() and str(cwd.resolve()) == launch["cwd"], "Original worktree is missing or moved.")
             validate_review(app, config, args, choice, cwd)

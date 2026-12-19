@@ -30,6 +30,7 @@ Use model-set to add a family or update its exact harness, provider slug, suppor
 
 Create a profile JSON whose role choices reference configured model family keys and supported effort values.
 Each profile must define orchestrator, implementer, researcher, standard_review and advanced_review.
+A profile may also define the optional `complex_implementer` choice.
 Review groups contain one reviewer or two independently configured reviewers.
 The four reserved Codex-only, Claude-only, Claude-Codex and claude-codex-light profiles can also define `review_policy` with exact `complex_initial` and `skeptical_proposal` reviewers.
 That policy is part of the active selection digest and never changes the other roles.
@@ -45,6 +46,32 @@ For a future-only model update, repeat `--exclude-orchestrator NAME` for each en
 The exclusions apply to notification retries and leave the enrollments in place.
 The command never changes running sessions or starts a handoff by itself.
 Use startup --expect-profile NAME to compare a session's stated intent with the saved active selection without activating it.
+
+## Select complex implementers and override a task
+
+Use the ordinary `implementer` choice for straightforward work.
+For a complex task involving a new design, shared contract, concurrent state, security boundary, or difficult repair, explicitly request the saved complex choice.
+The optional `complex_implementer` profile entry uses the same model-family and effort shape as `implementer`.
+Set it to `codex-sol` or `claude-sonnet` with a supported effort; the Codex-only and Claude-only profiles retain their respective provider boundaries.
+The tool uses the registry's exact verified model slug, so update the family with `model-set` when the provider publishes a newer model.
+Existing profiles without the optional entry keep their ordinary defaults and can be updated with `profile-put`.
+
+    model-preferences resolve --role implementer --complex
+    model-preferences dispatch --role implementer --complex --cwd /absolute/worktree --task-file /absolute/brief.md
+
+When the operator chooses a model or effort for one task, record the explicit directive with the launch instead of changing the global active profile.
+The override takes precedence over the ordinary or complex choice and can select a different configured provider.
+Use its exact configured family and supported effort.
+The default effort remains in effect unless the operator specifies another supported effort; if the requested model does not support the default, supply an effort explicitly.
+
+    model-preferences resolve --role implementer --model-override claude-sonnet --effort-override high --operator-authorization "Operator requested Sonnet high for this task"
+    model-preferences dispatch --role implementer --complex --model-override codex-sol --effort-override high --operator-authorization "Operator requested Sol high for this task" --cwd /absolute/worktree --task-file /absolute/brief.md
+
+The launch receipt records the default selection, effective exact model and authorization reference.
+This statement records the operator's actual instruction and does not authenticate a person or grant native permissions.
+Existing review plans, slot counts, scope and approval requirements still apply; when an operator authorizes a reviewer override, specify the exact slot and existing review plan when resolving and dispatching it.
+The override changes only that task's effective reviewer choice, leaving the frozen default and previous launch receipts intact.
+Existing running jobs and native sessions keep the original launch choice; a continuation of that launch retains its recorded choice.
 
 ## Human approval authority
 
