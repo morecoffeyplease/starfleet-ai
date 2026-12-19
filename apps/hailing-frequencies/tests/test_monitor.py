@@ -353,18 +353,55 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(self.app.scan(send=True)["targets"][0]["overdue"], 0)
         self.assertFalse(self.host.sent)
 
-    def test_saturation_fails_closed(self):
-        self.host.rows = [message(self.lane)] * hf.SCAN_LIMIT
-        with self.assertRaisesRegex(ValueError, "saturated"):
-            self.app.scan(send=True)
-        self.assertFalse(self.host.sent)
+    def test_saturation_holds_only_the_affected_target(self):
+        healthy = target("healthy")
+        self.config["targets"] = [self.lane, healthy]
+        self.save()
+        self.now = 1100
+        self.host.rows_by_surface[self.lane["surface"]] = [message(self.lane)] * hf.SCAN_LIMIT
+        self.host.rows_by_surface[healthy["surface"]] = [message(healthy)]
 
+        report = self.app.scan(send=True)
+
+        self.assertFalse(report["coverage_complete"])
+        self.assertEqual(report["target_errors"][0]["session"], self.lane["session"])
+        self.assertIn("saturated", report["target_errors"][0]["error"])
+        self.assertEqual(report["targets"][0]["inbox_status"], "incomplete")
+        self.assertEqual(report["targets"][0]["attempts"], [])
+        self.assertEqual(report["targets"][1]["attempts"][0]["outcome"], "submitted")
+        self.assertEqual([target["session"] for target, _ in self.host.sent], [healthy["session"]])
+        with closing(self.app.database()) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM attempts WHERE session=?",
+                                        (self.lane["session"],)).fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM acknowledgements WHERE session=?",
+                                        (self.lane["session"],)).fetchone()[0], 0)
+        self.assertFalse(service.health(self.directory, self.now)["healthy"])
+
+    def test_cmux_saturation_reports_incomplete_coverage(self):
         cmux = hf.Cmux()
         cmux.command = lambda *_args: {"messages": [message(self.lane)] * hf.SCAN_LIMIT}
         self.app.cmux = cmux
-        with self.assertRaisesRegex(ValueError, "saturated"):
-            self.app.scan(send=True)
-        self.assertFalse((self.directory / "last-scan.json").exists())
+        report = self.app.scan(send=True)
+        self.assertFalse(report["coverage_complete"])
+        self.assertEqual(report["targets"][0]["attempts"], [])
+        self.assertIn("saturated", report["target_errors"][0]["error"])
+
+    def test_saturation_during_delivery_recheck_holds_only_that_target(self):
+        healthy = target("healthy")
+        self.config["targets"] = [self.lane, healthy]
+        self.save()
+        self.now = 1100
+        self.host.rows_by_surface[self.lane["surface"]] = [message(self.lane)]
+        self.host.rows_by_surface[healthy["surface"]] = [message(healthy)]
+        self.host.message_failures[self.lane["surface"]] = hf.InboxScanSaturatedError("Inbox scan saturated")
+        self.host.message_failure_after[self.lane["surface"]] = 1
+
+        report = self.app.scan(send=True)
+
+        self.assertEqual(report["target_errors"][0]["stage"], "delivery_recheck")
+        self.assertEqual(report["targets"][0]["inbox_status"], "incomplete")
+        self.assertEqual(report["targets"][0]["attempts"][0]["outcome"], "held")
+        self.assertEqual([target["session"] for target, _ in self.host.sent], [healthy["session"]])
 
     def test_missing_first_target_keeps_healthy_delivery_and_recovers_health(self):
         missing = target("missing-first")

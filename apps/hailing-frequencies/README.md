@@ -301,7 +301,9 @@ Doctor checks the session, harness, surface, workspace, generation, send scope, 
 A known hold, an incomplete inbox for that session, or missing exact scan evidence blocks intended delivery.
 After updating the worker, allow it to complete a fresh scan before relying on the new exact-session evidence.
 Use `hailing-frequencies health` for the fleet-wide warning and `hailing-frequencies status` for the failed target rows.
-An actual scan failure, including inbox saturation, still blocks worker readiness.
+Inbox saturation holds the affected target and leaves the scan partially covered.
+Other independently covered targets can continue receiving nudges.
+A scan-wide failure still blocks worker readiness.
 Intended delivery is setup evidence; use the actual message or timer receipt to confirm delivery.
 The scan report's `inbox_status` describes inbox coverage, not prompt delivery or recipient acknowledgment.
 Notifications repeat at most hourly per unhealthy episode; recovery permits the next failure to notify again.
