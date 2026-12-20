@@ -1802,6 +1802,144 @@ class PreferencesTest(unittest.TestCase):
                                    "--task-file", str(brief), "--review-plan", plan["id"], "--approval", decision["id"])
             self.assertEqual(result["exit_code"], 0)
 
+    def test_complex_implementer_and_legacy_profile_defaults(self):
+        self.activate("Codex-only")
+        normal = self.call("resolve", "--role", "implementer")
+        complex_choice = self.call("resolve", "--role", "implementer", "--complex")
+        self.assertEqual(normal["family"], "codex-luna")
+        self.assertEqual(complex_choice["family"], "codex-sol")
+        self.assertEqual(complex_choice["complexity"], "complex")
+        self.assertEqual(complex_choice["selection"], normal["selection"])
+        self.activate("Claude-only")
+        self.assertEqual(self.call("resolve", "--role", "implementer", "--complex")["family"], "claude-sonnet")
+        config = self.app.config()
+        config["profiles"]["Claude-only"].pop("complex_implementer")
+        mp.write(self.app.config_path, config)
+        self.assertEqual(self.call("resolve", "--role", "implementer")["family"], "claude-haiku")
+        with self.assertRaisesRegex(mp.PreferenceError, "No complex implementer"):
+            self.call("resolve", "--role", "implementer", "--complex")
+        overridden = self.call("resolve", "--role", "implementer", "--complex", "--model-override",
+                               "codex-sol", "--operator-authorization", "User requested Sol")
+        self.assertEqual(overridden["family"], "codex-sol")
+        self.assertEqual(overridden["complexity"], "complex")
+
+    def test_task_override_precedence_and_profile_unchanged(self):
+        self.activate("Codex-only")
+        before = self.app.config_path.read_bytes()
+        complex_choice = self.call("resolve", "--role", "implementer", "--complex")
+        choice = self.call("resolve", "--role", "implementer", "--complex", "--model-override",
+                           "claude-sonnet", "--effort-override", "medium",
+                           "--operator-authorization", "User requested Sonnet medium for this task")
+        self.assertEqual((choice["family"], choice["harness"], choice["effort"]),
+                         ("claude-sonnet", "claude", "medium"))
+        self.assertEqual(choice["operator_override"]["default"], complex_choice)
+        self.assertEqual(choice["operator_override"]["authority"], "user")
+        self.assertEqual(choice["selection"], complex_choice["selection"])
+        self.assertEqual(self.app.config_path.read_bytes(), before)
+        self.assertEqual(self.call("resolve", "--role", "implementer")["family"], "codex-luna")
+        with self.assertRaisesRegex(mp.PreferenceError, "operator"):
+            self.call("resolve", "--role", "implementer", "--model-override", "claude-sonnet")
+        with self.assertRaisesRegex(mp.PreferenceError, "Unsupported task override effort"):
+            self.call("resolve", "--role", "researcher", "--effort-override", "invalid",
+                      "--operator-authorization", "User requested effort")
+        with self.assertRaisesRegex(mp.PreferenceError, "only to implementer"):
+            self.call("resolve", "--role", "researcher", "--complex")
+
+    def test_task_override_reaches_native_dispatch_and_receipt(self):
+        self.activate("Codex-only")
+        brief = self.root / "override-brief"; brief.write_text("Fixture complex task")
+        capture, env = self.fake_native_provider("codex")
+        options = ("--complex", "--model-override", "codex-astra", "--effort-override", "high",
+                   "--operator-authorization", "User chose Astra")
+        resolved = self.call("resolve", "--role", "implementer", *options)
+        dispatched = self.run_cli(env, "dispatch", "--role", "implementer", "--cwd", str(self.root),
+                                  "--task-file", str(brief), *options)
+        self.assertEqual(dispatched.returncode, 0, dispatched.stderr)
+        record = self.app.state(f"launches/{json.loads(dispatched.stdout)['launch']}", None)
+        self.assertEqual(record["choice"], resolved)
+        self.assertEqual(record["choice"]["family"], "codex-astra")
+        self.assertIn(resolved["model"], json.dumps(json.loads(capture.read_text())))
+        self.assertTrue(mp.choice_matches_default(record["choice"], mp.recorded_default(self.app.config(), record)))
+
+    def test_operator_review_override_preserves_cycle_membership_and_defaults(self):
+        self.activate("claude-codex-light")
+        repo = self.repo()
+        target = self.create_review_target(repo)["id"]
+        plan = self.light_plan(repo, target, "override-review")
+        cycle = self.target_state(target)["cycles"][0]
+        brief = self.root / "override-review.txt"; brief.write_text("Review fixture")
+        capture, env = self.fake_native_provider("codex")
+        options = ("--model-override", "codex-astra", "--effort-override", "high",
+                   "--operator-authorization", "User chose Astra for slot 1")
+        args = ("--role", "standard_review", "--slot", "1", "--review-plan", plan["id"],
+                "--review-target", target, "--review-cycle", cycle["id"])
+        resolved = self.call("resolve", *args, *options)
+        self.assertEqual(resolved["family"], "codex-astra")
+        dispatched = self.run_cli(env, "dispatch", *args, "--cwd", str(repo), "--task-file", str(brief), *options)
+        self.assertEqual(dispatched.returncode, 0, dispatched.stderr)
+        launch = self.app.state(f"launches/{json.loads(dispatched.stdout)['launch']}", None)
+        self.assertEqual(launch["choice"]["family"], "codex-astra")
+        saved_target = self.target_state(target)
+        self.assertEqual(saved_target["cycles"][0]["slots"][0]["choice"]["family"], "codex-sol")
+        summary = mp.cycle_summary(self.app, saved_target, saved_target["cycles"][0])
+        self.assertEqual(summary["slots"][0]["effective_choice"]["family"], "codex-astra")
+        self.dispatch_light_review(repo, target, cycle["id"], plan["id"], 2)
+        later = self.light_plan(repo, target, "later-review", cycle["id"])
+        self.assertEqual(later["purpose"], "later")
+        self.assertEqual(self.target_state(target)["cycles"][1]["slots"][0]["choice"]["family"], "codex-sol")
+
+    def test_operator_reviewer_override_resolution_matches_supported_plan_routes(self):
+        self.activate("claude-codex-light")
+        repo = self.repo()
+        plan = self.plan(repo, money=True)
+        override = ("--model-override", "codex-luna", "--effort-override", "medium",
+                    "--operator-authorization", "User requested Luna for this reviewer slot")
+        for role in ("advanced_review", "standard_review"):
+            with self.subTest(role=role):
+                preview = self.call("resolve", "--role", role, "--slot", "1",
+                                    "--review-plan", plan["id"], *override)
+                self.assertEqual(preview["family"], "codex-luna")
+                self.assertEqual(preview["review_plan"], plan["id"])
+                self.assertEqual(preview["role"], role)
+        with self.assertRaisesRegex(mp.PreferenceError, "cannot be empty"):
+            self.call("resolve", "--role", "implementer", "--model-override", "", "--operator-authorization", "User")
+        with self.assertRaisesRegex(mp.PreferenceError, "cannot be empty"):
+            self.call("resolve", "--role", "implementer", "--effort-override", "", "--operator-authorization", "User")
+        for option in ("--model-override", "--effort-override", "--operator-authorization"):
+            with self.subTest(option=option), self.assertRaisesRegex(mp.PreferenceError, "exact reviewer slot"):
+                self.call("resolve", "--role", "standard_review", option, "")
+
+    def test_override_reviewer_resume_keeps_exact_original_plan_and_target(self):
+        self.activate("Codex-only")
+        repo = self.repo()
+        target = self.create_review_target(repo)["id"]
+        plan = self.call("review-plan", "--cwd", str(repo), "--base", "HEAD", "--facts", str(self.facts()),
+                         "--target", target)
+        brief = self.root / "bound-review.txt"; brief.write_text("Review fixture")
+        capture, env = self.fake_native_provider("codex")
+        dispatch = self.run_cli(env, "dispatch", "--role", "standard_review", "--cwd", str(repo),
+                                "--task-file", str(brief), "--review-plan", plan["id"], "--review-target", target,
+                                "--model-override", "codex-luna", "--operator-authorization", "User requested Luna")
+        self.assertEqual(dispatch.returncode, 0, dispatch.stderr)
+        launch_id = json.loads(dispatch.stdout)["launch"]
+        record = self.app.state(f"launches/{launch_id}", None)
+        self.assertEqual(record["review_plan_binding"]["plan_id"], plan["id"])
+        self.assertEqual(record["review_plan_binding"]["review_target"], target)
+        self.assertEqual(record["review_plan_binding"]["slot"], 1)
+        session = str(uuid.uuid4())
+        mp.bind_native(self.app, launch_id, session)
+        continuation = self.root / "continue-review.txt"; continuation.write_text("Continue same scope")
+        other = self.call("review-plan", "--cwd", str(repo), "--base", "HEAD", "--facts", str(self.facts()),
+                          "--target", target)
+        denied = self.run_cli(env, "resume", launch_id, "--task-file", str(continuation),
+                              "--review-plan", other["id"], "--review-target", target)
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn("original review plan and target", denied.stderr)
+        resumed = self.run_cli(env, "resume", launch_id, "--task-file", str(continuation),
+                               "--review-plan", plan["id"], "--review-target", target)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertIn("gpt-6-luna", json.dumps(json.loads(capture.read_text())))
+
     def test_missing_harness_no_fallback(self):
         self.activate("Codex-only")
         choice = self.call("resolve", "--role", "implementer")
