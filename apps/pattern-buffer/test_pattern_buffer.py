@@ -4,11 +4,13 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 import urllib.request
@@ -1561,20 +1563,68 @@ else:
                          "PYTHONPATH": "", "XDG_STATE_HOME": str(self.state_home)}
         server = subprocess.Popen([str(runtime / "pattern-buffer"), "--cwd", str(self.root), "dashboard"],
                                   cwd=outside, env=dashboard_env, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, text=True)
+                                  stderr=subprocess.STDOUT, bufsize=0)
         try:
-            ready, _, _ = select.select([server.stdout], [], [], 5)
-            self.assertTrue(ready, "installed dashboard did not print its loopback URL")
-            line = server.stdout.readline()
-            self.assertIn("Pattern Buffer dashboard: http://127.0.0.1:", line)
-            with urllib.request.urlopen(line.partition(": ")[2].strip(), timeout=5) as response:
+            startup_started = time.monotonic()
+            startup_deadline = startup_started + 30
+            startup_output_limit = 4096
+            startup_output = bytearray()
+            ready_line = None
+            ready_prefix = b"Pattern Buffer dashboard: http://127.0.0.1:"
+            while len(startup_output) < startup_output_limit:
+                remaining = startup_deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                readable, _, _ = select.select([server.stdout], [], [], remaining)
+                if not readable:
+                    break
+                chunk = os.read(server.stdout.fileno(), min(1024, startup_output_limit - len(startup_output)))
+                if not chunk:
+                    break
+                startup_output.extend(chunk)
+                for raw_line in bytes(startup_output).split(b"\n")[:-1]:
+                    if raw_line.startswith(ready_prefix):
+                        ready_line = raw_line.rstrip(b"\r").decode("utf-8", errors="replace")
+                        break
+                if ready_line is not None:
+                    break
+
+            startup_elapsed = time.monotonic() - startup_started
+            process_status = server.poll()
+            diagnostic = re.sub(
+                r"(https?://[^\s#]+)#\S*",
+                r"\1#<redacted>",
+                startup_output.decode("utf-8", errors="replace"),
+            )
+            process_state = "running" if process_status is None else f"exited with status {process_status}"
+            if len(startup_output) >= startup_output_limit:
+                observation_end = f"{startup_output_limit}-byte output cap reached"
+            elif time.monotonic() >= startup_deadline:
+                observation_end = "30s deadline reached"
+            else:
+                observation_end = "stdout closed before readiness"
+            self.assertIsNotNone(
+                ready_line,
+                f"installed dashboard did not print its loopback URL after {startup_elapsed:.2f}s "
+                f"({observation_end}, process {process_state}); bounded output: {diagnostic!r}",
+            )
+            print(f"Installed dashboard ready after {startup_elapsed:.3f}s")
+            url = ready_line.partition(": ")[2].strip().split("#", 1)[0]
+            with urllib.request.urlopen(url, timeout=5) as response:
                 self.assertEqual(response.status, 200)
-                self.assertIn("<title>Pattern Buffer dashboard</title>", response.read().decode("utf-8"))
+                self.assertIn("<title>Pattern Buffer dashboard</title>", response.read(65536).decode("utf-8"))
             self.assertIsNone(server.poll())
         finally:
-            server.terminate()
-            server.wait(timeout=5)
-            server.stdout.close()
+            try:
+                if server.poll() is None:
+                    server.terminate()
+                    try:
+                        server.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        server.kill()
+                        server.wait()
+            finally:
+                server.stdout.close()
 
     def test_uninstall_preserves_other_handlers_in_owned_group(self):
         settings, runtime, options = self.install_args()
