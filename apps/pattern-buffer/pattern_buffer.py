@@ -818,7 +818,7 @@ def opencode_plugin_directory(runtime_dir=None):
     return runtime / "opencode-plugin"
 
 RUNTIME_HELPERS = ("checkpoint", "enrollment", "sessions", "reliability", "required_reads",
-                   "upstream_overlap", "session_effort")
+                   "upstream_overlap", "session_effort", "dashboard")
 
 
 def runtime_bundle_paths(script):
@@ -962,6 +962,7 @@ def prepare_install(args):
         "required_reads": bounded(auxiliary_source("required_reads"), 256 * 1024),
         "upstream_overlap": bounded(auxiliary_source("upstream_overlap"), 256 * 1024),
         "session_effort": bounded(auxiliary_source("session_effort"), 256 * 1024),
+        "dashboard": bounded(auxiliary_source("dashboard"), 256 * 1024),
     }
     launcher_template = sources["launcher_template"]
     runtime_binding = "RUNTIME_DIR = None"
@@ -3745,6 +3746,10 @@ def main():
     init.add_argument("--default-role", choices=ROLES)
     init.add_argument("--repo-profile-file",
                       help="select an external JSON profile bound to this checkout's exact origin")
+    dashboard = sub.add_parser("dashboard", help="open the private local Pattern Buffer editor")
+    dashboard.add_argument("--port", type=int, default=0,
+                           help="loopback HTTP port; zero selects an available port")
+    dashboard.add_argument("--config", help="absolute path to a JSON list of configured worktrees")
     cmd = sub.add_parser("dispatch", help="enroll an implementer worktree and launch its task on stdin")
     cmd.add_argument("--owner-worktree", required=True)
     cmd.add_argument("--harness", choices=("claude", "codex"), required=True)
@@ -4055,6 +4060,12 @@ def main():
         if args.command in ("install", "uninstall"):
             configure_hooks(args)
             return 0
+        if args.command == "dashboard":
+            if args.config:
+                return auxiliary("dashboard").serve(sys.modules[__name__], None, None,
+                                                     args.port, args.config)
+            root, gitdir = checkout(args.cwd)
+            return auxiliary("dashboard").serve(sys.modules[__name__], root, gitdir, args.port)
         root, gitdir = (retirement_checkout(args.cwd) if args.command == "enrollment-retire"
                         else checkout(args.cwd))
         config_path = gitdir / "context-injector" / "config.json"

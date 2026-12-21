@@ -102,6 +102,41 @@ See [the owner preparation and child reuse guidance](https://github.com/morecoff
 For repository-specific instructions, create and review an external JSON profile based on [the example](examples/repository-profile.json), then select it with `--repo-profile-file /absolute/path/to/profile.json`.
 `init` preserves an existing context file and never installs hooks.
 
+## Use the local dashboard
+
+Open the dashboard from an initialized worktree with `pattern-buffer --cwd /absolute/worktree dashboard`.
+Paste the printed one-time `127.0.0.1` URL into a browser on the same machine.
+For a single dashboard across several initialized worktrees, pass `--config /absolute/path/to/dashboard-instance.json`.
+The JSON file has schema version 1 and lists unique lowercase worktree IDs, nonempty labels of at most 160 UTF-8 bytes, and unique absolute canonical Git worktree roots.
+Each configured root must already have Pattern Buffer initialized.
+
+```json
+{
+  "schema_version": 1,
+  "worktrees": [
+    {"id": "primary", "label": "Primary worktree", "path": "/absolute/path/to/primary"},
+    {"id": "secondary", "label": "Secondary worktree", "path": "/absolute/path/to/secondary"}
+  ]
+}
+```
+
+The server binds only to loopback, consumes the URL key once, and uses a same-origin session cookie for the browser UI.
+The session selector lists only exact active orchestrator enrollments found in the configured worktrees and identifies each configured label, root and registered source path.
+Requests resolve worktree IDs through the startup allowlist and require the exact harness/session for session documents.
+The standing-context editor uses the existing session enrollment identity, production validator and registry lock when the owner explicitly publishes.
+The checkpoint editor is available only for an already configured checkpoint owner and publishes through the supported checkpoint lock and validator.
+Both editors reject stale revisions so a newer operator or checkpoint update remains intact.
+The template panel selects its owning configured worktree independently from the orchestrator session selector and shows registered labels and source paths.
+It stores configured template identities in the existing worktree config and template bytes in the Git-private `context-injector/templates` directory.
+Copying the shipped default creates a separately editable template owned by that worktree.
+Template preview and save use the production role renderer and UTF-8 byte budgets.
+The injection panel uses the production standing and task renderer, the same persisted runtime policy used by the selected session, current read-only required-read status, and any persisted recovery guidance that is already current.
+It labels required-read state unavailable when its registration or status cannot be read.
+It marks the full SessionStart checkpoint addendum event-dependent because inspection does not read native transcript provenance or run and record a hook event.
+Dashboard inspection makes no session, permission, hook, enrollment or checkpoint initialization changes.
+It makes no model calls and has no arbitrary-path input.
+Run `sh apps/pattern-buffer/test_dashboard_ui.sh` from the source checkout to open a disposable two-worktree fixture with distinct labels, session IDs, source paths and template sets in a browser.
+
 Check both role budgets and inspect the actual rendered context before relying on the hook:
 
 ```sh

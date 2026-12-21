@@ -78,6 +78,10 @@ class RetirementRequest:
     override_confirmed: bool
 
 
+class StaleDashboardRevision(ValueError):
+    """A dashboard edit no longer matches the registered session document."""
+
+
 def _now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds")
 
@@ -1000,6 +1004,60 @@ def enroll(root, gitdir, harness, session_id, source_file, role, validator, *,
         _write_session(root, harness, session_id, data)
         _write_registry(meta, registry)
         return _public(root, gitdir, enrollment_id, record, binding)
+
+
+def publish_dashboard_context(root, gitdir, harness, session_id, expected_enrollment_id,
+                              expected_revision, text, validator):
+    """Publish one validated editor value to the exact active enrollment it loaded."""
+    harness = _harness(harness)
+    session_id = _normalize_session(session_id, strict=True)
+    expected_enrollment_id = _enrollment_id(expected_enrollment_id)
+    if not isinstance(expected_revision, str) or not _DIGEST.fullmatch(expected_revision):
+        raise ValueError("standing context revision is invalid")
+    if not isinstance(text, str):
+        raise ValueError("standing context must be Markdown text")
+    try:
+        data = text.encode("utf-8")
+    except UnicodeError as error:
+        raise ValueError("standing context must be valid UTF-8") from error
+    if not data or b"\0" in data or len(data) > SESSION_FILE_LIMIT:
+        raise ValueError(f"standing context must contain nonempty Markdown no larger than {SESSION_FILE_LIMIT} bytes")
+
+    root, gitdir = _root_gitdir(root, gitdir)
+    identity = _identity(root, harness, session_id)
+    expected_path = _session_path(root, harness, session_id)
+    with _locked(root, gitdir, create=False) as (meta, registry):
+        if meta is None:
+            raise StaleDashboardRevision("standing context enrollment is no longer available; reload the dashboard")
+        record, current = _find_record(registry, harness, session_id)
+        if (record is None or current is None or current.get("state") != "active"
+                or record.get("active_identity") != identity or record.get("retirement") is not None):
+            raise StaleDashboardRevision("standing context owner is no longer active; reload the dashboard")
+        if record.get("enrollment_id") != expected_enrollment_id or current.get("role") != "orchestrator":
+            raise StaleDashboardRevision("standing context enrollment or orchestrator role changed; reload the dashboard")
+        if current.get("source_sha256") != expected_revision:
+            raise StaleDashboardRevision("standing context changed after it was opened; reload before publishing")
+        marker = _check_marker(meta, root, record["enrollment_id"], current, record)
+        if marker.get("retirement_receipt") is not None:
+            raise StaleDashboardRevision("standing context owner was retired; reload the dashboard")
+        old, observed_size, observed_digest = _read_reviewable_session(root, harness, session_id)
+        if old is None or observed_digest != expected_revision:
+            raise StaleDashboardRevision("registered standing context changed outside publication; reload and inspect it")
+        _validate(text, expected_path, current["role"], validator)
+        if observed_digest == _digest(data):
+            return _public(root, gitdir, record["enrollment_id"], record, current, marker)
+
+        current.update(source_sha256=_digest(data), source_bytes=len(data), updated_at=_now())
+        _append_event(record, "operator_dashboard_publish", identity=identity, role=current["role"],
+                      previous_sha256=expected_revision, source_sha256=current["source_sha256"],
+                      observed_previous_sha256=observed_digest, observed_previous_bytes=observed_size)
+        _check_registry_size(registry)
+        _write_session(root, harness, session_id, data)
+        _write_marker(meta, record["enrollment_id"], identity, "active", current["role"],
+                      current["source_sha256"], predecessor=current.get("predecessor"),
+                      successor=current.get("successor"))
+        _write_registry(meta, registry)
+        return _public(root, gitdir, record["enrollment_id"], record, current)
 
 
 def release(root, gitdir, enrollment_id, outgoing_harness, outgoing_session_id,
