@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import re
 import secrets
+import socketserver
 import threading
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -761,7 +762,14 @@ def serve(ci, root, gitdir, port=0, config_file=None):
             except (OSError, ValueError, TypeError, UnicodeError, KeyError) as error:
                 self._send_json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    class DashboardHTTPServer(ThreadingHTTPServer):
+        def server_bind(self):
+            # The numeric loopback address needs no reverse hostname lookup.
+            socketserver.TCPServer.server_bind(self)
+            self.server_name = self.server_address[0]
+            self.server_port = self.server_address[1]
+
+    server = DashboardHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True
     server.timeout = 1
     server.origin = f"http://127.0.0.1:{server.server_port}"

@@ -232,9 +232,26 @@ raise SystemExit("interruption target was not reached")'''
         self.assertFalse(transaction.journal.exists())
 
     def test_dashboard_state_accepts_queryless_request_and_rejects_malformed_query(self):
+        reverse_lookup_dir = self.base / "reverse-lookup-shim"
+        reverse_lookup_dir.mkdir()
+        reverse_lookup_marker = self.base / "reverse-lookup-marker"
+        (reverse_lookup_dir / "sitecustomize.py").write_text(
+            "import os\n"
+            "from pathlib import Path\n"
+            "import socket\n"
+            "marker = Path(os.environ['PB_REVERSE_LOOKUP_MARKER'])\n"
+            "marker.write_text('installed', encoding='ascii')\n"
+            "def fail_reverse_lookup(*args, **kwargs):\n"
+            "    marker.write_text('called', encoding='ascii')\n"
+            "    raise OSError('synthetic reverse lookup deliberately blocked')\n"
+            "socket.getfqdn = fail_reverse_lookup\n",
+            encoding="utf-8",
+        )
         process = subprocess.Popen(
             [sys.executable, str(SCRIPT), "--cwd", str(self.root), "dashboard", "--port", "0"],
-            env={**os.environ, "CODEX_THREAD_ID": "pilot", "CLAUDE_SESSION_ID": ""},
+            env={**os.environ, "CODEX_THREAD_ID": "pilot", "CLAUDE_SESSION_ID": "",
+                 "PYTHONPATH": str(reverse_lookup_dir),
+                 "PB_REVERSE_LOOKUP_MARKER": str(reverse_lookup_marker)},
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
         def stop_server():
@@ -245,6 +262,9 @@ raise SystemExit("interruption target was not reached")'''
 
         self.addCleanup(stop_server)
         line = process.stdout.readline()
+        self.assertTrue(reverse_lookup_marker.is_file(), "synthetic reverse lookup shim did not load")
+        self.assertEqual(reverse_lookup_marker.read_text(encoding="ascii"), "installed",
+                         "dashboard called the deliberately failing reverse lookup")
         self.assertIn("Pattern Buffer dashboard: http://127.0.0.1:", line)
         parts = urllib.parse.urlsplit(line.split(": ", 1)[1].strip())
         origin = f"{parts.scheme}://{parts.netloc}"
