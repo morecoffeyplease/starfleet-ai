@@ -25,9 +25,11 @@ git -C "$beta" -c user.name="Dashboard Fixture" -c user.email="dashboard@example
 export CODEX_THREAD_ID=fixture-alpha-session
 python3 "$app_dir/pattern_buffer.py" --cwd "$alpha" init --default-role orchestrator
 python3 "$app_dir/pattern_buffer.py" --cwd "$alpha" enrollment-initialize --harness codex --session "$CODEX_THREAD_ID"
+python3 "$app_dir/pattern_buffer.py" --cwd "$alpha" checkpoint-init --harness codex --session "$CODEX_THREAD_ID" --compact-at 95
 export CODEX_THREAD_ID=fixture-beta-session
 python3 "$app_dir/pattern_buffer.py" --cwd "$beta" init --default-role orchestrator
 python3 "$app_dir/pattern_buffer.py" --cwd "$beta" enrollment-initialize --harness codex --session "$CODEX_THREAD_ID"
+python3 "$app_dir/pattern_buffer.py" --cwd "$beta" checkpoint-init --harness codex --session "$CODEX_THREAD_ID" --compact-at 95
 
 python3 - "$app_dir" "$alpha" "$beta" "$config" <<'PY'
 import json

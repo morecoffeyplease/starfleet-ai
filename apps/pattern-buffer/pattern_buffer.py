@@ -30,6 +30,7 @@ HARNESS_CHOICES = ("claude", "codex", "opencode")
 _BINDING_UNSET = object()
 LIMIT = 8192
 FILE_LIMIT = 32768
+GUIDE_LIMIT = 64 * 1024
 HOOK_INPUT_LIMIT = 1024 * 1024
 TASK_LIMIT = 16384
 INJECTION_LIMIT = 24576
@@ -953,7 +954,7 @@ def prepare_install(args):
             raise ValueError(f"refusing to replace runtime helpers without an owned entrypoint: {script}")
     sources = {
         "core": bounded(Path(__file__).resolve(), 256 * 1024),
-        "guide": bounded(guide_source(), FILE_LIMIT),
+        "guide": bounded(guide_source(), GUIDE_LIMIT),
         "launcher_template": bounded(Path(__file__).resolve().with_name("pattern-buffer.template"), FILE_LIMIT),
         "checkpoint": bounded(checkpoint_source(), 256 * 1024),
         "enrollment": bounded(enrollment_source(), 256 * 1024),
@@ -1204,7 +1205,7 @@ def configure_opencode(args):
             for destination, source in copies.items():
                 if destination.is_symlink():
                     raise ValueError(f"OpenCode runtime file must not be a symlink: {destination}")
-                atomic(destination, bounded(source, FILE_LIMIT if source.name == "guide.md" else 256 * 1024))
+                atomic(destination, bounded(source, GUIDE_LIMIT if source.name == "guide.md" else 256 * 1024))
             if plugin_entry not in plugins:
                 data["plugins"] = [*plugins, plugin_entry]
         else:
@@ -4030,7 +4031,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "guide":
-            sys.stdout.write(bounded(guide_source(), FILE_LIMIT))
+            sys.stdout.write(bounded(guide_source(), GUIDE_LIMIT))
             return 0
         if args.command == "hook":
             hook(args.harness, checkpoints_enabled=not args.required_reads_only)

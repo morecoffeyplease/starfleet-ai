@@ -83,6 +83,259 @@ class DashboardTests(unittest.TestCase):
             finally:
                 error.close()
 
+    def crash_dashboard_save(self, kind, target, *, revision, text, enrollment_id=""):
+        child = r'''import os
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+import pattern_buffer as ci
+app, root, gitdir = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+kind, target, enrollment_id, revision, text = sys.argv[4:9]
+sessions = ci.auxiliary("sessions")
+original = sessions._atomic_write
+def interrupt_after_write(path, data):
+    result = original(path, data)
+    if Path(path) == Path(target):
+        os._exit(73)
+    return result
+sessions._atomic_write = interrupt_after_write
+if kind == "context":
+    validator = ci.context_validator(root, "codex", "pilot")
+    sessions.publish_dashboard_context(root, gitdir, "codex", "pilot", enrollment_id,
+                                       revision, text, validator)
+else:
+    ci.checkpoints().dashboard_publish(ci, root, gitdir, "codex", "pilot", revision, text)
+raise SystemExit("interruption target was not reached")'''
+        return subprocess.run(
+            [sys.executable, "-c", child, str(SCRIPT.parent), str(self.root), str(self.gitdir),
+             kind, str(target), enrollment_id, revision, text],
+            env={**os.environ, "CODEX_THREAD_ID": "pilot", "CLAUDE_SESSION_ID": ""},
+            capture_output=True, text=True, timeout=10)
+
+    def test_dashboard_context_exception_rolls_back_source_marker_and_registry(self):
+        snapshot = dashboard._context_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        source = Path(snapshot["owner"]["source"])
+        meta = sessions._meta_path(self.gitdir)
+        marker = sessions._marker_path(meta, "codex", "pilot")
+        registry = meta / "registry.json"
+        before = {path: path.read_bytes() for path in (source, marker, registry)}
+        journal = sessions._dashboard_context_publication(
+            meta, self.root, self.gitdir, snapshot["owner"]["enrollment_id"], "codex", "pilot").journal
+        original = sessions._atomic_write
+        failed = False
+
+        def fail_registry(path, data):
+            nonlocal failed
+            if Path(path) == registry and not failed:
+                failed = True
+                raise OSError("synthetic final metadata failure")
+            return original(path, data)
+
+        changed = snapshot["text"] + "\nDashboard exception rollback marker.\n"
+        with mock.patch.object(sessions, "_atomic_write", side_effect=fail_registry):
+            with self.assertRaisesRegex(OSError, "synthetic final metadata failure"):
+                sessions.publish_dashboard_context(
+                    self.root, self.gitdir, "codex", "pilot", snapshot["owner"]["enrollment_id"],
+                    snapshot["revision"], changed, ci.context_validator(self.root, "codex", "pilot"))
+        self.assertEqual({path: path.read_bytes() for path in before}, before)
+        self.assertFalse(journal.exists())
+
+    def test_dashboard_context_process_interruption_recovers_and_retries(self):
+        snapshot = dashboard._context_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        source = Path(snapshot["owner"]["source"])
+        meta = sessions._meta_path(self.gitdir)
+        marker = sessions._marker_path(meta, "codex", "pilot")
+        registry = meta / "registry.json"
+        before = {path: path.read_bytes() for path in (source, marker, registry)}
+        transaction = sessions._dashboard_context_publication(
+            meta, self.root, self.gitdir, snapshot["owner"]["enrollment_id"], "codex", "pilot")
+        changed = snapshot["text"] + "\nDashboard process interruption marker.\n"
+        interrupted = self.crash_dashboard_save("context", source, revision=snapshot["revision"],
+                                                text=changed, enrollment_id=snapshot["owner"]["enrollment_id"])
+        self.assertEqual(interrupted.returncode, 73, interrupted.stdout + interrupted.stderr)
+        self.assertTrue(transaction.journal.exists())
+        self.assertEqual(source.read_text(encoding="utf-8"), changed)
+
+        recovered = dashboard._context_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        self.assertEqual({path: path.read_bytes() for path in before}, before)
+        self.assertFalse(transaction.journal.exists())
+        saved = sessions.publish_dashboard_context(
+            self.root, self.gitdir, "codex", "pilot", recovered["owner"]["enrollment_id"],
+            recovered["revision"], changed, ci.context_validator(self.root, "codex", "pilot"))
+        self.assertEqual(Path(saved.path).read_text(encoding="utf-8"), changed)
+
+    def test_dashboard_context_recovery_refuses_an_unrelated_newer_source(self):
+        snapshot = dashboard._context_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        source = Path(snapshot["owner"]["source"])
+        meta = sessions._meta_path(self.gitdir)
+        marker = sessions._marker_path(meta, "codex", "pilot")
+        registry = meta / "registry.json"
+        before_marker, before_registry = marker.read_bytes(), registry.read_bytes()
+        transaction = sessions._dashboard_context_publication(
+            meta, self.root, self.gitdir, snapshot["owner"]["enrollment_id"], "codex", "pilot")
+        published = snapshot["text"] + "\nInterrupted dashboard source.\n"
+        interrupted = self.crash_dashboard_save("context", source, revision=snapshot["revision"],
+                                                text=published, enrollment_id=snapshot["owner"]["enrollment_id"])
+        self.assertEqual(interrupted.returncode, 73, interrupted.stdout + interrupted.stderr)
+        newer = snapshot["text"] + "\nExternal newer source.\n"
+        source.write_text(newer, encoding="utf-8")
+
+        with self.assertRaisesRegex(ValueError, "recovery refused.*changed outside the transaction"):
+            dashboard._context_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        self.assertEqual(source.read_text(encoding="utf-8"), newer)
+        self.assertEqual(marker.read_bytes(), before_marker)
+        self.assertEqual(registry.read_bytes(), before_registry)
+        self.assertTrue(transaction.journal.exists())
+
+    def test_checkpoint_exception_rolls_back_note_draft_and_state(self):
+        self.cli("checkpoint-init", "--harness", "codex", "--session", "pilot", "--compact-at", "95")
+        checkpoint_api = ci.checkpoints()
+        initial = checkpoint_api.dashboard_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        checkpoint_api.dashboard_publish(ci, self.root, self.gitdir, "codex", "pilot",
+                                          initial["revision"], CHECKPOINT)
+        snapshot = checkpoint_api.dashboard_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        state_path = checkpoint_api._state_path(self.gitdir, "codex", "pilot")
+        state = checkpoint_api._json(state_path, ci)
+        note, previous, draft = (Path(state[key]) for key in ("checkpoint_path", "previous_path", "draft_path"))
+        before = {path: path.read_bytes() if path.exists() else None
+                  for path in (state_path, note, previous, draft)}
+        transaction = checkpoint_api._dashboard_publication(
+            ci, self.root, self.gitdir, "codex", "pilot", state)
+        original = sessions._atomic_write
+        failed = False
+
+        def fail_state(path, data):
+            nonlocal failed
+            if Path(path) == state_path and not failed:
+                failed = True
+                raise OSError("synthetic final checkpoint metadata failure")
+            return original(path, data)
+
+        changed = CHECKPOINT.replace("Fixture is initialized.", "Rollback after state failure.")
+        with mock.patch.object(sessions, "_atomic_write", side_effect=fail_state):
+            with self.assertRaisesRegex(OSError, "synthetic final checkpoint metadata failure"):
+                checkpoint_api.dashboard_publish(
+                    ci, self.root, self.gitdir, "codex", "pilot", snapshot["revision"], changed)
+        after = {path: path.read_bytes() if path.exists() else None for path in before}
+        self.assertEqual(after, before)
+        self.assertFalse(transaction.journal.exists())
+
+    def test_checkpoint_process_interruption_recovers_and_retries(self):
+        self.cli("checkpoint-init", "--harness", "codex", "--session", "pilot", "--compact-at", "95")
+        checkpoint_api = ci.checkpoints()
+        initial = checkpoint_api.dashboard_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        checkpoint_api.dashboard_publish(ci, self.root, self.gitdir, "codex", "pilot",
+                                          initial["revision"], CHECKPOINT)
+        snapshot = checkpoint_api.dashboard_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        state_path = checkpoint_api._state_path(self.gitdir, "codex", "pilot")
+        state = checkpoint_api._json(state_path, ci)
+        note, previous, draft = (Path(state[key]) for key in ("checkpoint_path", "previous_path", "draft_path"))
+        before = {path: path.read_bytes() if path.exists() else None
+                  for path in (state_path, note, previous, draft)}
+        transaction = checkpoint_api._dashboard_publication(
+            ci, self.root, self.gitdir, "codex", "pilot", state)
+        changed = CHECKPOINT.replace("Fixture is initialized.", "Checkpoint interruption marker.")
+        interrupted = self.crash_dashboard_save("checkpoint", note, revision=snapshot["revision"], text=changed)
+        self.assertEqual(interrupted.returncode, 73, interrupted.stdout + interrupted.stderr)
+        self.assertTrue(transaction.journal.exists())
+        self.assertIn(b"Checkpoint interruption marker.", note.read_bytes())
+
+        recovered = checkpoint_api.dashboard_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        after = {path: path.read_bytes() if path.exists() else None for path in before}
+        self.assertEqual(after, before)
+        self.assertFalse(transaction.journal.exists())
+        self.assertEqual(recovered["published_text"], CHECKPOINT)
+        saved = checkpoint_api.dashboard_publish(
+            ci, self.root, self.gitdir, "codex", "pilot", recovered["revision"], changed)
+        self.assertEqual(saved["published_text"], changed)
+        self.assertEqual(checkpoint_api.dashboard_snapshot(ci, self.root, self.gitdir,
+                                                           "codex", "pilot")["published_text"], changed)
+
+    def test_checkpoint_process_interruption_after_final_state_keeps_confirmed_publication(self):
+        self.cli("checkpoint-init", "--harness", "codex", "--session", "pilot", "--compact-at", "95")
+        checkpoint_api = ci.checkpoints()
+        initial = checkpoint_api.dashboard_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        checkpoint_api.dashboard_publish(ci, self.root, self.gitdir, "codex", "pilot",
+                                          initial["revision"], CHECKPOINT)
+        snapshot = checkpoint_api.dashboard_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        state_path = checkpoint_api._state_path(self.gitdir, "codex", "pilot")
+        state = checkpoint_api._json(state_path, ci)
+        transaction = checkpoint_api._dashboard_publication(
+            ci, self.root, self.gitdir, "codex", "pilot", state)
+        changed = CHECKPOINT.replace("Fixture is initialized.", "Committed before dashboard restart.")
+        interrupted = self.crash_dashboard_save(
+            "checkpoint", state_path, revision=snapshot["revision"], text=changed)
+        self.assertEqual(interrupted.returncode, 73, interrupted.stdout + interrupted.stderr)
+        self.assertTrue(transaction.journal.exists())
+
+        recovered = checkpoint_api.dashboard_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        self.assertEqual(recovered["published_text"], changed)
+        self.assertEqual(recovered["text"], changed)
+        self.assertFalse(recovered["draft_pending"])
+        self.assertFalse(transaction.journal.exists())
+
+    def test_checkpoint_recovery_refuses_newer_published_note_without_overwriting(self):
+        self.cli("checkpoint-init", "--harness", "codex", "--session", "pilot", "--compact-at", "95")
+        checkpoint_api = ci.checkpoints()
+        initial = checkpoint_api.dashboard_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        checkpoint_api.dashboard_publish(ci, self.root, self.gitdir, "codex", "pilot",
+                                          initial["revision"], CHECKPOINT)
+        snapshot = checkpoint_api.dashboard_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        state_path = checkpoint_api._state_path(self.gitdir, "codex", "pilot")
+        state = checkpoint_api._json(state_path, ci)
+        note, previous, draft = (Path(state[key]) for key in ("checkpoint_path", "previous_path", "draft_path"))
+        transaction = checkpoint_api._dashboard_publication(
+            ci, self.root, self.gitdir, "codex", "pilot", state)
+        interrupted_text = CHECKPOINT.replace("Fixture is initialized.", "Interrupted dashboard save.")
+        interrupted = self.crash_dashboard_save(
+            "checkpoint", note, revision=snapshot["revision"], text=interrupted_text)
+        self.assertEqual(interrupted.returncode, 73, interrupted.stdout + interrupted.stderr)
+        self.assertTrue(transaction.journal.exists())
+
+        external_text = CHECKPOINT.replace("Fixture is initialized.", "Newer direct publication.")
+        external_note = checkpoint_api._published_note(external_text, state["identity"], "2026-12-20T00:00:00Z")
+        note.write_text(external_note, encoding="utf-8")
+        before_refusal = {path: path.read_bytes() if path.exists() else None
+                          for path in (state_path, note, previous, draft)}
+        with self.assertRaisesRegex(ValueError, "recovery refused.*changed outside the transaction"):
+            checkpoint_api.dashboard_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        self.assertEqual({path: path.read_bytes() if path.exists() else None
+                          for path in before_refusal}, before_refusal)
+        self.assertEqual(note.read_text(encoding="utf-8"), external_note)
+        self.assertTrue(transaction.journal.exists())
+
+    def test_checkpoint_recovery_preserves_newer_direct_draft_after_interruption(self):
+        self.cli("checkpoint-init", "--harness", "codex", "--session", "pilot", "--compact-at", "95")
+        checkpoint_api = ci.checkpoints()
+        initial = checkpoint_api.dashboard_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        checkpoint_api.dashboard_publish(ci, self.root, self.gitdir, "codex", "pilot",
+                                          initial["revision"], CHECKPOINT)
+        snapshot = checkpoint_api.dashboard_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        state_path = checkpoint_api._state_path(self.gitdir, "codex", "pilot")
+        state = checkpoint_api._json(state_path, ci)
+        note, draft = Path(state["checkpoint_path"]), Path(state["draft_path"])
+        transaction = checkpoint_api._dashboard_publication(
+            ci, self.root, self.gitdir, "codex", "pilot", state)
+        interrupted_text = CHECKPOINT.replace("Fixture is initialized.", "Interrupted publication.")
+        interrupted = self.crash_dashboard_save(
+            "checkpoint", note, revision=snapshot["revision"], text=interrupted_text)
+        self.assertEqual(interrupted.returncode, 73, interrupted.stdout + interrupted.stderr)
+        newer_draft = CHECKPOINT.replace("Fixture is initialized.", "Newer direct agent draft.")
+        draft.write_text(newer_draft, encoding="utf-8")
+
+        recovered = checkpoint_api.dashboard_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        self.assertEqual(recovered["published_text"], CHECKPOINT)
+        self.assertEqual(recovered["text"], newer_draft)
+        self.assertTrue(recovered["draft_pending"])
+        self.assertEqual(draft.read_text(encoding="utf-8"), newer_draft)
+        self.assertFalse(transaction.journal.exists())
+        with self.assertRaises(checkpoint_api.StaleDashboardRevision):
+            checkpoint_api.dashboard_publish(
+                ci, self.root, self.gitdir, "codex", "pilot", snapshot["revision"], interrupted_text)
+        saved = checkpoint_api.dashboard_publish(
+            ci, self.root, self.gitdir, "codex", "pilot", recovered["revision"], newer_draft)
+        self.assertEqual(saved["published_text"], newer_draft)
+
     def test_exact_orchestrator_selection_and_revision_protected_utf8_publish(self):
         sessions.enroll(self.root, self.gitdir, "codex", "worker",
                         self.root / ".context-injector" / "context.md", "implementer",
@@ -103,6 +356,11 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(budget["content_bytes"], len(expected_content.encode("utf-8")))
         self.assertEqual(budget["bytes_used"], budget["header_bytes"] + budget["content_bytes"])
         self.assertIn(ci.auxiliary_source("dashboard", SCRIPT), ci.runtime_bundle_paths(SCRIPT))
+        oversized_context = snapshot["text"] + "x" * (ci.FILE_LIMIT + 1)
+        refused_context = dashboard._context_preview(
+            ci, self.root, self.gitdir, "codex", "pilot", oversized_context)
+        self.assertFalse(refused_context["ok"])
+        self.assertIn("32768", refused_context["error"])
 
         changed = snapshot["text"].replace("# confirmation", "# confirmation\nRetain the café fixture.", 1)
         preview = dashboard._context_preview(ci, self.root, self.gitdir, "codex", "pilot", changed)
@@ -126,37 +384,288 @@ class DashboardTests(unittest.TestCase):
                 snapshot["revision"], CONTEXT, validator)
         self.assertEqual(Path(saved.path).read_text(), changed)
 
+    def test_guide_print_and_isolated_installs_accept_the_bounded_guide(self):
+        printed = subprocess.run([sys.executable, str(SCRIPT), "guide", "--print"],
+                                 env=os.environ, capture_output=True, text=True)
+        settings = self.base / "codex-settings.json"
+        settings.write_text("{}\n", encoding="utf-8")
+        runtime = self.base / "codex-runtime"
+        installed = subprocess.run(
+            [sys.executable, str(SCRIPT), "install", "--harness", "codex",
+             "--settings", str(settings), "--runtime-dir", str(runtime)],
+            env=os.environ, capture_output=True, text=True)
+        installed_print = subprocess.run([str(runtime / "pattern-buffer"), "guide", "--print"],
+                                         env=os.environ, capture_output=True, text=True)
+        opencode_settings = self.base / "opencode-settings.json"
+        opencode_settings.write_text("{}\n", encoding="utf-8")
+        opencode_runtime = self.base / "opencode-runtime"
+        opencode_installed = subprocess.run(
+            [sys.executable, str(SCRIPT), "install", "--harness", "opencode",
+             "--settings", str(opencode_settings), "--runtime-dir", str(opencode_runtime)],
+            env=os.environ, capture_output=True, text=True)
+        self.assertEqual((printed.returncode, installed.returncode, installed_print.returncode,
+                          opencode_installed.returncode), (0, 0, 0, 0),
+                         printed.stderr + installed.stderr + installed_print.stderr + opencode_installed.stderr)
+        self.assertEqual(printed.stdout, (Path(__file__).with_name("guide.md")).read_text())
+        self.assertEqual((runtime / "guide.md").read_text(), printed.stdout)
+        self.assertEqual(installed_print.stdout, printed.stdout)
+        self.assertEqual((opencode_runtime / "guide.md").read_text(), printed.stdout)
+        self.assertGreater(len(printed.stdout.encode("utf-8")), 32768)
+        self.assertLessEqual(len(printed.stdout.encode("utf-8")), 64 * 1024)
+
+    def test_checkpoint_feedback_reports_envelope_bytes_and_oversize(self):
+        initialized = json.loads(self.cli("checkpoint-init", "--harness", "codex", "--session", "pilot",
+                                          "--compact-at", "95").stdout)
+        checkpoint_api = ci.checkpoints()
+        snapshot = dashboard._checkpoint_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        preview = checkpoint_api.dashboard_preview(ci, self.root, self.gitdir, "codex", "pilot", CHECKPOINT)
+        self.assertTrue(preview["ok"], preview)
+        saved = checkpoint_api.dashboard_publish(
+            ci, self.root, self.gitdir, "codex", "pilot", snapshot["revision"], CHECKPOINT)
+        published = dashboard._checkpoint_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        note_path = Path(initialized["checkpoint_path"])
+        self.assertEqual(saved["note_bytes"], len(note_path.read_bytes()))
+        self.assertEqual(saved["note_limit_bytes"], checkpoint_api.NOTE_LIMIT)
+        self.assertEqual(saved["note_remaining_bytes"], checkpoint_api.NOTE_LIMIT - saved["note_bytes"])
+        self.assertEqual(preview["note_bytes"], saved["note_bytes"])
+        self.assertEqual(published["note_bytes"], saved["note_bytes"])
+        self.assertEqual(published["note_remaining_bytes"],
+                         published["note_limit_bytes"] - published["note_bytes"])
+
+        body_limit = checkpoint_api.NOTE_LIMIT
+        oversized_envelope = CHECKPOINT + "x" * (body_limit - len(CHECKPOINT.encode("utf-8")))
+        refused = checkpoint_api.dashboard_preview(
+            ci, self.root, self.gitdir, "codex", "pilot", oversized_envelope)
+        self.assertFalse(refused["ok"])
+        self.assertGreater(refused["note_bytes"], refused["note_limit_bytes"])
+        self.assertLess(refused["note_remaining_bytes"], 0)
+        self.assertIn("no larger than", refused["error"])
+
+    def test_invalid_readable_checkpoint_draft_stays_editable_with_reviewed_note(self):
+        initialized = json.loads(self.cli("checkpoint-init", "--harness", "codex", "--session", "pilot",
+                                          "--compact-at", "95").stdout)
+        checkpoint_api = ci.checkpoints()
+        snapshot = checkpoint_api.dashboard_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        checkpoint_api.dashboard_publish(ci, self.root, self.gitdir, "codex", "pilot",
+                                         snapshot["revision"], CHECKPOINT)
+        draft_path = Path(initialized["draft_path"])
+        invalid_draft = "Readable but invalid checkpoint draft.\n"
+        ci.atomic(draft_path, invalid_draft)
+
+        current = checkpoint_api.dashboard_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        self.assertTrue(current["initialized"])
+        self.assertEqual(current["text"], invalid_draft)
+        self.assertIn("checkpoint must begin with ## Current state", current["draft_error"])
+        self.assertEqual(current["published_text"], CHECKPOINT)
+        self.assertEqual(len(current["revision"]), 64)
+        self.assertEqual(Path(initialized["checkpoint_path"]).read_text().count(CHECKPOINT), 1)
+
+    def test_required_read_state_labels_compact_reset_as_event_dependent(self):
+        required_reads = ci.auxiliary("required_reads")
+        registered = mock.Mock(entries=[mock.Mock(name="engineering-guide")])
+        report = {"integrity_errors": [], "pending_read_count": 0}
+        with mock.patch.object(required_reads, "load_list", return_value=registered), \
+                mock.patch.object(required_reads, "status", return_value=report):
+            snapshot = dashboard._injection_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        self.assertEqual(snapshot["sections"]["required_reads"]["status"], "event_dependent")
+        self.assertFalse(snapshot["exact_current_state"])
+        self.assertIn("compaction resets required-read receipts",
+                      snapshot["sections"]["required_reads"]["detail"].casefold())
+
+    def test_registered_context_read_refuses_intermediate_symlink_redirect(self):
+        registered_path = Path(self.binding.path)
+        registered_parent = registered_path.parent
+        outside = self.base / "redirected-sessions"
+        outside.mkdir()
+        redirected = outside / registered_path.name
+        redirected.write_text(CONTEXT + "Outside marker that must not be returned.\n", encoding="utf-8")
+        registered_parent.rename(self.base / "original-sessions")
+        registered_parent.symlink_to(outside, target_is_directory=True)
+
+        try:
+            snapshot = dashboard._context_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        except ValueError as error:
+            self.assertIn("symlink", str(error).casefold())
+        else:
+            self.assertNotIn("Outside marker", snapshot["text"])
+
+    def test_template_copy_skips_occupied_unregistered_id_without_overwriting(self):
+        path = dashboard._template_path(self.gitdir, "retry-copy")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        occupied = b"Unregistered content must remain untouched.\n"
+        path.write_bytes(occupied)
+
+        copied = dashboard._template_copy_default(ci, self.root, self.gitdir, "Retry Copy")
+        self.assertEqual(copied["id"], "retry-copy-2")
+        self.assertEqual(path.read_bytes(), occupied)
+        self.assertEqual(dashboard._templates(ci.load(self.root, self.gitdir)[0]),
+                         [{"id": "retry-copy-2", "label": "Retry Copy"}])
+
+    def test_template_copy_skips_occupied_unregistered_symlink(self):
+        path = dashboard._template_path(self.gitdir, "retry-link")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        target = self.base / "protected-template.md"
+        target.write_text("Protected unregistered content.\n", encoding="utf-8")
+        path.symlink_to(target)
+
+        copied = dashboard._template_copy_default(ci, self.root, self.gitdir, "Retry Link")
+        self.assertEqual(copied["id"], "retry-link-2")
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(target.read_text(encoding="utf-8"), "Protected unregistered content.\n")
+
+    def test_preview_ui_uses_checkpoint_envelope_and_ignores_stale_editor_response(self):
+        node = r'''const fs = require("node:fs");
+const vm = require("node:vm");
+const assert = require("node:assert/strict");
+const page = fs.readFileSync(0, "utf8");
+const start = page.indexOf("<script nonce=");
+const bodyStart = page.indexOf(">", start) + 1;
+const end = page.indexOf("for(const button", bodyStart);
+if (start < 0 || end < 0) throw new Error("dashboard script was not found");
+const elements = new Map();
+const timers = [];
+const requests = [];
+function element(id) {
+  if (!elements.has(id)) elements.set(id, {value: "", textContent: "", className: "", disabled: false,
+    children: [], replaceChildren(...items) { this.children = [...items]; }, append(...items) { this.children.push(...items); }});
+  return elements.get(id);
+}
+const context = {
+  document: {getElementById: element, createElement() { return {textContent: "", className: ""}; }},
+  TextEncoder,
+  setTimeout(callback) { timers.push(callback); return timers.length; },
+  clearTimeout() {},
+  fetch(url, options) { return new Promise(resolve => requests.push({url, options, resolve})); },
+};
+vm.createContext(context);
+vm.runInContext(page.slice(bodyStart, end) + "\nglobalThis.__test = {loadOwner, saveCheckpoint, scheduleContextPreview, scheduleCheckpointPreview, scheduleTemplatePreview};", context);
+(async () => {
+element("owner").value = "alpha\ncodex\npilot";
+const loaded = context.__test.loadOwner();
+requests[0].resolve({ok: true, json: async () => ({
+  context: {owner: {enrollment_id: "enrollment", worktree_label: "Alpha", worktree: "/alpha", source: "/alpha/context"},
+    revision: "a".repeat(64), text: "initial context", source_matches_registry: true, budgets: {roles: {}}},
+  checkpoint: {initialized: true, revision: "b".repeat(64), text: "working draft", published_text: "reviewed note",
+    draft_pending: true, draft_error: null, note_warning: null, note_bytes: 412, note_limit_bytes: 8192,
+    note_remaining_bytes: 7780, note_budget_source: "draft", draft_bytes: 15},
+  injection: {owner: {worktree_id: "alpha", worktree_label: "Alpha", worktree: "/alpha", harness: "codex", session: "pilot"},
+    text: "", bytes: 0, injection_limit_bytes: 24576, exact_current_state: true, sections: {}}
+})});
+await loaded;
+assert.equal(element("checkpoint-published").textContent, "reviewed note");
+assert.match(element("checkpoint-publication-size").textContent, /412 \/ 8192 UTF-8 bytes, 7780 remaining/);
+const saving = context.__test.saveCheckpoint();
+element("checkpoint-editor").value = "newer checkpoint draft while save is pending";
+requests[1].resolve({ok: true, json: async () => ({saved: true, revision: "c".repeat(64), note_sha256: "d".repeat(64),
+  published_text: "submitted checkpoint draft", draft_pending: false, draft_error: null, draft_bytes: 43,
+  note_budget_source: "published", note_bytes: 500, note_limit_bytes: 8192, note_remaining_bytes: 7692})});
+await saving;
+assert.equal(element("checkpoint-published").textContent, "submitted checkpoint draft");
+assert.equal(element("checkpoint-editor").value, "newer checkpoint draft while save is pending");
+assert.match(element("checkpoint-note").textContent, /newer unpublished working changes/);
+assert.equal(element("owner").value, "alpha\ncodex\npilot");
+assert.match(element("checkpoint-publication-size").textContent, /500 \/ 8192 UTF-8 bytes, 7692 remaining/);
+element("context-editor").value = "old context";
+context.__test.scheduleContextPreview();
+const oldResponse = timers.shift()();
+element("context-editor").value = "new context";
+context.__test.scheduleContextPreview();
+const newResponse = timers.shift()();
+requests[3].resolve({ok: true, json: async () => ({ok: true, bytes: 11, budgets: {roles: {}}})});
+await newResponse;
+assert.match(element("context-status").textContent, /11 UTF-8 bytes/);
+requests[2].resolve({ok: true, json: async () => ({ok: true, bytes: 5, budgets: {roles: {}}})});
+await oldResponse;
+assert.match(element("context-status").textContent, /11 UTF-8 bytes/);
+element("checkpoint-editor").value = "checkpoint draft";
+context.__test.scheduleCheckpointPreview();
+const oldCheckpointResponse = timers.shift()();
+element("checkpoint-editor").value = "new checkpoint draft";
+context.__test.scheduleCheckpointPreview();
+const checkpointResponse = timers.shift()();
+requests[5].resolve({ok: true, json: async () => ({ok: true, note_bytes: 412,
+  note_limit_bytes: 8192, note_remaining_bytes: 7780})});
+await checkpointResponse;
+assert.match(element("checkpoint-publication-size").textContent, /412 \/ 8192 UTF-8 bytes, 7780 remaining/);
+requests[4].resolve({ok: false, json: async () => ({ok: false, error: "checkpoint must be Markdown no larger than 8192 bytes",
+  note_bytes: 8200, note_limit_bytes: 8192, note_remaining_bytes: -8})});
+await oldCheckpointResponse;
+assert.match(element("checkpoint-publication-size").textContent, /412 \/ 8192 UTF-8 bytes, 7780 remaining/);
+element("checkpoint-editor").value = "oversized checkpoint draft";
+context.__test.scheduleCheckpointPreview();
+const oversizedCheckpointResponse = timers.shift()();
+requests[6].resolve({ok: true, json: async () => ({ok: false, error: "checkpoint must be Markdown no larger than 8192 bytes",
+  note_bytes: 8200, note_limit_bytes: 8192, note_remaining_bytes: -8})});
+await oversizedCheckpointResponse;
+assert.match(element("checkpoint-publication-size").textContent, /8200 \/ 8192 UTF-8 bytes, -8 remaining/);
+assert.match(element("checkpoint-status").textContent, /no larger than 8192 bytes/);
+element("template-worktree").value = "alpha";
+element("template").value = "default-copy";
+element("template-editor").value = "old template";
+context.__test.scheduleTemplatePreview();
+const oldTemplateResponse = timers.shift()();
+element("template-editor").value = "new template";
+context.__test.scheduleTemplatePreview();
+const newTemplateResponse = timers.shift()();
+requests[8].resolve({ok: true, json: async () => ({ok: true, bytes: 12, budgets: {roles: {}}})});
+await newTemplateResponse;
+assert.match(element("template-status").textContent, /12 UTF-8 bytes/);
+requests[7].resolve({ok: true, json: async () => ({ok: true, bytes: 5, budgets: {roles: {}}})});
+await oldTemplateResponse;
+assert.match(element("template-status").textContent, /12 UTF-8 bytes/);
+})().catch(error => { console.error(error); process.exitCode = 1; });'''
+        result = subprocess.run(["node", "-e", node], input=dashboard._page("dashboard-test"),
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_checkpoint_publish_is_explicit_validated_and_revision_protected(self):
         initialized = json.loads(self.cli("checkpoint-init", "--harness", "codex", "--session", "pilot",
                                           "--compact-at", "95").stdout)
         snapshot = dashboard._checkpoint_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
         self.assertTrue(snapshot["initialized"])
-        note_path = Path(initialized["draft_path"])
-        original = note_path.read_bytes()
+        draft_path = Path(initialized["draft_path"])
+        original = draft_path.read_bytes()
         preview = ci.checkpoints().dashboard_preview(ci, self.root, self.gitdir, "codex", "pilot", CHECKPOINT)
         self.assertTrue(preview["ok"], preview)
-        self.assertEqual(note_path.read_bytes(), original)
+        self.assertEqual(draft_path.read_bytes(), original)
         saved = ci.checkpoints().dashboard_publish(
             ci, self.root, self.gitdir, "codex", "pilot", snapshot["revision"], CHECKPOINT)
-        self.assertEqual(note_path.read_text(), CHECKPOINT)
+        self.assertEqual(draft_path.read_text(), CHECKPOINT)
         published = ci.checkpoints().dashboard_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
         generated = ci.checkpoints()._published_note(
             CHECKPOINT, ci.checkpoints()._identity(self.root, self.gitdir, "codex", "pilot"),
             published["published_at"])
         self.assertEqual(published["note_bytes"], len(generated.encode("utf-8")))
+        state_path = ci.checkpoints()._state_path(self.gitdir, "codex", "pilot")
+        state = ci.checkpoints()._json(state_path, ci)
+        publication_path = Path(state["checkpoint_path"])
+        transaction = ci.checkpoints()._dashboard_publication(
+            ci, self.root, self.gitdir, "codex", "pilot", state)
+        before_invalid = {path: path.read_bytes() if path.exists() else None
+                          for path in (state_path, publication_path, Path(state["previous_path"]), draft_path)}
         with self.assertRaises(ValueError):
             ci.checkpoints().dashboard_publish(
                 ci, self.root, self.gitdir, "codex", "pilot", saved["revision"], "invalid note")
-        self.assertEqual(note_path.read_text(), CHECKPOINT)
-        ci.atomic(note_path, CHECKPOINT + "\nNewer working draft.\n")
+        self.assertEqual({path: path.read_bytes() if path.exists() else None for path in before_invalid}, before_invalid)
+        self.assertFalse(transaction.journal.exists())
+        ci.atomic(draft_path, CHECKPOINT + "\nNewer working draft.\n")
+        before_stale = {path: path.read_bytes() if path.exists() else None
+                        for path in (state_path, publication_path, Path(state["previous_path"]), draft_path)}
         checkpoint_api = ci.checkpoints()
         with self.assertRaises(checkpoint_api.StaleDashboardRevision):
             checkpoint_api.dashboard_publish(
                 ci, self.root, self.gitdir, "codex", "pilot", saved["revision"], CHECKPOINT)
-        self.assertIn("Newer working draft", note_path.read_text())
+        self.assertEqual({path: path.read_bytes() if path.exists() else None for path in before_stale}, before_stale)
+        self.assertFalse(transaction.journal.exists())
+        current = checkpoint_api.dashboard_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
         too_large = CHECKPOINT + "x" * (ci.checkpoints().NOTE_LIMIT + 10)
         refused = ci.checkpoints().dashboard_preview(ci, self.root, self.gitdir, "codex", "pilot", too_large)
         self.assertFalse(refused["ok"])
+        with self.assertRaisesRegex(ValueError, "no larger than"):
+            checkpoint_api.dashboard_publish(
+                ci, self.root, self.gitdir, "codex", "pilot", current["revision"], too_large)
+        self.assertEqual({path: path.read_bytes() if path.exists() else None for path in before_stale}, before_stale)
+        self.assertFalse(transaction.journal.exists())
 
     def test_template_copy_save_conflict_refusal_safe_paths_and_instance_isolation(self):
         copied = dashboard._template_copy_default(ci, self.root, self.gitdir, "Fixture Default")
@@ -293,8 +802,9 @@ class DashboardTests(unittest.TestCase):
         alpha_template = dashboard._template_copy_default(ci, roots["alpha"], alpha_gitdir, "Alpha Template")
         dashboard._template_copy_default(ci, roots["alpha"], alpha_gitdir, "Alpha Extra")
         beta_template = dashboard._template_copy_default(ci, roots["beta"], beta_gitdir, "Beta Template")
-        self.cli("checkpoint-init", "--harness", "codex", "--session", "shared-owner",
-                 "--compact-at", "95", root=roots["alpha"], owner_session="shared-owner")
+        for root in roots.values():
+            self.cli("checkpoint-init", "--harness", "codex", "--session", "shared-owner",
+                     "--compact-at", "95", root=root, owner_session="shared-owner")
 
         config_path = self.base / "dashboard-instance.json"
         config_path.write_text(json.dumps({"schema_version": 1, "worktrees": [
@@ -356,12 +866,17 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("Alpha owner context", alpha["context"]["text"])
         self.assertIn("Beta owner context", beta["context"]["text"])
         self.assertNotIn("Beta owner context", alpha["context"]["text"])
-        self.assertTrue(alpha["checkpoint"]["initialized"])
-        self.assertFalse(beta["checkpoint"]["initialized"])
         self.assertEqual(alpha["context"]["owner"]["source"],
                          str(roots["alpha"] / ".context-injector/sessions/codex-shared-owner.md"))
         self.assertEqual(beta["context"]["owner"]["source"],
                          str(roots["beta"] / ".context-injector/sessions/codex-shared-owner.md"))
+        self.assertTrue(alpha["checkpoint"]["initialized"])
+        self.assertTrue(beta["checkpoint"]["initialized"])
+        for owner in (alpha, beta):
+            checkpoint = owner["checkpoint"]
+            self.assertEqual(checkpoint["note_limit_bytes"], ci.checkpoints().NOTE_LIMIT)
+            self.assertEqual(checkpoint["note_remaining_bytes"],
+                             checkpoint["note_limit_bytes"] - checkpoint["note_bytes"])
         self.assertEqual(alpha["injection"]["owner"]["worktree_label"], "Alpha instance")
         self.assertEqual(beta["injection"]["owner"]["worktree_label"], "Beta instance")
         for worktree_id, owner in (("alpha", alpha), ("beta", beta)):
