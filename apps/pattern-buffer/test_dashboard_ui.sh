@@ -8,6 +8,7 @@ alpha="$fixture/alpha-worktree"
 beta="$fixture/beta-worktree"
 config="$fixture/dashboard-instance.json"
 export XDG_STATE_HOME="$fixture/state"
+export CMUX_AGENT_LAUNCH_KIND=codex
 export CLAUDE_SESSION_ID=
 
 cleanup() {

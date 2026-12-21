@@ -4,12 +4,14 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import select
 import shlex
 import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+import urllib.request
 from unittest import mock
 
 import pattern_buffer_reliability as reliability
@@ -1438,6 +1440,8 @@ else:
         launcher_source.write_bytes(SCRIPT.with_name("pattern-buffer").read_bytes())
         launcher_template = package / "pattern-buffer.template"
         launcher_template.write_bytes(SCRIPT.with_name("pattern-buffer.template").read_bytes())
+        dashboard_support = package / "pattern_buffer_dashboard.py"
+        dashboard_support.write_bytes(SCRIPT.with_name("pattern_buffer_dashboard.py").read_bytes())
         companion = package / "pattern_buffer_checkpoint.py"
         companion.write_bytes(SCRIPT.with_name("pattern_buffer_checkpoint.py").read_bytes())
         enrollment_support = package / "pattern_buffer_enrollment.py"
@@ -1452,6 +1456,18 @@ else:
         upstream_overlap_support.write_bytes(SCRIPT.with_name("pattern_buffer_upstream_overlap.py").read_bytes())
         session_effort_support = package / "pattern_buffer_session_effort.py"
         session_effort_support.write_bytes(SCRIPT.with_name("pattern_buffer_session_effort.py").read_bytes())
+        guide.write_bytes(b"x" * (64 * 1024 + 1))
+        oversized_settings = self.root.parent / "oversized guide settings.json"
+        oversized_runtime = self.root.parent / "oversized guide runtime"
+        rejected = subprocess.run([
+            sys.executable, str(source), "install", "--harness", "codex",
+            "--settings", str(oversized_settings), "--runtime-dir", str(oversized_runtime),
+        ], capture_output=True, text=True)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("file exceeds 65536 bytes", rejected.stderr)
+        self.assertFalse(oversized_settings.exists())
+        self.assertFalse(oversized_runtime.exists())
+        guide.write_bytes(GUIDE.read_bytes())
         result = subprocess.run([sys.executable, str(source), "install", *options,
                                  "--runtime-dir", str(runtime)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1462,6 +1478,7 @@ else:
         guide.unlink()
         launcher_source.unlink()
         launcher_template.unlink()
+        dashboard_support.unlink()
         companion.unlink()
         enrollment_support.unlink()
         session_support.unlink()
@@ -1538,6 +1555,26 @@ else:
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Track ownership", self.content(result))
         self.assertIn("Checkpoint:", self.content(result))
+
+        self.assertTrue((runtime / "pattern_buffer_dashboard.py").is_file())
+        dashboard_env = {**os.environ, "HOME": str(self.root.parent),
+                         "PYTHONPATH": "", "XDG_STATE_HOME": str(self.state_home)}
+        server = subprocess.Popen([str(runtime / "pattern-buffer"), "--cwd", str(self.root), "dashboard"],
+                                  cwd=outside, env=dashboard_env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True)
+        try:
+            ready, _, _ = select.select([server.stdout], [], [], 5)
+            self.assertTrue(ready, "installed dashboard did not print its loopback URL")
+            line = server.stdout.readline()
+            self.assertIn("Pattern Buffer dashboard: http://127.0.0.1:", line)
+            with urllib.request.urlopen(line.partition(": ")[2].strip(), timeout=5) as response:
+                self.assertEqual(response.status, 200)
+                self.assertIn("<title>Pattern Buffer dashboard</title>", response.read().decode("utf-8"))
+            self.assertIsNone(server.poll())
+        finally:
+            server.terminate()
+            server.wait(timeout=5)
+            server.stdout.close()
 
     def test_uninstall_preserves_other_handlers_in_owned_group(self):
         settings, runtime, options = self.install_args()

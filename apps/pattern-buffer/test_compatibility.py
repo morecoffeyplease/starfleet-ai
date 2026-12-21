@@ -51,10 +51,11 @@ class RenameCompatibilityTests(unittest.TestCase):
                 "context_injector_codex_reliability.py", "pattern_buffer_codex_reliability.py",
                 "context_injector_codex_required_reads.py", "pattern_buffer_codex_required_reads.py",
                 "context_injector_codex_upstream_overlap.py", "pattern_buffer_codex_upstream_overlap.py",
-
                 "context_injector_codex_session_effort.py", "pattern_buffer_codex_session_effort.py")]
             for path in owned:
                 path.write_bytes(path.read_bytes() + b"\n# controlled older runtime\n")
+            for name in ("context_injector_codex_dashboard.py", "pattern_buffer_codex_dashboard.py"):
+                (runtime / name).unlink()
             old_codex_settings = codex_settings.read_bytes()
 
             second = subprocess.run([sys.executable, str(CURRENT_CLI), "install", "--harness", "claude",
@@ -76,6 +77,8 @@ class RenameCompatibilityTests(unittest.TestCase):
                 "pattern_buffer_codex_required_reads.py": CURRENT_CLI.with_name("pattern_buffer_required_reads.py"),
                 "context_injector_codex_upstream_overlap.py": CURRENT_CLI.with_name("pattern_buffer_upstream_overlap.py"),
                 "pattern_buffer_codex_upstream_overlap.py": CURRENT_CLI.with_name("pattern_buffer_upstream_overlap.py"),
+                "context_injector_codex_dashboard.py": CURRENT_CLI.with_name("pattern_buffer_dashboard.py"),
+                "pattern_buffer_codex_dashboard.py": CURRENT_CLI.with_name("pattern_buffer_dashboard.py"),
                 "context_injector_codex_session_effort.py": CURRENT_CLI.with_name("pattern_buffer_session_effort.py"),
                 "pattern_buffer_codex_session_effort.py": CURRENT_CLI.with_name("pattern_buffer_session_effort.py"),
             }
@@ -102,8 +105,10 @@ class RenameCompatibilityTests(unittest.TestCase):
                 path.unlink()
             for name in ("context_injector_codex_sessions.py", "context_injector_codex_reliability.py",
                          "context_injector_codex_required_reads.py", "context_injector_codex_upstream_overlap.py",
-                         "context_injector_codex_session_effort.py"):
+                         "context_injector_codex_dashboard.py", "context_injector_codex_session_effort.py"):
                 (runtime / name).unlink()
+            self.assertFalse((runtime / "context_injector_codex_dashboard.py").exists())
+            self.assertFalse((runtime / "pattern_buffer_codex_dashboard.py").exists())
             checkpoint = runtime / "context_injector_codex_checkpoint.py"
             checkpoint.write_text(checkpoint.read_text().replace(
                 "Checkpoint support for Pattern Buffer.", "Checkpoint support for Context Injector."))
@@ -133,6 +138,8 @@ class RenameCompatibilityTests(unittest.TestCase):
                 "pattern_buffer_codex_required_reads.py": CURRENT_CLI.with_name("pattern_buffer_required_reads.py"),
                 "context_injector_codex_upstream_overlap.py": CURRENT_CLI.with_name("pattern_buffer_upstream_overlap.py"),
                 "pattern_buffer_codex_upstream_overlap.py": CURRENT_CLI.with_name("pattern_buffer_upstream_overlap.py"),
+                "context_injector_codex_dashboard.py": CURRENT_CLI.with_name("pattern_buffer_dashboard.py"),
+                "pattern_buffer_codex_dashboard.py": CURRENT_CLI.with_name("pattern_buffer_dashboard.py"),
                 "context_injector_codex_session_effort.py": CURRENT_CLI.with_name("pattern_buffer_session_effort.py"),
                 "pattern_buffer_codex_session_effort.py": CURRENT_CLI.with_name("pattern_buffer_session_effort.py"),
             }

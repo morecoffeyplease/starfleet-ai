@@ -258,7 +258,7 @@ class EnrollmentRetirementTests(unittest.TestCase):
         self.assertIn("Runtime:", upgraded.stdout)
         self.assertLessEqual(installed.stat().st_size, 256 * 1024)
         self.assertLessEqual((runtime / "pattern_buffer_sessions.py").stat().st_size, 256 * 1024)
-        self.assertLessEqual((runtime / "guide.md").stat().st_size, 32 * 1024)
+        self.assertLessEqual((runtime / "guide.md").stat().st_size, 64 * 1024)
 
         visible = run(installed, "--help")
         self.assertIn("enrollment-retire", visible.stdout)

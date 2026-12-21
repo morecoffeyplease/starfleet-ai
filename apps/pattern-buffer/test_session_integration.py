@@ -29,7 +29,7 @@ class SessionIntegrationTests(unittest.TestCase):
         self.other = str(uuid.uuid4())
         self.env = {**os.environ, "HOME": str(self.home), "XDG_STATE_HOME": str(self.state_home),
                     "CODEX_THREAD_ID": self.session, "CMUX_AGENT_LAUNCH_KIND": "codex",
-                    "CMUX_SURFACE_ID": str(uuid.uuid4())}
+                    "CMUX_SURFACE_ID": str(uuid.uuid4()), "CODEX_HOME": str(self.home / ".codex")}
         for command in (("init", "-q"), ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                                          "commit", "--allow-empty", "-qm", "Fixture")):
             subprocess.run(["git", "-C", str(self.root), *command], check=True, capture_output=True)

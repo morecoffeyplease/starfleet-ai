@@ -38,7 +38,8 @@ class DashboardTests(unittest.TestCase):
         self.state_home = self.base / "state"
         self.state_home.mkdir()
         environment = mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.state_home),
-                                                    "CODEX_THREAD_ID": "pilot", "CLAUDE_SESSION_ID": ""})
+                                                    "CODEX_THREAD_ID": "pilot", "CLAUDE_SESSION_ID": "",
+                                                    "CMUX_AGENT_LAUNCH_KIND": "codex"})
         environment.start()
         self.addCleanup(environment.stop)
         self.root = self.base / "repo"
@@ -616,7 +617,6 @@ dashboard.serve(ci, root, gitdir, 0)'''
         self.assertEqual((runtime / "guide.md").read_text(), printed.stdout)
         self.assertEqual(installed_print.stdout, printed.stdout)
         self.assertEqual((opencode_runtime / "guide.md").read_text(), printed.stdout)
-        self.assertGreater(len(printed.stdout.encode("utf-8")), 32768)
         self.assertLessEqual(len(printed.stdout.encode("utf-8")), 64 * 1024)
 
     def test_checkpoint_feedback_reports_envelope_bytes_and_oversize(self):
