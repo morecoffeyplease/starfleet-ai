@@ -187,6 +187,212 @@ raise SystemExit("interruption target was not reached")'''
         self.assertEqual(registry.read_bytes(), before_registry)
         self.assertTrue(transaction.journal.exists())
 
+    def test_dashboard_state_recovers_interrupted_context_before_owner_listing(self):
+        snapshot = dashboard._context_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        source = Path(snapshot["owner"]["source"])
+        meta = sessions._meta_path(self.gitdir)
+        marker = sessions._marker_path(meta, "codex", "pilot")
+        registry = meta / "registry.json"
+        before = {path: path.read_bytes() for path in (source, marker, registry)}
+        transaction = sessions._dashboard_context_publication(
+            meta, self.root, self.gitdir, snapshot["owner"]["enrollment_id"], "codex", "pilot")
+        changed = snapshot["text"] + "\nDashboard HTTP startup recovery marker.\n"
+        interrupted = self.crash_dashboard_save(
+            "context", marker, revision=snapshot["revision"], text=changed,
+            enrollment_id=snapshot["owner"]["enrollment_id"])
+        self.assertEqual(interrupted.returncode, 73, interrupted.stdout + interrupted.stderr)
+        self.assertTrue(transaction.journal.exists())
+
+        process = subprocess.Popen(
+            [sys.executable, str(SCRIPT), "--cwd", str(self.root), "dashboard", "--port", "0"],
+            env={**os.environ, "CODEX_THREAD_ID": "pilot", "CLAUDE_SESSION_ID": ""},
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+        def stop_server():
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=5)
+            process.stdout.close()
+
+        self.addCleanup(stop_server)
+        line = process.stdout.readline()
+        self.assertIn("Pattern Buffer dashboard: http://127.0.0.1:", line)
+        parts = urllib.parse.urlsplit(line.split(": ", 1)[1].strip())
+        origin = f"{parts.scheme}://{parts.netloc}"
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        status, authenticated = self.http_json(opener, origin, "/api/auth", "POST", {"key": parts.fragment})
+        self.assertEqual((status, authenticated), (200, {"authenticated": True}))
+
+        status, state = self.http_json(opener, origin, "/api/state")
+        self.assertEqual(status, 200, state)
+        self.assertEqual([(owner["harness"], owner["session"], owner["source"])
+                          for owner in state["owners"]], [("codex", "pilot", str(source))])
+        self.assertEqual({path: path.read_bytes() for path in (source, marker, registry)}, before)
+        self.assertFalse(transaction.journal.exists())
+
+    def test_dashboard_state_labels_refused_owner_and_keeps_other_worktree_available(self):
+        other_root = self.base / "other-repo"
+        self._init_repo(other_root)
+        other_gitdir = Path(subprocess.run(
+            ["git", "-C", str(other_root), "rev-parse", "--absolute-git-dir"],
+            check=True, capture_output=True, text=True).stdout.strip())
+        self.cli("init", "--default-role", "orchestrator", root=other_root, owner_session="other-owner")
+        self.cli("enrollment-initialize", "--harness", "codex", "--session", "other-owner",
+                 root=other_root, owner_session="other-owner")
+
+        snapshot = dashboard._context_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        source = Path(snapshot["owner"]["source"])
+        meta = sessions._meta_path(self.gitdir)
+        marker = sessions._marker_path(meta, "codex", "pilot")
+        registry = meta / "registry.json"
+        transaction = sessions._dashboard_context_publication(
+            meta, self.root, self.gitdir, snapshot["owner"]["enrollment_id"], "codex", "pilot")
+        changed = snapshot["text"] + "\nInterrupted owner source.\n"
+        interrupted = self.crash_dashboard_save(
+            "context", marker, revision=snapshot["revision"], text=changed,
+            enrollment_id=snapshot["owner"]["enrollment_id"])
+        self.assertEqual(interrupted.returncode, 73, interrupted.stdout + interrupted.stderr)
+        external = snapshot["text"] + "\nNewer external owner source.\n"
+        source.write_text(external, encoding="utf-8")
+        refused_bytes = {path: path.read_bytes() for path in (source, marker, registry)}
+
+        config = self.base / "dashboard-instance.json"
+        config.write_text(json.dumps({"schema_version": 1, "worktrees": [
+            {"id": "blocked", "label": "Blocked instance", "path": str(self.root)},
+            {"id": "available", "label": "Available instance", "path": str(other_root)},
+        ]}))
+        process = subprocess.Popen(
+            [sys.executable, str(SCRIPT), "--cwd", str(self.root), "dashboard", "--port", "0",
+             "--config", str(config)],
+            env={**os.environ, "CODEX_THREAD_ID": "pilot", "CLAUDE_SESSION_ID": ""},
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+        def stop_server():
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=5)
+            process.stdout.close()
+
+        self.addCleanup(stop_server)
+        line = process.stdout.readline()
+        self.assertIn("Pattern Buffer dashboard: http://127.0.0.1:", line)
+        parts = urllib.parse.urlsplit(line.split(": ", 1)[1].strip())
+        origin = f"{parts.scheme}://{parts.netloc}"
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        status, authenticated = self.http_json(opener, origin, "/api/auth", "POST", {"key": parts.fragment})
+        self.assertEqual((status, authenticated), (200, {"authenticated": True}))
+
+        status, state = self.http_json(opener, origin, "/api/state")
+        self.assertEqual(status, 200, state)
+        self.assertEqual([(owner["worktree_id"], owner["session"])
+                          for owner in state["owners"]], [("available", "other-owner")])
+        self.assertEqual(len(state["owner_errors"]), 1)
+        self.assertEqual((state["owner_errors"][0]["worktree_id"],
+                          state["owner_errors"][0]["harness"],
+                          state["owner_errors"][0]["session"]), ("blocked", "codex", "pilot"))
+        self.assertIn("recovery refused", state["owner_errors"][0]["error"])
+        status, other_owner = self.http_json(
+            opener, origin, "/api/owner?" + urllib.parse.urlencode({
+                "worktree_id": "available", "harness": "codex", "session": "other-owner"}))
+        self.assertEqual(status, 200, other_owner)
+        self.assertEqual(other_owner["context"]["owner"]["session"], "other-owner")
+        self.assertTrue(other_owner["context"]["source_matches_registry"])
+        self.assertEqual({path: path.read_bytes() for path in (source, marker, registry)}, refused_bytes)
+        self.assertTrue(transaction.journal.exists())
+
+    def test_checkpoint_http_save_refuses_unseen_direct_draft_until_reload(self):
+        self.cli("checkpoint-init", "--harness", "codex", "--session", "pilot", "--compact-at", "95")
+        checkpoint_api = ci.checkpoints()
+        initial = checkpoint_api.dashboard_snapshot(ci, self.root, self.gitdir, "codex", "pilot")
+        checkpoint_api.dashboard_publish(
+            ci, self.root, self.gitdir, "codex", "pilot", initial["revision"], CHECKPOINT)
+        state_path = checkpoint_api._state_path(self.gitdir, "codex", "pilot")
+        state = checkpoint_api._json(state_path, ci)
+        draft = Path(state["draft_path"])
+        submitted = CHECKPOINT.replace("Fixture is initialized.", "Confirmed operator publication.")
+        newer = CHECKPOINT.replace("Fixture is initialized.", "Newer direct agent draft.")
+        driver = r'''from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+import pattern_buffer as ci
+import pattern_buffer_dashboard as dashboard
+sessions = ci.auxiliary("sessions")
+app, root, gitdir = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+state_path, draft_path, newer = Path(sys.argv[4]), Path(sys.argv[5]), sys.argv[6]
+original = sessions.DashboardPublication.write
+injected = False
+def write(self, path):
+    global injected
+    result = original(self, path)
+    if Path(path) == state_path and not injected:
+        draft_path.write_text(newer, encoding="utf-8")
+        injected = True
+    return result
+sessions.DashboardPublication.write = write
+gitdir = Path(gitdir)
+dashboard.serve(ci, root, gitdir, 0)'''
+        process = subprocess.Popen(
+            [sys.executable, "-c", driver, str(SCRIPT.parent), str(self.root), str(self.gitdir),
+             str(state_path), str(draft), newer],
+            env={**os.environ, "CODEX_THREAD_ID": "pilot", "CLAUDE_SESSION_ID": ""},
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+        def stop_server():
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=5)
+            process.stdout.close()
+
+        self.addCleanup(stop_server)
+        line = process.stdout.readline()
+        self.assertIn("Pattern Buffer dashboard: http://127.0.0.1:", line)
+        parts = urllib.parse.urlsplit(line.split(": ", 1)[1].strip())
+        origin = f"{parts.scheme}://{parts.netloc}"
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        status, authenticated = self.http_json(opener, origin, "/api/auth", "POST", {"key": parts.fragment})
+        self.assertEqual((status, authenticated), (200, {"authenticated": True}))
+        owner_path = "/api/owner?" + urllib.parse.urlencode({
+            "worktree_id": "default", "harness": "codex", "session": "pilot"})
+        status, owner = self.http_json(opener, origin, owner_path)
+        self.assertEqual(status, 200, owner)
+        initial_revision = owner["checkpoint"]["revision"]
+        status, saved = self.http_json(opener, origin, "/api/checkpoint/publish", "POST", {
+            "worktree_id": "default", "harness": "codex", "session": "pilot",
+            "revision": initial_revision, "text": submitted})
+        self.assertEqual(status, 200, saved)
+        self.assertTrue(saved["saved"])
+        self.assertTrue(saved["draft_pending"])
+        self.assertIsNone(saved["revision"])
+        self.assertEqual(saved["published_text"], submitted)
+        self.assertNotIn("draft_text", saved)
+        self.assertEqual(draft.read_text(encoding="utf-8"), newer)
+
+        status, stale = self.http_json(opener, origin, "/api/checkpoint/publish", "POST", {
+            "worktree_id": "default", "harness": "codex", "session": "pilot",
+            "revision": initial_revision, "text": "Overwriting unseen draft."})
+        self.assertEqual(status, 409, stale)
+        self.assertEqual(draft.read_text(encoding="utf-8"), newer)
+        status, unusable = self.http_json(opener, origin, "/api/checkpoint/publish", "POST", {
+            "worktree_id": "default", "harness": "codex", "session": "pilot",
+            "revision": saved["revision"], "text": "Overwriting unseen draft."})
+        self.assertEqual(status, 400, unusable)
+        self.assertEqual(draft.read_text(encoding="utf-8"), newer)
+
+        status, reloaded = self.http_json(opener, origin, owner_path)
+        self.assertEqual(status, 200, reloaded)
+        self.assertEqual(reloaded["checkpoint"]["text"], newer)
+        self.assertEqual(reloaded["checkpoint"]["published_text"], submitted)
+        edited_after_reload = newer.replace("Newer direct agent draft.", "Reviewed after explicit reload.")
+        status, saved_after_reload = self.http_json(
+            opener, origin, "/api/checkpoint/publish", "POST", {
+                "worktree_id": "default", "harness": "codex", "session": "pilot",
+                "revision": reloaded["checkpoint"]["revision"], "text": edited_after_reload})
+        self.assertEqual(status, 200, saved_after_reload)
+        self.assertTrue(saved_after_reload["saved"])
+        self.assertFalse(saved_after_reload["draft_pending"])
+        self.assertEqual(saved_after_reload["published_text"], edited_after_reload)
+        self.assertEqual(draft.read_text(encoding="utf-8"), edited_after_reload)
+
     def test_checkpoint_exception_rolls_back_note_draft_and_state(self):
         self.cli("checkpoint-init", "--harness", "codex", "--session", "pilot", "--compact-at", "95")
         checkpoint_api = ci.checkpoints()
@@ -538,7 +744,7 @@ const context = {
   fetch(url, options) { return new Promise(resolve => requests.push({url, options, resolve})); },
 };
 vm.createContext(context);
-vm.runInContext(page.slice(bodyStart, end) + "\nglobalThis.__test = {loadOwner, saveCheckpoint, scheduleContextPreview, scheduleCheckpointPreview, scheduleTemplatePreview};", context);
+vm.runInContext(page.slice(bodyStart, end) + "\nglobalThis.__test = {loadOwner, saveCheckpoint, setOwnerOptions, setState: value => state = value, scheduleContextPreview, scheduleCheckpointPreview, scheduleTemplatePreview};", context);
 (async () => {
 element("owner").value = "alpha\ncodex\npilot";
 const loaded = context.__test.loadOwner();
@@ -562,6 +768,7 @@ requests[1].resolve({ok: true, json: async () => ({saved: true, revision: "c".re
 await saving;
 assert.equal(element("checkpoint-published").textContent, "submitted checkpoint draft");
 assert.equal(element("checkpoint-editor").value, "newer checkpoint draft while save is pending");
+assert.equal(element("checkpoint-save").disabled, false);
 assert.match(element("checkpoint-note").textContent, /newer unpublished working changes/);
 assert.equal(element("owner").value, "alpha\ncodex\npilot");
 assert.match(element("checkpoint-publication-size").textContent, /500 \/ 8192 UTF-8 bytes, 7692 remaining/);
@@ -599,6 +806,45 @@ requests[6].resolve({ok: true, json: async () => ({ok: false, error: "checkpoint
 await oversizedCheckpointResponse;
 assert.match(element("checkpoint-publication-size").textContent, /8200 \/ 8192 UTF-8 bytes, -8 remaining/);
 assert.match(element("checkpoint-status").textContent, /no larger than 8192 bytes/);
+element("checkpoint-editor").value = "operator text kept after concurrent draft";
+const conflictedSave = context.__test.saveCheckpoint();
+requests[7].resolve({ok: true, json: async () => ({saved: true, revision: "e".repeat(64),
+  note_sha256: "f".repeat(64), published_text: "submitted reviewed checkpoint",
+  draft_pending: true, draft_error: null, draft_bytes: 47, note_budget_source: "published",
+  note_bytes: 500, note_limit_bytes: 8192, note_remaining_bytes: 7692})});
+await conflictedSave;
+assert.equal(element("checkpoint-editor").value, "operator text kept after concurrent draft");
+assert.equal(element("checkpoint-published").textContent, "submitted reviewed checkpoint");
+assert.equal(element("checkpoint-save").disabled, true);
+assert.match(element("checkpoint-status").textContent, /Reload selected owner before publishing again/);
+assert.equal(element("owner-reload").disabled, false);
+const requestsBeforeBlockedSave = requests.length;
+await context.__test.saveCheckpoint();
+assert.equal(requests.length, requestsBeforeBlockedSave);
+const reloadedOwner = context.__test.loadOwner();
+requests[8].resolve({ok: true, json: async () => ({
+  context: {owner: {enrollment_id: "enrollment", worktree_label: "Alpha", worktree: "/alpha", source: "/alpha/context"},
+    revision: "a".repeat(64), text: "initial context", source_matches_registry: true, budgets: {roles: {}}},
+  checkpoint: {initialized: true, revision: "g".repeat(64), text: "newer direct agent draft",
+    published_text: "submitted reviewed checkpoint", draft_pending: true, draft_error: null, note_warning: null,
+    note_bytes: 500, note_limit_bytes: 8192, note_remaining_bytes: 7692,
+    note_budget_source: "draft", draft_bytes: 30},
+  injection: {owner: {worktree_id: "alpha", worktree_label: "Alpha", worktree: "/alpha", harness: "codex", session: "pilot"},
+    text: "", bytes: 0, injection_limit_bytes: 24576, exact_current_state: true, sections: {}}
+})});
+await reloadedOwner;
+assert.equal(element("checkpoint-editor").value, "newer direct agent draft");
+assert.equal(element("checkpoint-published").textContent, "submitted reviewed checkpoint");
+assert.equal(element("checkpoint-save").disabled, false);
+element("checkpoint-editor").value = "reviewed after explicit reload";
+const savedAfterReload = context.__test.saveCheckpoint();
+requests[9].resolve({ok: true, json: async () => ({saved: true, revision: "h".repeat(64),
+  note_sha256: "i".repeat(64), published_text: "reviewed after explicit reload",
+  draft_pending: false, draft_error: null, draft_bytes: 31, note_budget_source: "published",
+  note_bytes: 510, note_limit_bytes: 8192, note_remaining_bytes: 7682})});
+await savedAfterReload;
+assert.equal(element("checkpoint-published").textContent, "reviewed after explicit reload");
+assert.equal(element("checkpoint-save").disabled, false);
 element("template-worktree").value = "alpha";
 element("template").value = "default-copy";
 element("template-editor").value = "old template";
@@ -607,12 +853,21 @@ const oldTemplateResponse = timers.shift()();
 element("template-editor").value = "new template";
 context.__test.scheduleTemplatePreview();
 const newTemplateResponse = timers.shift()();
-requests[8].resolve({ok: true, json: async () => ({ok: true, bytes: 12, budgets: {roles: {}}})});
+requests[11].resolve({ok: true, json: async () => ({ok: true, bytes: 12, budgets: {roles: {}}})});
 await newTemplateResponse;
 assert.match(element("template-status").textContent, /12 UTF-8 bytes/);
-requests[7].resolve({ok: true, json: async () => ({ok: true, bytes: 5, budgets: {roles: {}}})});
+requests[10].resolve({ok: true, json: async () => ({ok: true, bytes: 5, budgets: {roles: {}}})});
 await oldTemplateResponse;
 assert.match(element("template-status").textContent, /12 UTF-8 bytes/);
+context.__test.setState({owners: [{worktree_id: "available", harness: "codex", session: "other-owner",
+  worktree_label: "Available", worktree: "/available", source: "/available/context"}],
+  owner_errors: [{worktree_id: "blocked", harness: "codex", session: "pilot",
+    worktree_label: "Blocked", error: "dashboard publication recovery refused for this owner"}]});
+context.__test.setOwnerOptions();
+assert.equal(element("owner").children.length, 2);
+assert.equal(element("owner").children[1].disabled, true);
+assert.match(element("owner").children[1].textContent, /Blocked.*codex\/pilot unavailable: dashboard publication recovery refused/);
+assert.equal(element("owner").disabled, false);
 })().catch(error => { console.error(error); process.exitCode = 1; });'''
         result = subprocess.run(["node", "-e", node], input=dashboard._page("dashboard-test"),
                                 capture_output=True, text=True, timeout=10)

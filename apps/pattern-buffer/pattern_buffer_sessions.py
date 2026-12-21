@@ -1183,6 +1183,37 @@ def role_holders_readonly(root, gitdir, role):
     return result
 
 
+def dashboard_orchestrator_holders(root, gitdir):
+    """Recover and list exact active dashboard owners, keeping per-owner failures visible."""
+    root, gitdir = _root_gitdir(root, gitdir)
+    holders, errors = [], []
+    with _locked(root, gitdir, create=False) as (meta, registry):
+        if meta is None:
+            return holders, errors
+        for enrollment_id, record in registry["enrollments"].items():
+            identity = record["active_identity"]
+            if (identity is None or record["bindings"][-1]["role"] != "orchestrator"
+                    or record.get("retirement") is not None):
+                continue
+            binding = _find(record, identity["harness"], identity["session_id"])
+            if binding is None or binding["state"] != "active" or binding["role"] != "orchestrator":
+                continue
+            try:
+                _dashboard_context_publication(
+                    meta, root, gitdir, enrollment_id, identity["harness"],
+                    identity["session_id"]).recover()
+                marker = _check_marker(meta, root, enrollment_id, binding, record)
+                if marker.get("retirement_receipt") is not None:
+                    continue
+                holders.append(_public(root, gitdir, enrollment_id, record, binding, marker))
+            except (OSError, ValueError, TypeError, UnicodeError) as error:
+                errors.append({"enrollment_id": enrollment_id,
+                               "harness": identity["harness"],
+                               "session_id": identity["session_id"],
+                               "error": str(error)})
+    return holders, errors
+
+
 def enroll(root, gitdir, harness, session_id, source_file, role, validator, *,
            reviewed_update=False, evidence=None, from_role=None, exclusive_role=False):
     """Create an enrollment or explicitly review an update by its active owner.

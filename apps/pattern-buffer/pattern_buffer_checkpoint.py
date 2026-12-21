@@ -1757,10 +1757,12 @@ def dashboard_publish(ci, root, gitdir, harness, session, expected_revision, tex
             _draft_text, latest_signature, draft_error = _draft_snapshot(draft)
         else:
             latest_signature, draft_error = state["draft_signature"], "editable checkpoint draft is missing"
-        return {"saved": True, "revision": _dashboard_revision(state, latest_signature),
+        draft_pending = (latest_signature[2] != _draft_digest(state)
+                         or latest_signature != state["draft_signature"])
+        return {"saved": True,
+                "revision": None if draft_pending or draft_error else _dashboard_revision(state, latest_signature),
                 "note_sha256": state["note_sha256"], "published_text": _note_body(note),
-                "draft_pending": (latest_signature[2] != _draft_digest(state)
-                                  or latest_signature != state["draft_signature"]),
+                "draft_pending": draft_pending,
                 "draft_error": draft_error, "draft_bytes": latest_signature[1] if draft.exists() else None,
                 "note_budget_source": "published", **_note_budget(note)}
 
