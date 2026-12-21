@@ -231,6 +231,38 @@ raise SystemExit("interruption target was not reached")'''
         self.assertEqual({path: path.read_bytes() for path in (source, marker, registry)}, before)
         self.assertFalse(transaction.journal.exists())
 
+    def test_dashboard_state_accepts_queryless_request_and_rejects_malformed_query(self):
+        process = subprocess.Popen(
+            [sys.executable, str(SCRIPT), "--cwd", str(self.root), "dashboard", "--port", "0"],
+            env={**os.environ, "CODEX_THREAD_ID": "pilot", "CLAUDE_SESSION_ID": ""},
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+        def stop_server():
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=5)
+            process.stdout.close()
+
+        self.addCleanup(stop_server)
+        line = process.stdout.readline()
+        self.assertIn("Pattern Buffer dashboard: http://127.0.0.1:", line)
+        parts = urllib.parse.urlsplit(line.split(": ", 1)[1].strip())
+        origin = f"{parts.scheme}://{parts.netloc}"
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+        status, unauthenticated = self.http_json(opener, origin, "/api/state")
+        self.assertEqual((status, unauthenticated), (
+            401, {"error": "local dashboard authentication required"}))
+        status, authenticated = self.http_json(opener, origin, "/api/auth", "POST", {"key": parts.fragment})
+        self.assertEqual((status, authenticated), (200, {"authenticated": True}))
+
+        status, state = self.http_json(opener, origin, "/api/state")
+        self.assertEqual(status, 200, state)
+        self.assertEqual([(owner["harness"], owner["session"]) for owner in state["owners"]],
+                         [("codex", "pilot")])
+        status, malformed = self.http_json(opener, origin, "/api/state?malformed")
+        self.assertEqual((status, malformed), (400, {"error": "bad query field: 'malformed'"}))
+
     def test_dashboard_state_labels_refused_owner_and_keeps_other_worktree_available(self):
         other_root = self.base / "other-repo"
         self._init_repo(other_root)

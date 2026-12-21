@@ -656,7 +656,8 @@ def serve(ci, root, gitdir, port=0, config_file=None):
                 self._send_json({"error": "local dashboard authentication required"}, HTTPStatus.UNAUTHORIZED)
                 return
             try:
-                query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True)
+                query = (parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True)
+                         if parsed.query else {})
                 if parsed.path == "/api/state":
                     data = _state_snapshot(ci, worktrees)
                 elif parsed.path == "/api/owner":
