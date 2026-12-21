@@ -114,14 +114,25 @@ Each configured root must already have Pattern Buffer initialized.
 {
   "schema_version": 1,
   "worktrees": [
-    {"id": "primary", "label": "Primary worktree", "path": "/absolute/path/to/primary"},
+    {"id": "primary", "label": "Primary worktree", "path": "/absolute/path/to/primary",
+     "owner": {"harness": "codex", "session": "selected-session"}},
     {"id": "secondary", "label": "Secondary worktree", "path": "/absolute/path/to/secondary"}
   ]
 }
 ```
 
 The server binds only to loopback, consumes the URL key once, and uses a same-origin session cookie for the browser UI.
-The session selector lists only exact active orchestrator enrollments found in the configured worktrees and identifies each configured label, root and registered source path.
+Each worktree may omit `owner` to retain root-only behavior, or include an object containing exactly `harness` and `session`.
+The harness must be lowercase `claude`, `codex`, or `opencode`.
+Claude and Codex session IDs must be a lowercase canonical UUID or a safe opaque token matching `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` without `..`.
+OpenCode session IDs must match `ses_[A-Za-z0-9]+` and retain their case.
+All session IDs are limited to 128 characters.
+The configured path must remain the canonical Git worktree root.
+For an entry with `owner`, the session selector lists and accepts only that exact active orchestrator.
+The configured root, harness and session are checked before selected-owner reads, writes, or dashboard journal recovery.
+A configured owner that is missing, stale, unknown or blocked is shown as unavailable, and the dashboard never substitutes another active actor from that root.
+An entry without `owner` keeps root-only behavior and lists every active orchestrator enrollment in that worktree.
+The session selector identifies each listed exact harness, session, configured label, root and registered source path.
 Requests resolve worktree IDs through the startup allowlist and require the exact harness/session for session documents.
 The standing-context editor uses the existing session enrollment identity, production validator and registry lock when the owner explicitly publishes.
 The checkpoint editor is available only for an already configured checkpoint owner and publishes through the supported checkpoint lock and validator.
@@ -135,6 +146,7 @@ It labels required-read state unavailable when its registration or status cannot
 It marks the full SessionStart checkpoint addendum event-dependent because inspection does not read native transcript provenance or run and record a hook event.
 Dashboard inspection makes no session, permission, hook, enrollment or checkpoint initialization changes.
 It makes no model calls and has no arbitrary-path input.
+Template endpoints remain scoped to their selected configured worktree and do not use the owner selector.
 Run `sh apps/pattern-buffer/test_dashboard_ui.sh` from the source checkout to open a disposable two-worktree fixture with distinct labels, session IDs, source paths and template sets in a browser.
 
 Check both role budgets and inspect the actual rendered context before relying on the hook:

@@ -1183,16 +1183,29 @@ def role_holders_readonly(root, gitdir, role):
     return result
 
 
-def dashboard_orchestrator_holders(root, gitdir):
-    """Recover and list exact active dashboard owners, keeping per-owner failures visible."""
+def dashboard_orchestrator_holders(root, gitdir, selected_owner=None):
+    """Recover and list active dashboard owners after applying an optional exact selector."""
     root, gitdir = _root_gitdir(root, gitdir)
+    if selected_owner is not None:
+        if not isinstance(selected_owner, dict) or set(selected_owner) != {"harness", "session"}:
+            raise ValueError("dashboard owner selector is invalid")
+        selected_identity = _identity(root, selected_owner["harness"], selected_owner["session"])
+        if (selected_identity["harness"] != selected_owner["harness"]
+                or selected_identity["session_id"] != selected_owner["session"]):
+            raise ValueError("dashboard owner selector must use a canonical harness and session identity")
+        selected_owner = (selected_identity["harness"], selected_identity["session_id"])
     holders, errors = [], []
     with _locked(root, gitdir, create=False) as (meta, registry):
         if meta is None:
             return holders, errors
         for enrollment_id, record in registry["enrollments"].items():
             identity = record["active_identity"]
-            if (identity is None or record["bindings"][-1]["role"] != "orchestrator"
+            if identity is None:
+                continue
+            if (selected_owner is not None
+                    and (identity["harness"], identity["session_id"]) != selected_owner):
+                continue
+            if (record["bindings"][-1]["role"] != "orchestrator"
                     or record.get("retirement") is not None):
                 continue
             binding = _find(record, identity["harness"], identity["session_id"])

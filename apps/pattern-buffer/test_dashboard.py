@@ -84,6 +84,31 @@ class DashboardTests(unittest.TestCase):
             finally:
                 error.close()
 
+    def start_dashboard(self, config_path=None):
+        command = [sys.executable, str(SCRIPT), "--cwd", str(self.root), "dashboard", "--port", "0"]
+        if config_path is not None:
+            command.extend(("--config", str(config_path)))
+        process = subprocess.Popen(
+            command,
+            env={**os.environ, "CODEX_THREAD_ID": "pilot", "CLAUDE_SESSION_ID": ""},
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+        def stop_server():
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=5)
+            process.stdout.close()
+
+        self.addCleanup(stop_server)
+        line = process.stdout.readline()
+        self.assertIn("Pattern Buffer dashboard: http://127.0.0.1:", line)
+        parts = urllib.parse.urlsplit(line.split(": ", 1)[1].strip())
+        origin = f"{parts.scheme}://{parts.netloc}"
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        status, authenticated = self.http_json(opener, origin, "/api/auth", "POST", {"key": parts.fragment})
+        self.assertEqual((status, authenticated), (200, {"authenticated": True}))
+        return process, origin, opener
+
     def crash_dashboard_save(self, kind, target, *, revision, text, enrollment_id=""):
         child = r'''import os
 from pathlib import Path
@@ -643,6 +668,261 @@ dashboard.serve(ci, root, gitdir, 0)'''
                 snapshot["revision"], CONTEXT, validator)
         self.assertEqual(Path(saved.path).read_text(), changed)
 
+    def test_configured_owner_http_routes_filter_before_recovery_and_preserve_root_only_mode(self):
+        alternate = sessions.enroll(
+            self.root, self.gitdir, "codex", "alternate-active",
+            self.root / ".context-injector" / "context.md", "orchestrator",
+            ci.context_validator(self.root, "codex", "alternate-active"))
+        self.cli("checkpoint-init", "--harness", "codex", "--session", "pilot", "--compact-at", "95")
+        self.cli("checkpoint-init", "--harness", "codex", "--session", "alternate-active",
+                 "--compact-at", "95", owner_session="alternate-active")
+
+        alternate_source = Path(alternate.path)
+        alternate_meta = sessions._meta_path(self.gitdir)
+        alternate_marker = sessions._marker_path(alternate_meta, "codex", "alternate-active")
+        alternate_publication = sessions._dashboard_context_publication(
+            alternate_meta, self.root, self.gitdir, alternate.enrollment_id, "codex", "alternate-active")
+        alternate_before = alternate_source.read_bytes()
+        alternate_after = alternate_before + b"\nPending alternate publication.\n"
+        alternate_publication.begin({str(alternate_source): alternate_after})
+        alternate_publication.write(alternate_source)
+        self.assertTrue(alternate_publication.journal.is_file())
+
+        checkpoint_api = ci.checkpoints()
+        alternate_checkpoint_state = checkpoint_api._state_path(self.gitdir, "codex", "alternate-active")
+        alternate_checkpoint = json.loads(alternate_checkpoint_state.read_text(encoding="utf-8"))
+        alternate_checkpoint_paths = [alternate_checkpoint_state, Path(alternate_checkpoint["checkpoint_path"]),
+                                      Path(alternate_checkpoint["previous_path"]),
+                                      Path(alternate_checkpoint["draft_path"])]
+        alternate_checkpoint_before = {
+            path: path.read_bytes() for path in alternate_checkpoint_paths if path.is_file()
+        }
+        alternate_protected_paths = {alternate_source, alternate_marker,
+                                     alternate_publication.journal, *alternate_checkpoint_before}
+        alternate_protected_before = {
+            path: path.read_bytes() for path in alternate_protected_paths if path.is_file()
+        }
+        alternate_registration = sessions._find_record(
+            sessions._read_registry(alternate_meta), "codex", "alternate-active")[0]
+        alternate_registration_before = json.dumps(
+            alternate_registration, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+        remote_root = self.base / "remote-owner-worktree"
+        self._init_repo(remote_root)
+        self.cli("init", "--default-role", "orchestrator", root=remote_root, owner_session="remote-owner")
+        self.cli("enrollment-initialize", "--harness", "codex", "--session", "remote-owner",
+                 root=remote_root, owner_session="remote-owner")
+
+        legacy_root = self.base / "legacy-root-only-worktree"
+        self._init_repo(legacy_root)
+        self.cli("init", "--default-role", "orchestrator", root=legacy_root, owner_session="legacy-one")
+        self.cli("enrollment-initialize", "--harness", "codex", "--session", "legacy-one",
+                 root=legacy_root, owner_session="legacy-one")
+        legacy_gitdir = Path(subprocess.run(
+            ["git", "-C", str(legacy_root), "rev-parse", "--absolute-git-dir"],
+            check=True, capture_output=True, text=True).stdout.strip())
+        sessions.enroll(legacy_root, legacy_gitdir, "codex", "legacy-two",
+                        legacy_root / ".context-injector" / "context.md", "orchestrator",
+                        ci.context_validator(legacy_root, "codex", "legacy-two"))
+
+        config_path = self.base / "dashboard-instance.json"
+        config_path.write_text(json.dumps({"schema_version": 1, "worktrees": [
+            {"id": "primary", "label": "Primary", "path": str(self.root),
+             "owner": {"harness": "codex", "session": "pilot"}},
+            {"id": "remote", "label": "Remote", "path": str(remote_root),
+             "owner": {"harness": "codex", "session": "remote-owner"}},
+            {"id": "legacy", "label": "Legacy", "path": str(legacy_root)},
+        ]}), encoding="utf-8")
+        _process, origin, opener = self.start_dashboard(config_path)
+
+        status, state = self.http_json(opener, origin, "/api/state")
+        self.assertEqual(status, 200, state)
+        self.assertEqual([(item["worktree_id"], item["session"]) for item in state["owners"]], [
+            ("legacy", "legacy-one"), ("legacy", "legacy-two"),
+            ("primary", "pilot"), ("remote", "remote-owner")])
+
+        def owner_path(worktree_id, session):
+            return "/api/owner?" + urllib.parse.urlencode({
+                "worktree_id": worktree_id, "harness": "codex", "session": session})
+
+        def injection_path(worktree_id, session):
+            return "/api/injection?" + urllib.parse.urlencode({
+                "worktree_id": worktree_id, "harness": "codex", "session": session})
+
+        status, selected = self.http_json(opener, origin, owner_path("primary", "pilot"))
+        self.assertEqual(status, 200, selected)
+        self.assertEqual(selected["context"]["owner"]["session"], "pilot")
+        self.assertTrue(selected["checkpoint"]["initialized"])
+        status, injection = self.http_json(opener, origin, injection_path("primary", "pilot"))
+        self.assertEqual(status, 200, injection)
+        self.assertEqual(injection["owner"]["session"], "pilot")
+
+        for route in (owner_path("primary", "alternate-active"),
+                      injection_path("primary", "alternate-active"),
+                      owner_path("primary", "unknown-session"),
+                      owner_path("primary", "remote-owner")):
+            status, refusal = self.http_json(opener, origin, route)
+            self.assertEqual(status, 400, refusal)
+            self.assertIn("configured orchestrator", refusal["error"])
+        status, remote = self.http_json(opener, origin, owner_path("remote", "remote-owner"))
+        self.assertEqual((status, remote["context"]["owner"]["session"]), (200, "remote-owner"))
+        status, legacy = self.http_json(opener, origin, owner_path("legacy", "legacy-two"))
+        self.assertEqual((status, legacy["context"]["owner"]["session"]), (200, "legacy-two"))
+
+        selected_owner = {"worktree_id": "primary", "harness": "codex", "session": "pilot"}
+        alternate_owner = {**selected_owner, "session": "alternate-active"}
+        for route, payload in (
+            ("/api/context/preview", {**alternate_owner, "text": CONTEXT}),
+            ("/api/context/publish", {**alternate_owner, "enrollment_id": alternate.enrollment_id,
+                                      "revision": alternate.source_sha256, "text": CONTEXT}),
+            ("/api/checkpoint/preview", {**alternate_owner, "text": CHECKPOINT}),
+            ("/api/checkpoint/publish", {**alternate_owner, "revision": "stale", "text": CHECKPOINT}),
+        ):
+            status, refusal = self.http_json(opener, origin, route, "POST", payload)
+            self.assertEqual(status, 400, refusal)
+            self.assertIn("configured orchestrator", refusal["error"])
+
+        context_text = selected["context"]["text"].replace(
+            "# confirmation", "# confirmation\nSelected owner HTTP publication.", 1)
+        status, preview = self.http_json(opener, origin, "/api/context/preview", "POST",
+                                         {**selected_owner, "text": context_text})
+        self.assertEqual((status, preview["ok"]), (200, True))
+        status, saved_context = self.http_json(opener, origin, "/api/context/publish", "POST", {
+            **selected_owner, "enrollment_id": selected["context"]["owner"]["enrollment_id"],
+            "revision": selected["context"]["revision"], "text": context_text})
+        self.assertEqual((status, saved_context["saved"]), (200, True))
+
+        status, checkpoint_preview = self.http_json(opener, origin, "/api/checkpoint/preview", "POST",
+                                                   {**selected_owner, "text": CHECKPOINT})
+        self.assertEqual((status, checkpoint_preview["ok"]), (200, True))
+        status, saved_checkpoint = self.http_json(opener, origin, "/api/checkpoint/publish", "POST", {
+            **selected_owner, "revision": selected["checkpoint"]["revision"], "text": CHECKPOINT})
+        self.assertEqual(status, 200, saved_checkpoint)
+        self.assertEqual(saved_checkpoint["published_text"], CHECKPOINT)
+
+        status, copied_template = self.http_json(opener, origin, "/api/template/copy", "POST", {
+            "worktree_id": "primary", "label": "HTTP copied template"})
+        self.assertEqual(status, 200, copied_template)
+        template_path = "/api/template?" + urllib.parse.urlencode({
+            "worktree_id": "primary", "id": copied_template["id"]})
+        status, template_snapshot = self.http_json(opener, origin, template_path)
+        self.assertEqual(status, 200, template_snapshot)
+        template_text = template_snapshot["text"].replace(
+            "# confirmation", "# confirmation\nTemplate remains worktree-scoped.", 1)
+        template_owner = {"worktree_id": "primary", "id": copied_template["id"]}
+        status, template_preview = self.http_json(opener, origin, "/api/template/preview", "POST",
+                                                  {**template_owner, "text": template_text})
+        self.assertEqual((status, template_preview["ok"]), (200, True))
+        status, saved_template = self.http_json(opener, origin, "/api/template/publish", "POST", {
+            **template_owner, "revision": template_snapshot["revision"], "text": template_text})
+        self.assertEqual((status, saved_template["saved"]), (200, True))
+
+        self.assertEqual(alternate_protected_before[alternate_source], alternate_after)
+        self.assertIn(alternate_publication.journal, alternate_protected_before)
+        self.assertEqual({path: path.read_bytes() for path in alternate_protected_paths if path.is_file()},
+                         alternate_protected_before)
+        alternate_registration_after = sessions._find_record(
+            sessions._read_registry(alternate_meta), "codex", "alternate-active")[0]
+        self.assertEqual(json.dumps(alternate_registration_after, ensure_ascii=False,
+                                    sort_keys=True, separators=(",", ":")), alternate_registration_before)
+
+    def test_unavailable_configured_owner_never_falls_back_to_an_active_alternate(self):
+        alternate = sessions.enroll(
+            self.root, self.gitdir, "codex", "replacement-active",
+            self.root / ".context-injector" / "context.md", "orchestrator",
+            ci.context_validator(self.root, "codex", "replacement-active"))
+        config_path = self.base / "dashboard-stale-owner.json"
+        config_path.write_text(json.dumps({"schema_version": 1, "worktrees": [{
+            "id": "stale", "label": "Stale owner", "path": str(self.root),
+            "owner": {"harness": "codex", "session": "retired-owner"},
+        }]}), encoding="utf-8")
+        _process, origin, opener = self.start_dashboard(config_path)
+
+        status, state = self.http_json(opener, origin, "/api/state")
+        self.assertEqual(status, 200, state)
+        self.assertEqual(state["owners"], [])
+        self.assertEqual([(item["harness"], item["session"]) for item in state["owner_errors"]],
+                         [("codex", "retired-owner")])
+        self.assertIn("no other session is selected", state["owner_errors"][0]["error"])
+        for session in ("retired-owner", "replacement-active", "unknown-session"):
+            status, refusal = self.http_json(opener, origin, "/api/owner?" + urllib.parse.urlencode({
+                "worktree_id": "stale", "harness": "codex", "session": session}))
+            self.assertEqual(status, 400, refusal)
+            if session == "retired-owner":
+                self.assertIn("no longer active", refusal["error"])
+            else:
+                self.assertIn("configured orchestrator", refusal["error"])
+        self.assertTrue(Path(alternate.path).is_file())
+
+    def test_exact_eleven_configured_owners_hide_alternate_active_actors_before_journal_recovery(self):
+        roots = [("owner-00", self.root, "pilot", self.gitdir)]
+        for index in range(1, 11):
+            worktree_id = f"owner-{index:02d}"
+            owner_session = f"selected-{index:02d}"
+            root = self.base / f"synthetic-{worktree_id}"
+            self._init_repo(root)
+            self.cli("init", "--default-role", "orchestrator", root=root, owner_session=owner_session)
+            self.cli("enrollment-initialize", "--harness", "codex", "--session", owner_session,
+                     root=root, owner_session=owner_session)
+            gitdir = Path(subprocess.run(
+                ["git", "-C", str(root), "rev-parse", "--absolute-git-dir"],
+                check=True, capture_output=True, text=True).stdout.strip())
+            roots.append((worktree_id, root, owner_session, gitdir))
+
+        alternate_records = []
+        alternate_counts = (2, 2, 2, 2, 2, 2, 2, 1)
+        for root_index, alternate_count in enumerate(alternate_counts):
+            _worktree_id, root, _owner_session, gitdir = roots[root_index]
+            for alternate_index in range(alternate_count):
+                session = f"alternate-{root_index:02d}-{alternate_index:02d}"
+                binding = sessions.enroll(
+                    root, gitdir, "codex", session, root / ".context-injector" / "context.md",
+                    "orchestrator", ci.context_validator(root, "codex", session))
+                source = Path(binding.path)
+                meta = sessions._meta_path(gitdir)
+                publication = sessions._dashboard_context_publication(
+                    meta, root, gitdir, binding.enrollment_id, "codex", session)
+                before = source.read_bytes()
+                publication.begin({str(source): before + b"\nAlternate pending transaction.\n"})
+                publication.write(source)
+                alternate_records.append((root, gitdir, session, source, publication))
+
+        first_alternate = alternate_records[0]
+        first_root, first_gitdir, first_session = first_alternate[:3]
+        self.cli("checkpoint-init", "--harness", "codex", "--session", first_session,
+                 "--compact-at", "95", root=first_root, owner_session=first_session)
+        checkpoint_api = ci.checkpoints()
+        checkpoint_state_path = checkpoint_api._state_path(first_gitdir, "codex", first_session)
+        checkpoint_state = json.loads(checkpoint_state_path.read_text(encoding="utf-8"))
+        checkpoint_paths = [checkpoint_state_path, Path(checkpoint_state["checkpoint_path"]),
+                            Path(checkpoint_state["previous_path"]), Path(checkpoint_state["draft_path"])]
+        alternate_snapshot = {}
+        for _root, gitdir, session, source, publication in alternate_records:
+            meta = sessions._meta_path(gitdir)
+            marker = sessions._marker_path(meta, "codex", session)
+            registry = meta / "registry.json"
+            for path in (source, marker, registry, publication.journal):
+                alternate_snapshot[path] = path.read_bytes()
+        for path in checkpoint_paths:
+            if path.is_file():
+                alternate_snapshot[path] = path.read_bytes()
+
+        configured = [{"id": worktree_id, "label": f"Configured {worktree_id}", "path": str(root),
+                       "owner": {"harness": "codex", "session": session}}
+                      for worktree_id, root, session, _gitdir in roots]
+        config_path = self.base / "dashboard-eleven-owners.json"
+        config_path.write_text(json.dumps({"schema_version": 1, "worktrees": configured}), encoding="utf-8")
+        worktrees = dashboard._instance_worktrees(ci, self.root, self.gitdir, config_path)
+        state = dashboard._state_snapshot(ci, worktrees)
+
+        self.assertEqual(len(state["owners"]), 11)
+        self.assertEqual(state["owner_errors"], [])
+        self.assertEqual({(item["worktree_id"], item["session"]) for item in state["owners"]},
+                         {(worktree_id, session) for worktree_id, _root, session, _gitdir in roots})
+        self.assertTrue(all(item["session"].startswith("selected-") or item["session"] == "pilot"
+                            for item in state["owners"]))
+        self.assertEqual({path: path.read_bytes() for path in alternate_snapshot}, alternate_snapshot)
+
     def test_guide_print_and_isolated_installs_accept_the_bounded_guide(self):
         printed = subprocess.run([sys.executable, str(SCRIPT), "guide", "--print"],
                                  env=os.environ, capture_output=True, text=True)
@@ -1089,6 +1369,15 @@ assert.equal(element("owner").disabled, false);
         invalid_id = run_config([{**alpha, "id": "Alpha"}])
         self.assertEqual(invalid_id.returncode, 1)
         self.assertIn("lowercase stable identifier", invalid_id.stderr)
+        missing_owner_identity = run_config([{**alpha, "owner": {"harness": "codex"}}])
+        self.assertEqual(missing_owner_identity.returncode, 1)
+        self.assertIn("exactly harness and session", missing_owner_identity.stderr)
+        noncanonical_owner_identity = run_config([{**alpha, "owner": {"harness": "Codex", "session": "pilot"}}])
+        self.assertEqual(noncanonical_owner_identity.returncode, 1)
+        self.assertIn("canonical harness and session identity", noncanonical_owner_identity.stderr)
+        null_owner_identity = run_config([{**alpha, "owner": None}])
+        self.assertEqual(null_owner_identity.returncode, 1)
+        self.assertIn("exactly harness and session", null_owner_identity.stderr)
 
     def test_two_worktree_http_routes_bind_same_session_id_to_configured_owner(self):
         roots = {"alpha": self.base / "alpha-worktree", "beta": self.base / "beta-worktree"}

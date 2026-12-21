@@ -82,8 +82,9 @@ def _instance_worktrees(ci, root, gitdir, config_file=None):
     result = {}
     seen_paths = set()
     for item in configured:
-        if not isinstance(item, dict) or set(item) != {"id", "label", "path"}:
-            raise ValueError("each dashboard worktree must contain only id, label, and path")
+        if (not isinstance(item, dict)
+                or set(item) not in ({"id", "label", "path"}, {"id", "label", "path", "owner"})):
+            raise ValueError("each dashboard worktree must contain id, label, path, and an optional owner")
         worktree_id, label, value = item.get("id"), item.get("label"), item.get("path")
         if not isinstance(worktree_id, str) or not WORKTREE_ID.fullmatch(worktree_id):
             raise ValueError("dashboard worktree ID must be a lowercase stable identifier")
@@ -114,10 +115,24 @@ def _instance_worktrees(ci, root, gitdir, config_file=None):
         if identity in seen_paths:
             raise ValueError("dashboard worktree roots must be unique")
         ci.load(configured_root, configured_gitdir)
+        owner = (_configured_owner(ci, configured_root, item["owner"])
+                 if "owner" in item else None)
         seen_paths.add(identity)
         result[worktree_id] = {"id": worktree_id, "label": label.strip(),
-                               "root": configured_root, "gitdir": configured_gitdir}
+                               "root": configured_root, "gitdir": configured_gitdir,
+                               "owner": owner}
     return result
+
+
+def _configured_owner(ci, root, value):
+    if not isinstance(value, dict) or set(value) != {"harness", "session"}:
+        raise ValueError("dashboard owner must contain exactly harness and session")
+    sessions = ci.auxiliary("sessions")
+    identity = sessions._identity(root, value.get("harness"), value.get("session"))
+    if (identity["harness"] != value["harness"]
+            or identity["session_id"] != value["session"]):
+        raise ValueError("dashboard owner must use a canonical harness and session identity")
+    return {"harness": identity["harness"], "session": identity["session_id"]}
 
 
 def _revalidate_worktree(ci, root, gitdir):
@@ -150,7 +165,8 @@ def _state_snapshot(ci, worktrees):
     for worktree_id in worktrees:
         entry = _configured_worktree(ci, worktrees, worktree_id)
         templates = _template_inventory(ci, entry)
-        listed_owners, blocked_owners = _owner_listing(ci, entry["root"], entry["gitdir"])
+        listed_owners, blocked_owners = _owner_listing(
+            ci, entry["root"], entry["gitdir"], entry["owner"])
         for owner in listed_owners:
             owners.append({**owner, "worktree_id": worktree_id,
                            "worktree_label": entry["label"]})
@@ -207,11 +223,11 @@ def _read_template(ci, gitdir, template_id):
     return text, _digest(text.encode("utf-8")), path
 
 
-def _owner_listing(ci, root, gitdir):
+def _owner_listing(ci, root, gitdir, configured_owner=None):
     store = ci.auxiliary("sessions")
     result = []
     errors = []
-    bindings, blocked = store.dashboard_orchestrator_holders(root, gitdir)
+    bindings, blocked = store.dashboard_orchestrator_holders(root, gitdir, configured_owner)
     for binding in bindings:
         result.append({"harness": binding.harness, "session": binding.session_id,
                        "role": binding.role, "enrollment_id": binding.enrollment_id,
@@ -220,18 +236,29 @@ def _owner_listing(ci, root, gitdir):
     for item in blocked:
         errors.append({"enrollment_id": item["enrollment_id"], "harness": item["harness"],
                        "session": item["session_id"], "error": item["error"]})
+    if configured_owner is not None:
+        matched = any(item["harness"] == configured_owner["harness"]
+                      and item["session"] == configured_owner["session"]
+                      for item in result + errors)
+        if not matched:
+            errors.append({"enrollment_id": None, "harness": configured_owner["harness"],
+                           "session": configured_owner["session"],
+                           "error": "configured orchestrator is no longer active; no other session is selected"})
     return (sorted(result, key=lambda item: (item["harness"], item["session"])),
             sorted(errors, key=lambda item: (item["harness"], item["session"])))
 
 
-def _owner_list(ci, root, gitdir):
-    return _owner_listing(ci, root, gitdir)[0]
+def _owner_list(ci, root, gitdir, configured_owner=None):
+    return _owner_listing(ci, root, gitdir, configured_owner)[0]
 
 
-def _select_owner(ci, root, gitdir, harness, session):
+def _select_owner(ci, root, gitdir, harness, session, configured_owner=None):
     if not isinstance(harness, str) or not isinstance(session, str):
         raise ValueError("select an exact active orchestrator session")
-    owners, errors = _owner_listing(ci, root, gitdir)
+    if (configured_owner is not None
+            and (harness != configured_owner["harness"] or session != configured_owner["session"])):
+        raise ValueError("request does not match the configured orchestrator")
+    owners, errors = _owner_listing(ci, root, gitdir, configured_owner)
     blocked = next((item for item in errors
                     if item["harness"] == harness and item["session"] == session), None)
     if blocked is not None:
@@ -244,9 +271,8 @@ def _select_owner(ci, root, gitdir, harness, session):
     return matches[0], binding
 
 
-def _context_snapshot(ci, root, gitdir, harness, session):
-    ci.auxiliary("sessions").recover_dashboard_context(root, gitdir, harness, session)
-    owner, binding = _select_owner(ci, root, gitdir, harness, session)
+def _context_snapshot(ci, root, gitdir, harness, session, configured_owner=None):
+    owner, binding = _select_owner(ci, root, gitdir, harness, session, configured_owner)
     text = ci.auxiliary("sessions")._source(binding.path)[1]
     current_digest = _digest(text.encode("utf-8"))
     try:
@@ -264,8 +290,8 @@ def _context_snapshot(ci, root, gitdir, harness, session):
             "source_matches_registry": binding.file_status == "valid" and current_digest == binding.source_sha256}
 
 
-def _context_preview(ci, root, gitdir, harness, session, text):
-    _owner, binding = _select_owner(ci, root, gitdir, harness, session)
+def _context_preview(ci, root, gitdir, harness, session, text, configured_owner=None):
+    _owner, binding = _select_owner(ci, root, gitdir, harness, session, configured_owner)
     try:
         used = len(text.encode("utf-8")) if isinstance(text, str) else 0
     except UnicodeError:
@@ -424,8 +450,8 @@ def _session_start_render_policy(ci, gitdir, harness, session):
     return ci.STRICT_RENDER_POLICY if dispatched else ci.ORDINARY_WORKTREE_RENDER_POLICY
 
 
-def _injection_snapshot(ci, root, gitdir, harness, session):
-    owner, _binding = _select_owner(ci, root, gitdir, harness, session)
+def _injection_snapshot(ci, root, gitdir, harness, session, configured_owner=None):
+    owner, _binding = _select_owner(ci, root, gitdir, harness, session, configured_owner)
     required_reads = ci.auxiliary("required_reads")
     notice = ""
     required_status = "none"
@@ -494,14 +520,15 @@ def _injection_snapshot(ci, root, gitdir, harness, session):
             "dynamic": dynamic, "note_warning": checkpoint.get("note_warning")}
 
 
-def _owner_response(ci, root, gitdir, harness, session):
+def _owner_response(ci, root, gitdir, harness, session, configured_owner=None):
+    _select_owner(ci, root, gitdir, harness, session, configured_owner)
     try:
         checkpoint = _checkpoint_snapshot(ci, root, gitdir, harness, session)
     except (OSError, ValueError, TypeError, UnicodeError, KeyError) as error:
         checkpoint = {"initialized": False, "warning": str(error), "note_limit_bytes": ci.checkpoints().NOTE_LIMIT}
-    return {"context": _context_snapshot(ci, root, gitdir, harness, session),
+    return {"context": _context_snapshot(ci, root, gitdir, harness, session, configured_owner),
             "checkpoint": checkpoint,
-            "injection": _injection_snapshot(ci, root, gitdir, harness, session)}
+            "injection": _injection_snapshot(ci, root, gitdir, harness, session, configured_owner)}
 
 
 def _page(nonce):
@@ -664,7 +691,8 @@ def serve(ci, root, gitdir, port=0, config_file=None):
                 elif parsed.path == "/api/owner":
                     entry = _configured_worktree(ci, worktrees, _query_value(query, "worktree_id"))
                     data = _owner_response(ci, entry["root"], entry["gitdir"],
-                                           _query_value(query, "harness"), _query_value(query, "session"))
+                                           _query_value(query, "harness"), _query_value(query, "session"),
+                                           entry["owner"])
                     data["context"]["owner"].update(worktree_id=entry["id"],
                                                       worktree_label=entry["label"])
                     data["injection"]["owner"].update(worktree_id=entry["id"],
@@ -672,7 +700,8 @@ def serve(ci, root, gitdir, port=0, config_file=None):
                 elif parsed.path == "/api/injection":
                     entry = _configured_worktree(ci, worktrees, _query_value(query, "worktree_id"))
                     data = _injection_snapshot(ci, entry["root"], entry["gitdir"],
-                                               _query_value(query, "harness"), _query_value(query, "session"))
+                                               _query_value(query, "harness"), _query_value(query, "session"),
+                                               entry["owner"])
                     data["owner"].update(worktree_id=entry["id"], worktree_label=entry["label"])
                 elif parsed.path == "/api/template":
                     entry = _configured_worktree(ci, worktrees, _query_value(query, "worktree_id"))
@@ -714,10 +743,12 @@ def serve(ci, root, gitdir, port=0, config_file=None):
                 entry = _selected_worktree(ci, worktrees, data)
                 root, gitdir = entry["root"], entry["gitdir"]
                 if parsed.path == "/api/context/preview":
-                    _select_owner(ci, root, gitdir, data.get("harness"), data.get("session"))
-                    result = _context_preview(ci, root, gitdir, data["harness"], data["session"], data.get("text"))
+                    _select_owner(ci, root, gitdir, data.get("harness"), data.get("session"), entry["owner"])
+                    result = _context_preview(ci, root, gitdir, data["harness"], data["session"],
+                                              data.get("text"), entry["owner"])
                 elif parsed.path == "/api/context/publish":
-                    _owner, binding = _select_owner(ci, root, gitdir, data.get("harness"), data.get("session"))
+                    _owner, binding = _select_owner(ci, root, gitdir, data.get("harness"),
+                                                    data.get("session"), entry["owner"])
                     validator = ci.context_validator(root, binding.harness, binding.session_id)
                     try:
                         saved = ci.auxiliary("sessions").publish_dashboard_context(
@@ -728,11 +759,11 @@ def serve(ci, root, gitdir, port=0, config_file=None):
                     result = {"saved": True, "revision": saved.source_sha256,
                               "bytes": saved.source_bytes, "budgets": validator.last_report}
                 elif parsed.path == "/api/checkpoint/preview":
-                    _select_owner(ci, root, gitdir, data.get("harness"), data.get("session"))
+                    _select_owner(ci, root, gitdir, data.get("harness"), data.get("session"), entry["owner"])
                     result = ci.checkpoints().dashboard_preview(
                         ci, root, gitdir, data["harness"], data["session"], data.get("text"))
                 elif parsed.path == "/api/checkpoint/publish":
-                    _select_owner(ci, root, gitdir, data.get("harness"), data.get("session"))
+                    _select_owner(ci, root, gitdir, data.get("harness"), data.get("session"), entry["owner"])
                     checkpoint_api = ci.checkpoints()
                     try:
                         result = checkpoint_api.dashboard_publish(
