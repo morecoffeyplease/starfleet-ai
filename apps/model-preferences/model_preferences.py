@@ -10,6 +10,7 @@ import fnmatch
 import hashlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import shlex
@@ -446,6 +447,13 @@ class CmuxTransport(cmux_transport.CmuxTransport):
         return run_json(argv, stdin)
 
 
+class AmbiguousCallerError(PreferenceError):
+    def __init__(self, caller, current):
+        super().__init__("Caller needs one unambiguous active native owner; nothing changed.")
+        self.caller = caller
+        self.current = current
+
+
 class App(CmuxTransport):
     def __init__(self, config_dir, state_dir):
         self.config_dir, self.state_dir = Path(config_dir), Path(state_dir)
@@ -484,6 +492,8 @@ class App(CmuxTransport):
                      for p in i.get("projections", []))]
         require(len(items) == 1, "Cannot establish one fresh caller surface; nothing changed.")
         agents = [a for a in items[0].get("agents", []) if a.get("state") != "ended"]
+        if len(agents) > 1:
+            raise AmbiguousCallerError(caller, current)
         require(len(agents) == 1 and agents[0].get("state") in ("working", "idle", "needs_input") and
                 agents[0].get("kind") in ("claude", "codex", "muse") and agents[0].get("session_id"),
                 "Caller needs one unambiguous active native owner; nothing changed.")
@@ -560,6 +570,367 @@ class App(CmuxTransport):
         return {"superseded": True, "selection": snapshot["selection"], "attempts": results}
 
 
+# The native CMUX hook records store the macOS kernel process birth tuple.
+# Use the same PROC_PIDTBSDINFO layout as Hailing's native caller verification,
+# keeping Model Preferences independently installable.
+CLAUDE_PROCESS_COMMANDS = (b"claude", b"claude.exe")
+NATIVE_PROCESS_FIELDS = ("pid", "pidStartSeconds", "pidStartMicroseconds")
+ACTIVE_PROJECTION_STATES = ("working", "idle", "needs_input")
+
+
+def native_process_reader():
+    require(sys.platform == "darwin", "Exact native process evidence is unavailable on this platform.")
+    import ctypes
+
+    class ProcessInfo(ctypes.Structure):
+        _fields_ = [
+            ("flags", ctypes.c_uint32), ("status", ctypes.c_uint32), ("exit_status", ctypes.c_uint32),
+            ("pid", ctypes.c_uint32), ("parent", ctypes.c_uint32),
+            ("uids_gids_and_reserved", ctypes.c_uint32 * 7),
+            ("command", ctypes.c_char * 16), ("name", ctypes.c_char * 32),
+            ("file_group_terminal_and_nice", ctypes.c_uint32 * 6),
+            ("birth_seconds", ctypes.c_uint64), ("birth_microseconds", ctypes.c_uint64),
+        ]
+
+    proc_pidinfo = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
+    proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+    proc_pidinfo.restype = ctypes.c_int
+
+    def read_process(pid):
+        info = ProcessInfo()
+        size = ctypes.sizeof(info)
+        # PROC_PIDTBSDINFO == 3; status 5 (SZOMB) is a terminated process.
+        if proc_pidinfo(pid, 3, 0, ctypes.byref(info), size) != size or info.pid != pid or info.status not in (1, 2, 3, 4):
+            return None
+        return info.parent, info.command, info.birth_seconds, info.birth_microseconds
+
+    return read_process
+
+
+def native_process_worktree(pid):
+    """Read only the native process's kernel-backed cwd, through lsof's field output."""
+    result = subprocess.run(["/usr/sbin/lsof", "-a", "-p", str(pid), "-d", "cwd", "-F0pfn"],
+                            capture_output=True, timeout=2)
+    # Each process and file field set ends in a newline after its NUL fields.
+    fields = result.stdout.split(b"\0")
+    require(result.returncode == 0 and not result.stderr and len(fields) == 4
+            and fields[0] == f"p{pid}".encode() and fields[1] == b"\nfcwd"
+            and fields[2].startswith(b"n") and fields[3] == b"\n",
+            "Native caller working directory is unavailable or ambiguous.")
+    return canonical_native_directory(os.fsdecode(fields[2][1:]))
+
+
+def canonical_native_directory(value):
+    require(isinstance(value, (str, Path)) and Path(value).is_absolute(),
+            "Native caller working directory must be absolute.")
+    path = Path(value).resolve(strict=True)
+    require(path.is_dir(), "Native caller working directory is unavailable.")
+    return path
+
+
+def native_uuid(value):
+    require(isinstance(value, str), "Native identity is missing or malformed.")
+    normalized = str(uuid.UUID(value))
+    require(value.lower() == normalized, "Native identity must be a canonical UUID.")
+    return normalized
+
+
+def native_hook_store(harness, *, optional=False):
+    path = Path.home() / ".cmuxterm" / f"{harness}-hook-sessions.json"
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK)
+    except FileNotFoundError:
+        if optional:
+            return {"sessions": {}}
+        raise
+    with os.fdopen(descriptor, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_mode & 0o177 == 0,
+                "Native hook store must be a private regular file owned by this user.")
+        raw = stream.read(2 * 1024 * 1024 + 1)
+        require(len(raw) <= 2 * 1024 * 1024, "Native hook store is incomplete or too large.")
+
+    def unique_object(pairs):
+        result = dict(pairs)
+        require(len(result) == len(pairs), "Native hook store has duplicate fields.")
+        return result
+
+    store = json.loads(raw, object_pairs_hook=unique_object)
+    require(isinstance(store, dict) and isinstance(store.get("sessions"), dict), "Native hook store is malformed.")
+    return store
+
+
+def native_identity_map(records):
+    require(isinstance(records, dict), "Native hook identity map is unavailable.")
+    result = {}
+    for key, record in records.items():
+        identity = native_uuid(key)
+        require(identity not in result and isinstance(record, dict), "Native hook identity is ambiguous or malformed.")
+        result[identity] = record
+    return result
+
+
+def native_caller_projection(caller, current, recipient):
+    workspace, surface, session = (native_uuid(recipient[key]) for key in ("workspace", "surface", "session"))
+    require(caller.get("surface_type") == "terminal" and native_uuid(caller.get("surface_id")) == surface
+            and native_uuid(caller.get("workspace_id")) == workspace, "Exact caller terminal changed.")
+    require(current.get("truncated") is False and current.get("owner_availability", {}).get("agent_sessions") == "available"
+            and isinstance(current.get("items"), list), "Complete native owner inventory is unavailable.")
+    terminal = []
+    session_rows = {}
+    for item in current["items"]:
+        projections, agents = item.get("projections"), item.get("agents")
+        require(isinstance(projections, list) and isinstance(agents, list), "Native owner projection is malformed.")
+        for projection in projections:
+            if native_uuid(projection.get("panel_id")) == surface:
+                terminal.append((item, projection))
+        for agent in agents:
+            try:
+                observed_session = str(uuid.UUID(agent.get("session_id")))
+            except (ValueError, TypeError, AttributeError):
+                continue  # Other terminals may project harnesses without UUID sessions.
+            session_rows.setdefault(observed_session, []).append((item, agent))
+    owner_rows = session_rows.get(session, [])
+    require(len(terminal) == 1 and len(owner_rows) == 1, "Native caller terminal or session is missing or ambiguous.")
+    item, projection = terminal[0]
+    require(item.get("placement", {}).get("kind") == "local" and item.get("freshness", {}).get("state") == "current"
+            and item.get("lifecycle") == "running" and native_uuid(projection.get("workspace_id")) == workspace
+            and len(item["projections"]) == 1, "Native caller projection is stale, remote or ambiguous.")
+    omitted = item.get("omitted")
+    require(isinstance(omitted, dict) and type(omitted.get("agents")) is int and omitted["agents"] == 0
+            and type(omitted.get("projections", 0)) is int and omitted.get("projections", 0) == 0,
+            "Native caller projection omits owner evidence.")
+    owner_item, owner = owner_rows[0]
+    require(owner_item is item and owner.get("kind") == "claude" and owner.get("session_id") == recipient["session"]
+            and owner.get("state") in ACTIVE_PROJECTION_STATES, "Enrolled Claude owner is not current.")
+    helpers = set()
+    ended = set()
+    for agent in item["agents"]:
+        if agent is owner:
+            continue
+        if agent.get("state") == "ended":
+            # Only a unique exact current ended projection can corroborate a stale saved hook.
+            try:
+                historical = native_uuid(agent.get("session_id"))
+            except (PreferenceError, ValueError, TypeError):
+                continue
+            if len(session_rows.get(historical, ())) == 1:
+                ended.add((agent.get("kind"), historical))
+            continue
+        helper = native_uuid(agent.get("session_id"))
+        require(agent.get("kind") == "codex" and agent.get("state") == "idle" and helper != session
+                and len(session_rows[helper]) == 1, "Competing native caller projection.")
+        helpers.add(helper)
+    require(bool(helpers), "Ambiguous caller recovery needs an unrelated named idle helper projection.")
+    return item, helpers, ended
+
+
+def native_projection_snapshot(caller, item, helpers, ended):
+    # CMUX stamps a fresh observation time even when the evidence identity is unchanged.
+    snapshot = {key: copy.deepcopy(item[key])
+                for key in ("placement", "projections", "agents", "omitted", "lifecycle", "cwd", "working_directory")
+                if key in item}
+    snapshot["directories"] = [
+        {key: canonical_native_directory(source[key]) for key in ("cwd", "working_directory") if key in source}
+        for source in (caller, item, *item["projections"])
+    ]
+    snapshot["helpers"], snapshot["ended"] = helpers, ended
+    for agent in snapshot["agents"]:
+        evidence = agent.get("evidence")
+        if isinstance(evidence, dict):
+            evidence.pop("observed_at", None)
+    return snapshot
+
+
+def native_ps_identity(pid):
+    """Read only bounded identity fields for one PID, including its controlling terminal."""
+    result = subprocess.run(["/bin/ps", "-ww", "-p", str(pid), "-o", "pid=", "-o", "ppid=",
+                             "-o", "uid=", "-o", "tty=", "-o", "lstart=", "-o", "comm="],
+                            text=True, capture_output=True, timeout=2, env={**os.environ, "LC_ALL": "C"})
+    lines = result.stdout.splitlines()
+    require(result.returncode == 0 and not result.stderr and len(lines) == 1 and len(lines[0]) <= 4096,
+            "Native login boundary process identity is unavailable.")
+    fields = lines[0].strip().split(maxsplit=9)
+    require(len(fields) == 10 and int(fields[0]) == pid and int(fields[1]) > 0 and int(fields[2]) >= 0
+            and fields[3] not in ("?", "??", "-"), "Native login boundary process identity is malformed.")
+    return {"pid": pid, "parent": int(fields[1]), "uid": int(fields[2]), "tty": fields[3],
+            "birth": time.strptime(" ".join(fields[4:9]), "%a %b %d %H:%M:%S %Y")[:6], "command": fields[9]}
+
+
+def native_caller_ancestry(reader, expected):
+    pid = os.getppid()
+    ancestry = []
+    native = []
+    unreadable = None
+    for _ in range(32):
+        if pid == 1:
+            break
+        require(type(pid) is int and pid > 1 and all(row[0] != pid for row in ancestry),
+                "Native caller ancestry is malformed.")
+        process = reader(pid)
+        if process is None:
+            unreadable = pid
+            break
+        parent, command, seconds, micros = process
+        require(type(parent) is int and isinstance(command, bytes) and command
+                and type(seconds) is int and seconds > 0 and type(micros) is int and 0 <= micros < 1_000_000,
+                "Native caller process birth is unavailable.")
+        require(not ancestry or (seconds, micros) <= ancestry[-1][3:],
+                "Native caller ancestry has inconsistent process generations.")
+        ancestry.append((pid, *process))
+        if command in (*CLAUDE_PROCESS_COMMANDS, b"codex", b"codex.exe", b"opencode", b"muse"):
+            native.append((pid, command, seconds, micros))
+        pid = parent
+    require((pid == 1 or pid == unreadable) and len(native) == 1 and native[0][1] in CLAUDE_PROCESS_COMMANDS
+            and (native[0][0], *native[0][2:]) == expected, "Native Claude ancestor differs from the enrolled hook process.")
+    boundary = None
+    if unreadable is not None:
+        # CMUX's root-owned login can be invisible to proc_pidinfo. Only that
+        # positively identified terminal boundary can end an otherwise exact chain.
+        login = native_ps_identity(unreadable)
+        claude = native_ps_identity(expected[0])
+        claude_row = next(row for row in ancestry if row[0] == expected[0])
+        require(login["uid"] == 0 and Path(login["command"]).name == "login"
+                and login["parent"] != unreadable and all(login["parent"] != row[0] for row in ancestry)
+                and login["tty"] == claude["tty"] and claude["parent"] == claude_row[1]
+                and claude["birth"] == time.localtime(expected[1])[:6]
+                and login["birth"] <= time.localtime(ancestry[-1][3])[:6],
+                "Native caller ancestry does not end at an exact root login on the Claude terminal.")
+        boundary = {"login": login, "claude": claude}
+    return {"chain": ancestry, "login_boundary": boundary}
+
+
+def hook_process_tuple(record):
+    values = tuple(record.get(key) for key in NATIVE_PROCESS_FIELDS)
+    require(all(type(value) is int for value in values) and 1 < values[0] <= 2**31 - 1 and values[1] > 0
+            and 0 <= values[2] < 1_000_000, "Native hook process generation is unavailable.")
+    return values
+
+
+def native_claude_hook_evidence(workspace, surface, session, helpers, ended, reader):
+    store = native_hook_store("claude")
+    records = native_identity_map(store["sessions"])
+    active = native_identity_map(store.get("activeSessionsBySurface"))
+    record = records.get(session)
+    require(isinstance(record, dict) and native_uuid(record.get("surfaceId")) == surface
+            and native_uuid(record.get("workspaceId")) == workspace, "Exact Claude native hook binding is unavailable.")
+    active_binding = active.get(surface)
+    require(isinstance(active_binding, dict) and native_uuid(active_binding.get("sessionId")) == session
+            and sum(native_uuid(binding.get("sessionId")) == session for binding in active.values()) == 1,
+            "Exact Claude active hook binding is unavailable or ambiguous.")
+    started = record.get("startedAt")
+    require(type(started) in (int, float) and math.isfinite(started) and started > 0,
+            "Native hook session start is unavailable.")
+    expected = hook_process_tuple(record)
+    require(record.get("agentLifecycle") in ("running", "working", "idle", "needs_input"), "Exact Claude hook is not active.")
+    codex_store = native_hook_store("codex", optional=True)
+    codex_records = native_identity_map(codex_store["sessions"])
+    require(not helpers.intersection(codex_records) and not helpers.intersection(records) and session not in codex_records,
+            "A projected helper or caller has a competing saved native hook identity.")
+    if "activeSessionsBySurface" in codex_store:
+        require(surface not in native_identity_map(codex_store["activeSessionsBySurface"]),
+                "Competing active native Codex hook binding exists on the caller terminal.")
+    historical = []
+    for harness, sessions in (("claude", records), ("codex", codex_records)):
+        for key, other in sessions.items():
+            if harness == "claude" and key == session:
+                continue
+            require(tuple(other.get(field) for field in NATIVE_PROCESS_FIELDS) != expected,
+                    "Native process generation is shared by multiple hook records.")
+            if native_uuid(other.get("surfaceId")) != surface:
+                continue
+            require(native_uuid(other.get("workspaceId")) == workspace
+                    and (other.get("agentLifecycle") == "ended" or (harness, key) in ended),
+                    "Competing native hook binding exists on the caller terminal.")
+            other_pid, *birth = hook_process_tuple(other)
+            observed = reader(other_pid)
+            if observed is None:
+                try:
+                    os.kill(other_pid, 0)
+                except ProcessLookupError:
+                    pass
+                else:
+                    raise PreferenceError("Historical native hook process cannot be verified.")
+            else:
+                require(len(observed) == 4 and all(type(value) is int for value in observed[2:])
+                        and observed[2] > 0 and 0 <= observed[3] < 1_000_000
+                        and tuple(observed[2:]) > tuple(birth),
+                        "Competing historical native hook process is still live or ambiguous.")
+            historical.append((harness, key, other, observed))
+    worktree = canonical_native_directory(record.get("cwd") or record.get("workingDirectory"))
+    for key in ("cwd", "workingDirectory"):
+        if key in record:
+            require(canonical_native_directory(record[key]) == worktree, "Native hook worktree evidence disagrees.")
+    # Retain the actual relevant keys and records so even a rewritten binding is detected.
+    return {"record": next((key, value) for key, value in store["sessions"].items() if native_uuid(key) == session),
+            "active": next((key, value) for key, value in store["activeSessionsBySurface"].items() if native_uuid(key) == surface),
+            "historical": historical, "process": expected, "worktree": worktree}
+
+
+def native_claude_caller_proof(app, recipient, caller, current, *, owner_worktree=None, final=False):
+    """Resolve only the already enrolled Claude identity in a multiply projected terminal."""
+    try:
+        require(recipient.get("harness") == "claude", "Ambiguous caller recovery requires an enrolled Claude owner.")
+        name, enrolled = enrolled_native_claude(app, caller)
+        require(enrolled == recipient, "Exact enrolled Claude owner differs from the caller terminal.")
+        workspace, surface, session = (native_uuid(recipient[key]) for key in ("workspace", "surface", "session"))
+        item, helpers, ended = native_caller_projection(caller, current, recipient)
+        projection = native_projection_snapshot(caller, item, helpers, ended)
+        for key, expected in (("CLAUDE_CODE_SESSION_ID", session), ("CMUX_SURFACE_ID", surface),
+                              ("CMUX_WORKSPACE_ID", workspace)):
+            if key in os.environ:
+                require(native_uuid(os.environ[key]) == expected, "Native caller environment disagrees with proven identity.")
+        require(os.environ.get("CMUX_AGENT_LAUNCH_KIND", "claude").casefold() in ("claude", "claudeteams")
+                and not os.environ.get("CODEX_THREAD_ID") and not os.environ.get("OPENCODE_SESSION_ID"),
+                "Native caller environment indicates a different harness.")
+        reader = native_process_reader()
+        hook = native_claude_hook_evidence(workspace, surface, session, helpers, ended, reader)
+        expected, worktree = hook["process"], hook["worktree"]
+        require(all(directory == worktree for source in projection["directories"] for directory in source.values()),
+                "Native terminal worktree evidence disagrees with the saved hook.")
+        require(Path.cwd().resolve(strict=True) == worktree
+                and (owner_worktree is None or canonical_native_directory(owner_worktree) == worktree),
+                "Native caller worktree differs from the calling command.")
+        ancestry = native_caller_ancestry(reader, expected)
+        require(native_process_worktree(expected[0]) == worktree, "Native Claude ancestor worktree differs from the saved hook.")
+        route = app.run_json(["cmux", "--json", "rpc", "agent.resolve_delivery_target",
+                              json.dumps({"pid": expected[0], "pid_resolution": "controlling_tty"})])
+        require(route.get("source") == "pid" and route.get("pid_resolution") == "controlling_tty"
+                and type(route.get("pid")) is int and route["pid"] == expected[0]
+                and native_uuid(route.get("workspace_id")) == workspace and native_uuid(route.get("surface_id")) == surface,
+                "Native Claude process is not routed to the exact caller terminal.")
+        if final:
+            confirmed_caller = app.run_json(["cmux", "--json", "--id-format", "uuids", "identify"]).get("caller") or {}
+            confirmed_item, confirmed_helpers, confirmed_ended = native_caller_projection(confirmed_caller, app.current(), recipient)
+            require(confirmed_caller == caller
+                    and native_projection_snapshot(confirmed_caller, confirmed_item, confirmed_helpers, confirmed_ended) == projection,
+                    "Native caller projection changed during final verification.")
+            helpers, ended = confirmed_helpers, confirmed_ended
+        require(native_claude_hook_evidence(workspace, surface, session, helpers, ended, reader) == hook,
+                "Native hook evidence changed during caller verification.")
+        require(native_process_worktree(expected[0]) == worktree and native_caller_ancestry(reader, expected) == ancestry,
+                "Native caller process or worktree changed during verification.")
+        return {"enrollment": (name, enrolled), "caller": copy.deepcopy(caller), "projection": projection,
+                "hook": hook, "ancestry": ancestry, "route": route,
+                "hints": {key: os.environ.get(key) for key in ("CMUX_AGENT_LAUNCH_KIND", "CLAUDE_CODE_SESSION_ID",
+                          "CMUX_SURFACE_ID", "CMUX_WORKSPACE_ID", "CODEX_THREAD_ID", "OPENCODE_SESSION_ID")}}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, OverflowError, subprocess.SubprocessError) as exc:
+        raise PreferenceError("Exact native Claude caller evidence is unavailable or malformed; nothing changed.") from exc
+
+
+def recheck_native_claude_caller(app, recipient, proof, *, owner_worktree=None):
+    try:
+        caller = app.run_json(["cmux", "--json", "--id-format", "uuids", "identify"]).get("caller") or {}
+        current = app.current()
+        item, helpers, ended = native_caller_projection(caller, current, recipient)
+        require(caller == proof["caller"] and native_projection_snapshot(caller, item, helpers, ended) == proof["projection"],
+                "Exact native caller projection changed; nothing changed.")
+        require(native_claude_caller_proof(app, recipient, caller, current, owner_worktree=owner_worktree, final=True) == proof,
+                "Exact native Claude caller evidence changed; nothing changed.")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, OverflowError, subprocess.SubprocessError) as exc:
+        raise PreferenceError("Exact native Claude caller could not be revalidated; nothing changed.") from exc
+
+
 def process_birth_identity(pid):
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         return None
@@ -607,9 +978,13 @@ def observe_process(record):
     return "unknown"
 
 
-def capture_dispatch_owner(app):
+def capture_dispatch_owner(app, *, raise_ambiguous=False):
     try:
         caller = app.caller()
+    except AmbiguousCallerError:
+        if raise_ambiguous:
+            raise
+        return {"status": "unavailable"}
     except (PreferenceError, OSError, ValueError, TypeError, KeyError, AttributeError,
             subprocess.SubprocessError):
         return {"status": "unavailable"}
@@ -621,15 +996,48 @@ def capture_dispatch_owner(app):
     return {"status": "verified", "identity": identity}
 
 
+def ordinary_codex_implementer(choice):
+    return (choice.get("harness") == "codex" and choice.get("role") == "implementer"
+            and "complexity" not in choice and "operator_override" not in choice)
+
+
 def optional_dispatch_owner(app, args):
     try:
         config = app.config()
         choice = task_choice(config, args, resolve(selection(config), args.role, args.slot))
     except (PreferenceError, OSError, ValueError, TypeError, KeyError):
-        return None
+        return None, None
     if choice.get("harness") != "codex":
+        return None, None
+    try:
+        return capture_dispatch_owner(app, raise_ambiguous=ordinary_codex_implementer(choice)), None
+    except AmbiguousCallerError as ambiguous:
+        return {"status": "unavailable"}, ambiguous
+
+
+def enrolled_native_claude(app, caller):
+    surface = native_uuid(caller.get("surface_id"))
+    recipients = app.state("orchestrators", {})
+    matching = [(name, recipient) for name, recipient in recipients.items()
+                if native_uuid(recipient.get("surface")) == surface]
+    require(len(matching) == 1 and matching[0][1].get("harness") == "claude",
+            "Caller terminal does not have one exact enrolled Claude owner.")
+    name, recipient = matching[0]
+    require(sum(other.get("harness") == "claude" and isinstance(other.get("session"), str)
+                and other["session"].lower() == recipient["session"].lower() for other in recipients.values()) == 1,
+            "Claude session is enrolled more than once.")
+    return name, recipient
+
+
+def recover_dispatch_owner(app, ambiguous, owner_worktree):
+    try:
+        _, recipient = enrolled_native_claude(app, ambiguous.caller)
+        proof = native_claude_caller_proof(app, recipient, ambiguous.caller, ambiguous.current,
+                                          owner_worktree=owner_worktree)
+    except (PreferenceError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        # Owner capture remains optional when the existing ambiguous caller cannot be proved.
         return None
-    return capture_dispatch_owner(app)
+    return recipient, proof
 
 
 def argv_for(choice, prompt, cwd, interactive=False):
@@ -3165,7 +3573,7 @@ def execute(args):
         return {"guidance": reviewer_guidance.REVIEWER_GUIDANCE}
     app = App(args.config_dir, args.state_dir)
     command = args.command
-    dispatch_owner = optional_dispatch_owner(app, args) if command == "dispatch" else None
+    dispatch_owner, ambiguous_dispatch = optional_dispatch_owner(app, args) if command == "dispatch" else (None, None)
     if command == "doctor":
         caller = (read_only_diagnostic_caller(sys.stdin.buffer)
                   if args.starfleet_json and not sys.stdin.isatty() else None)
@@ -3321,10 +3729,24 @@ def execute(args):
         elif command == "adopt":
             active = selection(config)
             require(args.selection == active["selection"], "Selection changed; read startup/status and acknowledge the current selection.")
-            caller = app.caller()
+            proof = None
+            try:
+                caller = app.caller()
+            except AmbiguousCallerError as ambiguous:
+                caller = app.state("orchestrators", {}).get(args.name)
+                if not isinstance(caller, dict) or caller.get("harness") != "claude":
+                    raise
+                proof = native_claude_caller_proof(app, caller, ambiguous.caller, ambiguous.current)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                raise PreferenceError("Caller identity evidence is unavailable or malformed; nothing changed.") from exc
             recipients = app.state("orchestrators", {})
             require(same_recipient(recipients.get(args.name), caller), "Only this name's exact enrolled native owner can acknowledge adoption.")
             records = app.state("adoptions", {})
+            if proof is not None:
+                recheck_native_claude_caller(app, caller, proof)
+                require(selection(app.config())["selection"] == args.selection
+                        and enrolled_native_claude(app, proof["caller"]) == proof["enrollment"] == (args.name, caller),
+                        "Selection or enrolled owner changed during caller recovery; nothing changed.")
             previous = records.get(args.name)
             if previous is None or not same_recipient(previous["recipient"], caller) or previous["selection"] != args.selection:
                 records[args.name] = {"recipient": caller, "profile": active["profile"],
@@ -3738,7 +4160,10 @@ def execute(args):
                         "review_target": plan.get("review_target"),
                         "proposal_sha256": plan.get("proposal_sha256"),
                     }
+                recovered_dispatch = None
                 if choice["harness"] == "codex":
+                    if ambiguous_dispatch is not None and ordinary_codex_implementer(choice):
+                        recovered_dispatch = recover_dispatch_owner(app, ambiguous_dispatch, args.owner_worktree)
                     launch["recovery_provenance"] = {
                         "version": 1,
                         "owner": dispatch_owner or {"status": "unavailable"},
@@ -3750,6 +4175,13 @@ def execute(args):
                     launch["review_cycle"] = review_cycle
                 if choice["profile"] in ("Codex-Qwen", "Qwen-only") and choice["role"].endswith("_review"):
                     launch["review_authorization_sha256"] = hashlib.sha256(args.review_authorization.encode()).hexdigest()
+                if recovered_dispatch is not None:
+                    recipient, proof = recovered_dispatch
+                    recheck_native_claude_caller(app, recipient, proof, owner_worktree=args.owner_worktree)
+                    require(selection(app.config())["selection"] == active["selection"]
+                            and enrolled_native_claude(app, proof["caller"]) == proof["enrollment"],
+                            "Selection or enrolled owner changed during caller recovery; nothing changed.")
+                    launch["recovery_provenance"]["owner"] = {"status": "verified", "identity": recipient}
                 if review_cycle:
                     record_review_launch(app, target, cycle, review_slot, review_cycle["plan_id"], launch)
                 else:
