@@ -94,13 +94,30 @@ The configured authority label does not grant tool access or change native appro
 
 Enroll orchestrators by stable native workspace, surface and session identity.
 The exact current owner must acknowledge adoption from its own session before the app reports adoption.
-The ordinary caller guard requires one current native owner of the terminal.
-On macOS, an already enrolled Claude owner can also acknowledge the current selection when its fresh local terminal projection retains a differently identified idle Codex helper with no saved native hook record.
+The ordinary caller guard requires one visible current native owner of the terminal.
+On macOS, an already enrolled Claude owner can also acknowledge the current selection when its fresh local terminal projection retains a differently identified idle Codex helper with no saved Claude or Codex hook record and no active hook pointer in any saved native harness store.
 This recovery requires the exact enrolled workspace, surface and session, a unique active Claude hook, matching kernel process birth and caller ancestry, a verified controlling-terminal route and a matching canonical worktree.
 If kernel ancestry reaches an unreadable root-owned login process above the sole exact Claude ancestor, bounded process identity fields must prove that login controls the same terminal as Claude and retain that identity through final verification.
 Environment hints corroborate the native evidence.
-A saved sibling hook with stale lifecycle text requires a unique current ended projection and independent proof that its saved process birth is gone.
+With a complete projection, a saved sibling hook with stale lifecycle text requires a unique current ended projection and independent proof that its saved process birth is gone.
+For already-enrolled Claude adoption and ordinary saved-model Codex implementer owner capture, CMUX's eight-agent projection cap requires independent native proof even when Claude is the sole visible current owner.
+The enrolled Claude must be visible and unique, and any other visible current agent must be a uniquely identified idle Codex helper without a saved hook record or active hook pointer.
+The ordinary single-owner path continues for other callers and roles.
+All visible historical Codex identities must have unique saved hook bindings.
+Each non-owner saved binding on the terminal must be a Codex binding with a proven stopped process generation and no active hook pointer.
+Its saved lifecycle text may be stale, including `unknown` or `needsInput`, and never substitutes for process-generation evidence.
+Other native hook stores must be readable and free of conflicting terminal, session and process bindings.
+The capped path also requires agreeing macOS kernel and `ps` controlling-terminal PID inventories for the exact Claude terminal, including the proven owner and any verified login boundary.
+Every occupant must have readable bounded process identity evidence, and competing live native harness executable identities or other saved hook bindings for those process generations prevent recovery.
+An occupant outside the owner and its caller ancestry may be excluded from live executable competition only when the kernel positively identifies its exact process generation as an exited, unreaped zombie.
+The exact calling process and any verified login boundary must also remain live.
+Ordinary unrelated processes may occupy the terminal when their bounded process evidence has no competing native harness identity or hook binding.
+Their arrival or departure between complete censuses does not change the proven owner identity.
+Detached processes are outside the controlling-terminal census, so the saved hook and projection checks independently reject conflicting terminal or session bindings, including active pointers to a projected helper on another surface.
+The evidence establishes ownership at this terminal and does not establish whether unbound detached helpers exist elsewhere.
+This proof establishes live controlling-terminal ownership without identifying omitted projection rows or relying on saved hook counts or lifecycle text to establish process death.
 The final caller check repeats projected helper and ended-session uniqueness, terminal directory evidence and unique enrollment before writing a recovery acknowledgment or launch record.
+For the capped path it also repeats the complete native terminal census, competing hook checks and saved process-generation proof.
 Missing, ambiguous, conflicting or changing evidence holds adoption, and the retained helper's lifecycle and enrollment records stay intact.
 The same bounded proof can capture the owner of an ordinary saved-model Codex implementer launch from that enrolled Claude session.
 If the initial proof is unavailable, dispatch retains its existing optional-owner capture behavior.

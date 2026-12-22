@@ -110,6 +110,29 @@ class OnboardingTest(unittest.TestCase):
                 self.call("enroll-self", "lane")
         self.assertEqual(self.app.state("orchestrators", {}), {})
 
+    def test_capped_single_visible_owner_preserves_ordinary_paths(self):
+        for harness in ("codex", "muse", "claude"):
+            with self.subTest(harness=harness):
+                self.recipient.update(harness=harness, session=str(uuid.uuid4()))
+                inventory = self.inventory()
+                item = inventory["items"][0]
+                item["omitted"] = {"agents": 2, "projections": 0}
+                item["agents"].extend({"session_id": str(uuid.uuid4()), "kind": harness, "state": "ended"}
+                                      for _ in range(7))
+                with patch.object(mp, "run_json", return_value=self.identify()), \
+                        patch.object(mp.App, "current", return_value=inventory), \
+                        patch.object(mp, "native_hook_store") as native_store:
+                    self.assertEqual(self.app.caller(), self.recipient)
+                    self.call("enroll-self", "lane", "--replace")
+                    self.assertEqual(mp.capture_dispatch_owner(self.app),
+                                     {"status": "verified", "identity": self.recipient})
+                    if harness != "claude":
+                        self.assertEqual(mp.capture_dispatch_owner(self.app, raise_ambiguous=True),
+                                         {"status": "verified", "identity": self.recipient})
+                        token = self.call("status")["active"]["selection"]
+                        self.assertEqual(self.call("adopt", "lane", "--selection", token)["recipient"], self.recipient)
+                    native_store.assert_not_called()
+
     def test_adoption_is_separate_idempotent_and_invalidated_by_selection_or_owner(self):
         self.enroll()
         self.assertEqual(self.call("status")["adoption"]["lane"]["status"], "not_acknowledged")
@@ -446,6 +469,427 @@ class NativeCallerRecoveryTest(unittest.TestCase):
             self.assertEqual(set(finished) - set(after), {f"state/launches/{result['launch']}.json"})
             self.assertEqual({key: finished[key] for key in after}, after)
             stream.assert_called_once()
+
+    @contextlib.contextmanager
+    def capped_inventory(self):
+        historical = {}
+        for index in range(8):
+            session = str(uuid.uuid4())
+            if index < 6:
+                self.item["agents"].append({"session_id": session, "kind": "codex", "state": "ended"})
+            historical[session] = dict(self.record, pid=199 + index, pidStartSeconds=80 + index,
+                                       agentLifecycle="idle" if index < 7 else "running")
+        self.item["omitted"]["agents"] = 2
+        self.processes.update({42: (41, b"claude", 100, 5), 41: (40, b"zsh", 90, 1),
+                               44: (43, b"python3", 103, 9)})
+        metadata = {42: {"pid": 42, "parent": 41, "uid": 501, "tty": "ttys004",
+                         "birth": time.localtime(100)[:6], "command": "/bin/claude"},
+                    40: {"pid": 40, "parent": 39, "uid": 0, "tty": "ttys004",
+                         "birth": time.localtime(80)[:6], "command": "/usr/bin/login"}}
+        pids = {40, 41, 42, 43, 44}
+        with self.native(), patch.object(mp.os, "getpid", return_value=44), \
+                patch.object(mp, "native_ps_identity", side_effect=lambda pid: copy.deepcopy(metadata[pid])), \
+                patch.object(mp, "native_tty_pids", side_effect=lambda tty: set(pids)), \
+                patch.object(mp.os, "kill", side_effect=ProcessLookupError):
+            self.save_hooks("codex", {"sessions": historical, "activeSessionsBySurface": {}})
+            yield historical, pids, metadata
+
+    def test_capped_inventory_recovers_adoption_and_ordinary_dispatch(self):
+        with self.capped_inventory() as (_, pids, _), self.dispatch_fixture() as (dispatch, stream):
+            self.processes.update({43: (42, b"node", 102, 7), 55: (41, b"node", 103, 1),
+                                   56: (41, b"cmux", 103, 2), 57: (41, b"cmux-cua", 103, 3),
+                                   58: (41, b"zsh", 103, 4)})
+            pids.update({55, 56, 57, 58})
+            before = self.saved_bytes()
+            adopted = self.adopt()
+            self.assertEqual(adopted["recipient"], self.recipient)
+            after = self.saved_bytes()
+            self.assertEqual(set(after) - set(before), {"state/adoptions.json"})
+            self.assertEqual({key: after[key] for key in before}, before)
+            result = dispatch()
+            launch_path = f"launches/{result['launch']}"
+            self.assertEqual(self.app.state(launch_path, None)["recovery_provenance"]["owner"],
+                             {"status": "verified", "identity": self.recipient})
+            finished = self.saved_bytes()
+            self.assertEqual(set(finished) - set(after), {f"state/{launch_path}.json"})
+            self.assertEqual({key: finished[key] for key in after}, after)
+            stream.assert_called_once()
+
+    def test_capped_inventory_refuses_competing_or_unknown_terminal_process(self):
+        with self.capped_inventory() as (_, pids, metadata), self.dispatch_fixture() as (dispatch, stream):
+            original = dict(self.processes)
+            original_pids = set(pids)
+            for label, change in (
+                ("unreadable extra", lambda: pids.add(55)),
+                ("live Codex", lambda: (pids.add(55), self.processes.update({55: (41, b"codex", 103, 1)}))),
+                ("platform Codex", lambda: (pids.add(55), self.processes.update({55: (41, b"codex-aarch64-a", 103, 1)}))),
+                ("live Claude", lambda: (pids.add(55), self.processes.update({55: (41, b"claude", 103, 1)}))),
+                ("live OpenCode", lambda: (pids.add(55), self.processes.update({55: (41, b"opencode", 103, 1)}))),
+                ("live Muse", lambda: (pids.add(55), self.processes.update({55: (41, b"muse", 103, 1)}))),
+                ("missing executable", lambda: (pids.add(55), self.processes.update({55: (41, b"", 103, 1)}))),
+                ("owner missing", lambda: pids.remove(42)),
+                ("login missing", lambda: pids.remove(40)),
+                ("caller birth mismatch", lambda: self.processes.update({44: (43, b"python3", 101, 9)})),
+                ("owner birth mismatch", lambda: self.processes.update({42: (41, b"claude", 100, 6)})),
+                ("tty birth mismatch", lambda: metadata[42].update(birth=time.localtime(101)[:6])),
+            ):
+                with self.subTest(case=label):
+                    self.processes.clear(); self.processes.update(original)
+                    pids.clear(); pids.update(original_pids)
+                    metadata[42].update(birth=time.localtime(100)[:6])
+                    change()
+                    self.assert_refusal()
+                    result = dispatch()
+                    launch = self.app.state(f"launches/{result['launch']}", None)
+                    self.assertEqual(launch["recovery_provenance"]["owner"], {"status": "unavailable"})
+                    stream.assert_called()
+
+    def test_capped_inventory_ignores_only_kernel_verified_zombie(self):
+        import ctypes
+        from types import SimpleNamespace
+
+        native_reader = mp.native_process_reader
+        fields = {"pid": 55, "status": 5, "parent": 41, "command": b"codex",
+                  "birth_seconds": 103, "birth_microseconds": 1}
+        returned_size = None
+
+        def proc_pidinfo(pid, flavor, arg, buffer, size):
+            self.assertEqual((pid, flavor), (55, 3))
+            if arg == 0:
+                return 0  # The default lookup excludes zombies.
+            self.assertEqual(arg, 1)
+            for key, value in fields.items():
+                setattr(buffer._obj, key, value)
+            return size if returned_size is None else returned_size
+
+        with patch.object(mp.sys, "platform", "darwin"), \
+                patch.object(ctypes, "CDLL", return_value=SimpleNamespace(proc_pidinfo=proc_pidinfo)):
+            reader = native_reader()
+        with self.capped_inventory() as (_, pids, _), self.dispatch_fixture() as (dispatch, stream):
+            pids.add(55)
+            self.assert_refusal()  # An unreadable census member still blocks recovery.
+            original = dict(fields)
+            for changed, returned_size in (({}, 0), ({}, 8), ({"pid": 56}, None), ({"status": 0}, None),
+                                           ({"birth_seconds": 0}, None), ({"birth_microseconds": 1000000}, None),
+                                           ({"parent": 0}, None), ({"command": b""}, None)):
+                with self.subTest(fields=changed, returned_size=returned_size):
+                    fields.clear(); fields.update(original); fields.update(changed)
+                    self.processes[55] = reader(55)
+                    self.assert_refusal()
+            returned_size = None
+            fields.clear(); fields.update(original)
+            zombie = reader(55)
+            self.processes[55] = zombie
+            self.assertEqual(self.adopt()["recipient"], self.recipient)
+            result = dispatch()
+            launch = self.app.state(f"launches/{result['launch']}", None)
+            self.assertEqual(launch["recovery_provenance"]["owner"],
+                             {"status": "verified", "identity": self.recipient})
+            stream.assert_called_once()
+
+            # A zombie generation still participates in saved hook checks.
+            other = dict(self.record, surfaceId=str(uuid.uuid4()), pid=55, pidStartSeconds=103, pidStartMicroseconds=1)
+            self.save_hooks("opencode", {"sessions": {"ses_other": other}})
+            self.assert_refusal()
+            self.save_hooks("opencode", {"sessions": {}})
+
+            # An actual live harness with the same PID is never excused.
+            fields["status"] = 2
+            self.processes[55] = reader(55)
+            self.assert_refusal()
+
+            # Every identity-bearing process must remain live, including the
+            # special login boundary that normally uses independent ps evidence.
+            self.processes[55] = zombie
+            expected = (42, 100, 5)
+            ancestry = mp.native_caller_ancestry(self.processes.get, expected)
+            for pid in (40, 41, 42, 43, 44):
+                with self.subTest(identity_pid=pid):
+                    previous = self.processes.get(pid)
+                    self.processes[pid] = zombie
+                    with self.assertRaises(mp.PreferenceError):
+                        mp.native_terminal_census(self.processes.get, expected, ancestry)
+                    self.assert_refusal()
+                    self.processes[pid] = previous
+
+    def test_capped_inventory_rechecks_after_zombie_reaped(self):
+        with self.capped_inventory() as (_, pids, _), self.dispatch_fixture() as (dispatch, stream):
+            zombie = mp.NativeZombieProcess((41, b"node", 103, 1))
+            for command in (self.adopt, dispatch):
+                for changed in (None, (41, b"codex", 104, 1)):
+                    with self.subTest(command=command.__name__, changed=changed):
+                        pids.add(55)
+                        self.processes[55] = zombie
+                        observed = 0
+
+                        def raced_inventory():
+                            nonlocal observed
+                            observed += 1
+                            if observed == 3:
+                                self.processes[55] = changed
+                            return copy.deepcopy(self.current)
+
+                        before = self.saved_bytes()
+                        with patch.object(mp.App, "current", side_effect=raced_inventory), self.assertRaises(mp.PreferenceError):
+                            command()
+                        self.assertEqual(observed, 3)
+                        self.assertEqual(self.saved_bytes(), before)
+                        stream.assert_not_called()
+            for command in (self.adopt, dispatch):
+                with self.subTest(command=command.__name__):
+                    pids.add(55)
+                    self.processes[55] = zombie
+                    observed = 0
+
+                    def inventory():
+                        nonlocal observed
+                        observed += 1
+                        if observed == 3:
+                            pids.remove(55)
+                            self.processes.pop(55)
+                        return copy.deepcopy(self.current)
+
+                    with patch.object(mp.App, "current", side_effect=inventory):
+                        result = command()
+                    self.assertGreaterEqual(observed, 3)
+                    self.assertNotIn(55, pids)
+                    if command == self.adopt:
+                        self.assertEqual(result["recipient"], self.recipient)
+                    else:
+                        launch = self.app.state(f"launches/{result['launch']}", None)
+                        self.assertEqual(launch["recovery_provenance"]["owner"],
+                                         {"status": "verified", "identity": self.recipient})
+            stream.assert_called_once()
+
+    def test_capped_inventory_refuses_unverified_saved_bindings(self):
+        with self.capped_inventory() as (historical, _, _), self.dispatch_fixture() as (dispatch, stream):
+            original = copy.deepcopy(historical)
+            hidden = list(historical)[-1]
+            record = original[hidden]
+            for label, change in (
+                ("live hidden birth", lambda: self.processes.update({record["pid"]: (1, b"codex", record["pidStartSeconds"], 5)})),
+                ("earlier hidden birth", lambda: self.processes.update({record["pid"]: (1, b"codex", 1, 1)})),
+                ("missing hidden birth", lambda: historical[hidden].pop("pidStartSeconds")),
+                ("competing workspace", lambda: historical[hidden].update(workspaceId=str(uuid.uuid4()))),
+                ("unbound visible", lambda: historical.pop(next(iter(historical)))),
+            ):
+                with self.subTest(case=label):
+                    historical.clear(); historical.update(copy.deepcopy(original))
+                    self.processes.pop(record["pid"], None)
+                    change()
+                    self.save_hooks("codex", {"sessions": historical, "activeSessionsBySurface": {}})
+                    self.assert_refusal()
+                    result = dispatch()
+                    launch = self.app.state(f"launches/{result['launch']}", None)
+                    self.assertEqual(launch["recovery_provenance"]["owner"], {"status": "unavailable"})
+            self.processes.pop(record["pid"], None)
+            self.save_hooks("codex", {"sessions": original, "activeSessionsBySurface": {
+                str(uuid.uuid4()): {"sessionId": hidden}}})
+            self.assert_refusal()
+            self.save_hooks("codex", {"sessions": original})
+            self.assertEqual(self.adopt()["recipient"], self.recipient)
+            for lifecycle in ("unknown", "needsInput"):
+                original[hidden]["agentLifecycle"] = lifecycle
+                original[next(iter(original))]["agentLifecycle"] = lifecycle
+                self.save_hooks("codex", {"sessions": original})
+                self.assertEqual(self.adopt()["recipient"], self.recipient)
+                self.processes[record["pid"]] = (1, b"codex", record["pidStartSeconds"], 5)
+                self.assert_refusal()
+                self.processes.pop(record["pid"])
+            self.save_hooks("codex", {"sessions": original, "activeSessionsBySurface": None})
+            self.assert_refusal()
+            self.save_hooks("codex", {"sessions": original, "activeSessionsBySurface": {}})
+            with patch.object(mp.os, "kill", return_value=None):
+                self.assert_refusal()  # A missing kernel read alone is no death proof.
+
+    def test_capped_inventory_checks_other_saved_harness_bindings(self):
+        with self.capped_inventory():
+            unrelated = str(uuid.uuid4())
+            record = {"surfaceId": unrelated, "pid": 500, "pidStartSeconds": 99, "pidStartMicroseconds": 1}
+            self.save_hooks("opencode", {"sessions": {"ses_other": record}})
+            self.assertEqual(self.adopt()["recipient"], self.recipient)
+            for store in (
+                {"sessions": {"ses_other": dict(record, surfaceId=self.recipient["surface"])}, "activeSessionsBySurface": {}},
+                {"sessions": {"ses_other": {}}, "activeSessionsBySurface": {}},
+                {"sessions": {"ses_other": record}, "activeSessionsBySurface": None},
+                {"sessions": {}, "activeSessionsBySurface": {self.recipient["surface"]: {"sessionId": "ses_other"}}},
+                {"sessions": {self.recipient["session"]: record}, "activeSessionsBySurface": {}},
+            ):
+                self.save_hooks("opencode", store)
+                self.assert_refusal()
+
+    def test_capped_terminal_process_with_conflicting_hook_elsewhere_refuses(self):
+        with self.capped_inventory() as (_, pids, _):
+            pids.add(55)
+            self.processes[55] = (41, b"node", 103, 1)
+            unrelated = str(uuid.uuid4())
+            record = dict(self.record, surfaceId=unrelated, pid=55, pidStartSeconds=103, pidStartMicroseconds=1)
+            for harness in ("claude", "codex", "opencode"):
+                with self.subTest(harness=harness):
+                    original = mp.native_hook_store(harness, optional=True)
+                    for competing in (record, dict(record, pidStartSeconds=104), dict(record, pidStartSeconds=None)):
+                        changed = copy.deepcopy(original)
+                        changed["sessions"][str(uuid.uuid4())] = competing
+                        self.save_hooks(harness, changed)
+                        self.assert_refusal()
+                    changed["sessions"] = {**original["sessions"], str(uuid.uuid4()): dict(record, pidStartSeconds=102)}
+                    self.save_hooks(harness, changed)
+                    self.assertEqual(self.adopt()["recipient"], self.recipient)
+                    self.save_hooks(harness, original)
+            self.assertEqual(self.adopt()["recipient"], self.recipient)
+
+    def test_capped_inventory_refuses_malformed_projection(self):
+        with self.capped_inventory():
+            baseline = copy.deepcopy(self.current)
+            for change in (
+                lambda item: item["agents"].pop(),
+                lambda item: item["agents"][2].update(session_id="unknown"),
+                lambda item: item["agents"][2].update(state="working"),
+                lambda item: item["agents"][2].update(session_id=item["agents"][3]["session_id"]),
+                lambda item: item["omitted"].update(agents=True),
+                lambda item: item["omitted"].update(projections=1),
+                lambda item: item["agents"][1].update(state="ended"),
+            ):
+                self.current = copy.deepcopy(baseline)
+                change(self.current["items"][0])
+                self.assert_refusal()
+
+    def test_capped_sole_visible_claude_requires_exact_native_proof(self):
+        with self.capped_inventory() as (historical, _, _), self.dispatch_fixture() as (dispatch, stream):
+            # Replace the idle helper with an independently bound ended Codex row.
+            hidden = next(key for key in historical if key not in {row["session_id"] for row in self.item["agents"]})
+            self.item["agents"][1] = {"session_id": hidden, "kind": "codex", "state": "ended"}
+            self.assertEqual(self.adopt()["recipient"], self.recipient)
+            result = dispatch()
+            launch = self.app.state(f"launches/{result['launch']}", None)
+            self.assertEqual(launch["recovery_provenance"]["owner"], {"status": "verified", "identity": self.recipient})
+            stream.assert_called_once()
+            with patch.object(mp, "native_process_reader", side_effect=mp.PreferenceError("unavailable")):
+                self.assert_refusal()
+
+    def test_helper_active_pointer_without_saved_session_refuses_both_paths(self):
+        for fixture in (self.native, self.capped_inventory):
+            with self.subTest(fixture=fixture.__name__), fixture():
+                for harness in ("claude", "codex", "opencode"):
+                    original = mp.native_hook_store(harness, optional=True)
+                    changed = copy.deepcopy(original)
+                    changed.setdefault("activeSessionsBySurface", {})[str(uuid.uuid4())] = {
+                        "sessionId": self.helper["session_id"]}
+                    self.save_hooks(harness, changed)
+                    self.assert_refusal()
+                    for malformed in (None, [], {str(uuid.uuid4()): {}}, {str(uuid.uuid4()): None}):
+                        self.save_hooks(harness, {**original, "activeSessionsBySurface": malformed})
+                        self.assert_refusal()
+                    self.save_hooks(harness, original)
+
+    def test_capped_ordinary_processes_may_change_during_final_recheck(self):
+        with self.capped_inventory() as (_, pids, _), self.dispatch_fixture() as (dispatch, stream):
+            pids.add(55)
+            self.processes[55] = (41, b"node", 103, 1)
+            observed = 0
+
+            def inventory():
+                nonlocal observed
+                observed += 1
+                if observed in (3, 6):
+                    pids.discard(55)
+                    pids.add(56)
+                    self.processes[56] = (41, b"cmux-cua", 104, 1)
+                return copy.deepcopy(self.current)
+
+            with patch.object(mp.App, "current", side_effect=inventory):
+                self.assertEqual(self.adopt()["recipient"], self.recipient)
+                pids.remove(56)
+                pids.add(55)
+                result = dispatch()
+                launch = self.app.state(f"launches/{result['launch']}", None)
+                self.assertEqual(launch["recovery_provenance"]["owner"], {"status": "verified", "identity": self.recipient})
+                stream.assert_called_once()
+
+    def test_capped_inventory_does_not_match_omitted_count_to_saved_identities(self):
+        with self.capped_inventory() as (historical, _, _):
+            # There need not be one saved hook per omitted row. Process and hook
+            # generation evidence is independent of the hidden projection history.
+            self.item["omitted"]["agents"] = 3
+            self.assertEqual(self.adopt()["recipient"], self.recipient)
+            # A hidden saved generation independently proven reused also suffices.
+            record = list(historical.values())[-1]
+            self.processes[record["pid"]] = (1, b"other", 300, 1)
+            self.assertEqual(self.adopt()["recipient"], self.recipient)
+
+    def test_capped_inventory_rechecks_census_and_hook_birth_at_final_write(self):
+        with self.capped_inventory() as (historical, pids, _), self.dispatch_fixture() as (dispatch, stream):
+            hidden = list(historical.values())[-1]
+            original_processes = dict(self.processes)
+            original_pids = set(pids)
+            for command in (self.adopt, dispatch):
+                for change in (
+                    lambda: pids.add(55),
+                    lambda: (pids.add(55), self.processes.update({55: (41, b"codex", 103, 1)})),
+                    lambda: self.processes.update({44: (43, b"python3", 104, 9)}),
+                    lambda: self.processes.update({hidden["pid"]: (1, b"codex", hidden["pidStartSeconds"], 5)}),
+                ):
+                    self.processes.clear(); self.processes.update(original_processes)
+                    pids.clear(); pids.update(original_pids)
+                    observed = 0
+
+                    def inventory():
+                        nonlocal observed
+                        observed += 1
+                        if observed == 3:
+                            change()
+                        return copy.deepcopy(self.current)
+
+                    before = self.saved_bytes()
+                    with patch.object(mp.App, "current", side_effect=inventory), self.assertRaises(mp.PreferenceError):
+                        command()
+                    self.assertEqual(observed, 3)
+                    self.assertEqual(self.saved_bytes(), before)
+                    stream.assert_not_called()
+
+    def test_terminal_census_requires_complete_agreeing_kernel_and_ps_observations(self):
+        import ctypes
+        from types import SimpleNamespace
+
+        kernel = [40, 42]
+        byte_count = 8
+
+        def proc_listpids(kind, device, rows, capacity):
+            self.assertEqual((kind, device), (3, 123))
+            self.assertGreater(capacity, 8)
+            for index, pid in enumerate(kernel):
+                rows[index] = pid
+            return byte_count
+
+        with patch.object(mp.sys, "platform", "darwin"), \
+                patch.object(mp.os, "stat", return_value=SimpleNamespace(st_mode=stat.S_IFCHR, st_rdev=123)), \
+                patch.object(ctypes, "CDLL", return_value=SimpleNamespace(proc_listpids=proc_listpids)), \
+                patch.object(mp.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, "40\n42\n", "")
+            self.assertEqual(mp.native_tty_pids("ttys004"), {40, 42})
+            self.assertEqual(run.call_args.args[0], ["/bin/ps", "-t", "/dev/ttys004", "-o", "pid="])
+            self.assertTrue(run.call_args.kwargs["start_new_session"])
+            birth = time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(100))
+            run.side_effect = [subprocess.CompletedProcess([], 0, f"42 41 501 ttys004 {birth} /bin/claude\n", ""),
+                               subprocess.CompletedProcess([], 0, "40\n42\n", "")]
+            self.assertEqual(mp.native_tty_pids(mp.native_ps_identity(42)["tty"]), {40, 42})
+            run.side_effect = None
+            for byte_count in (0, 7, 4096 * 4, -1):
+                with self.subTest(byte_count=byte_count), self.assertRaises(mp.PreferenceError):
+                    mp.native_tty_pids("s004")
+            byte_count = 8
+            for kernel in ([40, 40], [40, 0], [40, 43]):
+                with self.subTest(kernel=kernel), self.assertRaises(mp.PreferenceError):
+                    mp.native_tty_pids("s004")
+            kernel = [40, 42]
+            for result in (subprocess.CompletedProcess([], 0, "40\n42\n", "warning"),
+                           subprocess.CompletedProcess([], 1, "40\n42\n", ""),
+                           subprocess.CompletedProcess([], 0, "40\n42\n42\n", ""),
+                           subprocess.CompletedProcess([], 0, "40\n?\n", ""),
+                           subprocess.CompletedProcess([], 0, "40\n", "")):
+                run.return_value = result
+                with self.assertRaises(mp.PreferenceError):
+                    mp.native_tty_pids("s004")
 
     def test_root_login_boundary_refuses_unproven_or_competing_ancestry(self):
         with self.login_fixture() as metadata, self.dispatch_fixture() as (dispatch, stream):
@@ -820,6 +1264,97 @@ class NativeCallerRecoveryTest(unittest.TestCase):
             child.wait(timeout=5)
             child.stdout.close()
         self.assertIsNone(reader(child.pid))
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS controlling terminal process evidence")
+    def test_native_tty_census_on_disposable_terminal(self):
+        import pty
+
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        device = os.ttyname(slave)
+        self.assertTrue(device.startswith("/dev/ttys"))
+        child = subprocess.Popen([sys.executable, "-c", "import fcntl, termios, time; "
+                                  "fcntl.ioctl(0, termios.TIOCSCTTY, 0); print('ready', flush=True); time.sleep(30)"],
+                                 stdin=slave, stdout=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), "ready")
+            tty = mp.native_ps_identity(child.pid)["tty"]
+            self.assertEqual(mp.native_tty_pids(tty), {child.pid})
+            for stdout in ("", f"{child.pid}\n{child.pid}\n", f"{child.pid}\n999999\n", "unknown\n"):
+                with self.subTest(stdout=stdout), patch.object(mp.subprocess, "run", return_value=
+                        subprocess.CompletedProcess([], 0, stdout, "")), self.assertRaises(mp.PreferenceError):
+                    mp.native_tty_pids(tty)
+        finally:
+            child.terminate()
+            child.wait(timeout=5)
+            child.stdout.close()
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS controlling terminal process evidence")
+    def test_native_terminal_census_with_unreaped_child(self):
+        import pty
+
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        script = """
+import fcntl, os, sys, termios
+fcntl.ioctl(int(sys.argv[1]), termios.TIOCSCTTY, 0)
+pid = os.fork()
+if pid == 0:
+    os._exit(0)
+if hasattr(os, 'waitid'):
+    os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+print(pid, flush=True)
+sys.stdin.readline()
+os.waitpid(pid, 0)
+print('reaped', flush=True)
+sys.stdin.readline()
+"""
+        child = subprocess.Popen([sys.executable, "-c", script, str(slave)],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                 pass_fds=(slave,), start_new_session=True)
+        try:
+            zombie = int(child.stdout.readline())
+            # Synchronize the fixture on actual exit without reaping the child.
+            if not hasattr(os, "waitid"):
+                deadline = time.monotonic() + 5
+                while True:
+                    status = subprocess.check_output(["/bin/ps", "-p", str(zombie), "-o", "stat="], text=True)
+                    if status.strip().startswith("Z"):
+                        break
+                    self.assertLess(time.monotonic(), deadline, "Disposable child did not exit")
+                    time.sleep(0.01)
+            reader = mp.native_process_reader()
+            zombie_process = reader(zombie)
+            self.assertIsInstance(zombie_process, mp.NativeZombieProcess)
+            self.assertTrue(mp.valid_native_process(zombie_process.process))
+            self.assertEqual(zombie_process.process[0], child.pid)
+            owner = reader(child.pid)
+            self.assertTrue(mp.valid_native_process(owner))
+            expected = (child.pid, *owner[2:])
+            ancestry = {"chain": [(child.pid, *owner)], "login_boundary": None}
+            tty = mp.native_ps_identity(child.pid)["tty"]
+            self.assertEqual(mp.native_tty_pids(tty), {child.pid, zombie})
+            census, generations = mp.native_terminal_census(reader, expected, ancestry)
+            self.assertEqual(generations, {child.pid: expected[1:], zombie: zombie_process.process[2:]})
+
+            child.stdin.write("reap\n")
+            child.stdin.flush()
+            self.assertEqual(child.stdout.readline().strip(), "reaped")
+            self.assertIsNone(reader(zombie))
+            self.assertEqual(mp.native_tty_pids(tty), {child.pid})
+            confirmed, generations = mp.native_terminal_census(reader, expected, ancestry)
+            self.assertEqual(confirmed, census)
+            self.assertEqual(generations, {child.pid: expected[1:]})
+        finally:
+            child.stdin.close()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
+            child.stdout.close()
 
 
 if __name__ == "__main__":
