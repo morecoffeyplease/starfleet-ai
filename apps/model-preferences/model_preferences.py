@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import copy
+from dataclasses import dataclass
 import datetime as dt
 import errno
 import fcntl
@@ -586,6 +587,11 @@ NATIVE_PROCESS_FIELDS = ("pid", "pidStartSeconds", "pidStartMicroseconds")
 ACTIVE_PROJECTION_STATES = ("working", "idle", "needs_input")
 
 
+@dataclass(frozen=True)
+class NativeZombieProcess:
+    process: tuple
+
+
 def native_process_reader():
     require(sys.platform == "darwin", "Exact native process evidence is unavailable on this platform.")
     import ctypes
@@ -607,10 +613,13 @@ def native_process_reader():
     def read_process(pid):
         info = ProcessInfo()
         size = ctypes.sizeof(info)
-        # PROC_PIDTBSDINFO == 3; status 5 (SZOMB) is a terminated process.
-        if proc_pidinfo(pid, 3, 0, ctypes.byref(info), size) != size or info.pid != pid or info.status not in (1, 2, 3, 4):
+        # PROC_PIDTBSDINFO (3) with arg 1 includes unreaped processes.
+        if proc_pidinfo(pid, 3, 1, ctypes.byref(info), size) != size or info.pid != pid:
             return None
-        return info.parent, info.command, info.birth_seconds, info.birth_microseconds
+        process = (info.parent, info.command, info.birth_seconds, info.birth_microseconds)
+        if info.status == 5:  # SZOMB; keep distinct from live or unavailable evidence.
+            return NativeZombieProcess(process)
+        return process if info.status in (1, 2, 3, 4) else None
 
     return read_process
 
@@ -879,10 +888,18 @@ def native_terminal_census(reader, expected, ancestry):
     caller_process = None
     generations = {}
     for pid in sorted(pids):
+        process = reader(pid)
+        if isinstance(process, NativeZombieProcess):
+            require(valid_native_process(process.process) and pid != expected[0] and pid not in chain
+                    and pid != os.getpid() and (login is None or pid != login["pid"]),
+                    "Native terminal zombie process generation is unavailable or identity-bearing.")
+            # Its kernel birth still participates in the saved hook conflict
+            # checks, but it cannot compete as a live executable occupant.
+            generations[pid] = process.process[2:]
+            continue
         if login is not None and pid == login["pid"]:
             require(native_ps_identity(pid) == login, "Native terminal login generation changed.")
             continue
-        process = reader(pid)
         require(valid_native_process(process), "Native terminal process generation is unavailable or ambiguous.")
         generations[pid] = process[2:]
         require(pid == expected[0] or not native_harness_command(process[1]),

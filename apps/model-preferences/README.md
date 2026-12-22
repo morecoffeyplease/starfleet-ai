@@ -108,7 +108,9 @@ Each non-owner saved binding on the terminal must be a Codex binding with a prov
 Its saved lifecycle text may be stale, including `unknown` or `needsInput`, and never substitutes for process-generation evidence.
 Other native hook stores must be readable and free of conflicting terminal, session and process bindings.
 The capped path also requires agreeing macOS kernel and `ps` controlling-terminal PID inventories for the exact Claude terminal, including the proven owner and any verified login boundary.
-Every occupant must have readable bounded process identity evidence, and competing native harness executable identities or other saved hook bindings for those process generations prevent recovery.
+Every occupant must have readable bounded process identity evidence, and competing live native harness executable identities or other saved hook bindings for those process generations prevent recovery.
+An occupant outside the owner and its caller ancestry may be excluded from live executable competition only when the kernel positively identifies its exact process generation as an exited, unreaped zombie.
+The exact calling process and any verified login boundary must also remain live.
 Ordinary unrelated processes may occupy the terminal when their bounded process evidence has no competing native harness identity or hook binding.
 Their arrival or departure between complete censuses does not change the proven owner identity.
 Detached processes are outside the controlling-terminal census, so the saved hook and projection checks independently reject conflicting terminal or session bindings, including active pointers to a projected helper on another surface.

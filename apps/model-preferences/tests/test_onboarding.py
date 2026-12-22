@@ -544,6 +544,123 @@ class NativeCallerRecoveryTest(unittest.TestCase):
                     self.assertEqual(launch["recovery_provenance"]["owner"], {"status": "unavailable"})
                     stream.assert_called()
 
+    def test_capped_inventory_ignores_only_kernel_verified_zombie(self):
+        import ctypes
+        from types import SimpleNamespace
+
+        native_reader = mp.native_process_reader
+        fields = {"pid": 55, "status": 5, "parent": 41, "command": b"codex",
+                  "birth_seconds": 103, "birth_microseconds": 1}
+        returned_size = None
+
+        def proc_pidinfo(pid, flavor, arg, buffer, size):
+            self.assertEqual((pid, flavor), (55, 3))
+            if arg == 0:
+                return 0  # The default lookup excludes zombies.
+            self.assertEqual(arg, 1)
+            for key, value in fields.items():
+                setattr(buffer._obj, key, value)
+            return size if returned_size is None else returned_size
+
+        with patch.object(mp.sys, "platform", "darwin"), \
+                patch.object(ctypes, "CDLL", return_value=SimpleNamespace(proc_pidinfo=proc_pidinfo)):
+            reader = native_reader()
+        with self.capped_inventory() as (_, pids, _), self.dispatch_fixture() as (dispatch, stream):
+            pids.add(55)
+            self.assert_refusal()  # An unreadable census member still blocks recovery.
+            original = dict(fields)
+            for changed, returned_size in (({}, 0), ({}, 8), ({"pid": 56}, None), ({"status": 0}, None),
+                                           ({"birth_seconds": 0}, None), ({"birth_microseconds": 1000000}, None),
+                                           ({"parent": 0}, None), ({"command": b""}, None)):
+                with self.subTest(fields=changed, returned_size=returned_size):
+                    fields.clear(); fields.update(original); fields.update(changed)
+                    self.processes[55] = reader(55)
+                    self.assert_refusal()
+            returned_size = None
+            fields.clear(); fields.update(original)
+            zombie = reader(55)
+            self.processes[55] = zombie
+            self.assertEqual(self.adopt()["recipient"], self.recipient)
+            result = dispatch()
+            launch = self.app.state(f"launches/{result['launch']}", None)
+            self.assertEqual(launch["recovery_provenance"]["owner"],
+                             {"status": "verified", "identity": self.recipient})
+            stream.assert_called_once()
+
+            # A zombie generation still participates in saved hook checks.
+            other = dict(self.record, surfaceId=str(uuid.uuid4()), pid=55, pidStartSeconds=103, pidStartMicroseconds=1)
+            self.save_hooks("opencode", {"sessions": {"ses_other": other}})
+            self.assert_refusal()
+            self.save_hooks("opencode", {"sessions": {}})
+
+            # An actual live harness with the same PID is never excused.
+            fields["status"] = 2
+            self.processes[55] = reader(55)
+            self.assert_refusal()
+
+            # Every identity-bearing process must remain live, including the
+            # special login boundary that normally uses independent ps evidence.
+            self.processes[55] = zombie
+            expected = (42, 100, 5)
+            ancestry = mp.native_caller_ancestry(self.processes.get, expected)
+            for pid in (40, 41, 42, 43, 44):
+                with self.subTest(identity_pid=pid):
+                    previous = self.processes.get(pid)
+                    self.processes[pid] = zombie
+                    with self.assertRaises(mp.PreferenceError):
+                        mp.native_terminal_census(self.processes.get, expected, ancestry)
+                    self.assert_refusal()
+                    self.processes[pid] = previous
+
+    def test_capped_inventory_rechecks_after_zombie_reaped(self):
+        with self.capped_inventory() as (_, pids, _), self.dispatch_fixture() as (dispatch, stream):
+            zombie = mp.NativeZombieProcess((41, b"node", 103, 1))
+            for command in (self.adopt, dispatch):
+                for changed in (None, (41, b"codex", 104, 1)):
+                    with self.subTest(command=command.__name__, changed=changed):
+                        pids.add(55)
+                        self.processes[55] = zombie
+                        observed = 0
+
+                        def raced_inventory():
+                            nonlocal observed
+                            observed += 1
+                            if observed == 3:
+                                self.processes[55] = changed
+                            return copy.deepcopy(self.current)
+
+                        before = self.saved_bytes()
+                        with patch.object(mp.App, "current", side_effect=raced_inventory), self.assertRaises(mp.PreferenceError):
+                            command()
+                        self.assertEqual(observed, 3)
+                        self.assertEqual(self.saved_bytes(), before)
+                        stream.assert_not_called()
+            for command in (self.adopt, dispatch):
+                with self.subTest(command=command.__name__):
+                    pids.add(55)
+                    self.processes[55] = zombie
+                    observed = 0
+
+                    def inventory():
+                        nonlocal observed
+                        observed += 1
+                        if observed == 3:
+                            pids.remove(55)
+                            self.processes.pop(55)
+                        return copy.deepcopy(self.current)
+
+                    with patch.object(mp.App, "current", side_effect=inventory):
+                        result = command()
+                    self.assertGreaterEqual(observed, 3)
+                    self.assertNotIn(55, pids)
+                    if command == self.adopt:
+                        self.assertEqual(result["recipient"], self.recipient)
+                    else:
+                        launch = self.app.state(f"launches/{result['launch']}", None)
+                        self.assertEqual(launch["recovery_provenance"]["owner"],
+                                         {"status": "verified", "identity": self.recipient})
+            stream.assert_called_once()
+
     def test_capped_inventory_refuses_unverified_saved_bindings(self):
         with self.capped_inventory() as (historical, _, _), self.dispatch_fixture() as (dispatch, stream):
             original = copy.deepcopy(historical)
@@ -1171,6 +1288,72 @@ class NativeCallerRecoveryTest(unittest.TestCase):
         finally:
             child.terminate()
             child.wait(timeout=5)
+            child.stdout.close()
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS controlling terminal process evidence")
+    def test_native_terminal_census_with_unreaped_child(self):
+        import pty
+
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        script = """
+import fcntl, os, sys, termios
+fcntl.ioctl(int(sys.argv[1]), termios.TIOCSCTTY, 0)
+pid = os.fork()
+if pid == 0:
+    os._exit(0)
+if hasattr(os, 'waitid'):
+    os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+print(pid, flush=True)
+sys.stdin.readline()
+os.waitpid(pid, 0)
+print('reaped', flush=True)
+sys.stdin.readline()
+"""
+        child = subprocess.Popen([sys.executable, "-c", script, str(slave)],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                 pass_fds=(slave,), start_new_session=True)
+        try:
+            zombie = int(child.stdout.readline())
+            # Synchronize the fixture on actual exit without reaping the child.
+            if not hasattr(os, "waitid"):
+                deadline = time.monotonic() + 5
+                while True:
+                    status = subprocess.check_output(["/bin/ps", "-p", str(zombie), "-o", "stat="], text=True)
+                    if status.strip().startswith("Z"):
+                        break
+                    self.assertLess(time.monotonic(), deadline, "Disposable child did not exit")
+                    time.sleep(0.01)
+            reader = mp.native_process_reader()
+            zombie_process = reader(zombie)
+            self.assertIsInstance(zombie_process, mp.NativeZombieProcess)
+            self.assertTrue(mp.valid_native_process(zombie_process.process))
+            self.assertEqual(zombie_process.process[0], child.pid)
+            owner = reader(child.pid)
+            self.assertTrue(mp.valid_native_process(owner))
+            expected = (child.pid, *owner[2:])
+            ancestry = {"chain": [(child.pid, *owner)], "login_boundary": None}
+            tty = mp.native_ps_identity(child.pid)["tty"]
+            self.assertEqual(mp.native_tty_pids(tty), {child.pid, zombie})
+            census, generations = mp.native_terminal_census(reader, expected, ancestry)
+            self.assertEqual(generations, {child.pid: expected[1:], zombie: zombie_process.process[2:]})
+
+            child.stdin.write("reap\n")
+            child.stdin.flush()
+            self.assertEqual(child.stdout.readline().strip(), "reaped")
+            self.assertIsNone(reader(zombie))
+            self.assertEqual(mp.native_tty_pids(tty), {child.pid})
+            confirmed, generations = mp.native_terminal_census(reader, expected, ancestry)
+            self.assertEqual(confirmed, census)
+            self.assertEqual(generations, {child.pid: expected[1:]})
+        finally:
+            child.stdin.close()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
             child.stdout.close()
 
 
