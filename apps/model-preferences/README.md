@@ -94,6 +94,15 @@ The configured authority label does not grant tool access or change native appro
 
 Enroll orchestrators by stable native workspace, surface and session identity.
 The exact current owner must acknowledge adoption from its own session before the app reports adoption.
+The ordinary caller guard requires one current native owner of the terminal.
+On macOS, an already enrolled Claude owner can also acknowledge the current selection when its fresh local terminal projection retains a differently identified idle Codex helper with no saved native hook record.
+This recovery requires the exact enrolled workspace, surface and session, a unique active Claude hook, matching kernel process birth and caller ancestry, a verified controlling-terminal route and a matching canonical worktree.
+Environment hints corroborate the native evidence.
+A saved sibling hook with stale lifecycle text requires a unique current ended projection and independent proof that its saved process birth is gone.
+Missing, ambiguous, conflicting or changing evidence holds adoption, and the retained helper's lifecycle and enrollment records stay intact.
+The same bounded proof can capture the owner of an ordinary saved-model Codex implementer launch from that enrolled Claude session.
+If the initial proof is unavailable, dispatch retains its existing optional-owner capture behavior.
+A change during a successful recovery holds the launch before its record is written.
 Queued notifications are distinct from delivery receipts, owner acknowledgments and model comprehension.
 Handoff preserves the outgoing session until ownership has transferred, the successor is confirmed active, dependent jobs are checked and the configured authority explicitly approves closure.
 An uncertain close is observed before any retry, and the successor never closes its own tab.
