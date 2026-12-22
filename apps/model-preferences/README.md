@@ -99,8 +99,16 @@ On macOS, an already enrolled Claude owner can also acknowledge the current sele
 This recovery requires the exact enrolled workspace, surface and session, a unique active Claude hook, matching kernel process birth and caller ancestry, a verified controlling-terminal route and a matching canonical worktree.
 If kernel ancestry reaches an unreadable root-owned login process above the sole exact Claude ancestor, bounded process identity fields must prove that login controls the same terminal as Claude and retain that identity through final verification.
 Environment hints corroborate the native evidence.
-A saved sibling hook with stale lifecycle text requires a unique current ended projection and independent proof that its saved process birth is gone.
+With a complete projection, a saved sibling hook with stale lifecycle text requires a unique current ended projection and independent proof that its saved process birth is gone.
+When CMUX reports its eight-agent projection cap on this exact terminal, the enrolled Claude owner and named idle Codex helper must still be visible and unique.
+All visible historical Codex identities must have unique saved hook bindings.
+Each non-owner saved binding on the terminal must be a Codex binding with a proven stopped process generation and no active hook pointer.
+Other native hook stores must be readable and free of conflicting terminal, session and process bindings.
+The capped path also requires agreeing macOS kernel and `ps` controlling-terminal PID inventories containing only the proven Claude ancestry, its verified login boundary and the calling process.
+An extra, unreadable or changing terminal process prevents recovery, including a process with an unrecognized executable.
+This proof establishes live controlling-terminal ownership without identifying omitted projection rows or relying on saved hook counts or lifecycle text to establish process death.
 The final caller check repeats projected helper and ended-session uniqueness, terminal directory evidence and unique enrollment before writing a recovery acknowledgment or launch record.
+For the capped path it also repeats the native terminal census and saved process-generation proof.
 Missing, ambiguous, conflicting or changing evidence holds adoption, and the retained helper's lifecycle and enrollment records stay intact.
 The same bounded proof can capture the owner of an ordinary saved-model Codex implementer launch from that enrolled Claude session.
 If the initial proof is unavailable, dispatch retains its existing optional-owner capture behavior.
