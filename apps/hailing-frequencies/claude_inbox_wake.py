@@ -1,7 +1,9 @@
 """Exact-session Claude hook support for Hailing inbox reminders."""
 import contextlib
 import copy
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shlex
@@ -436,6 +438,168 @@ def set_enabled(app, session, enabled, *, project_root=None, reader=None):
         raise
     return {"session": session, "enabled": True, "project_settings": str(settings_path),
             "covered_until": None, "native_consent_required": True}
+
+
+def _custody_digest(value):
+    # The shared custody journal uses this canonical JSON encoding.
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                     separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _completed_custody(db, session, operation_id, digest):
+    import hailing_frequencies as hf
+
+    row = db.execute(
+        "SELECT plan_json,plan_digest,approval_reference,state,accepted_owner_json,accepted_at "
+        "FROM custody_adoption_operations WHERE operation_id=?", (operation_id,)).fetchone()
+    hf.require(row is not None and row[3] == "complete",
+               "A completed custody adoption operation is required")
+    raw, stored_digest, approval, _, accepted_raw, accepted_at = row
+    try:
+        plan = json.loads(raw)
+        accepted = json.loads(accepted_raw)
+        hf.require(_custody_digest(plan) == stored_digest == digest and
+                   plan["operation_id"] == operation_id,
+                   "Exact immutable custody adoption plan digest is required")
+        hf.require(plan["operation"] == "explicit_current_generation_custody_adoption" and
+                   plan["schema_version"] in (1, 2) and plan["continuity"] == "not_established" and
+                   isinstance(approval, str) and approval.strip() and approval == plan["approval_reference"],
+                   "Custody adoption approval evidence is inconsistent")
+        old_owner, current_owner = plan["old_owner"], plan["current_owner"]
+        hailing = plan["hailing"]
+        old, new = hailing["old_target"], hailing["new_target"]
+        worktree = plan["current_owner_tuple"]["worktree"]
+        hf.require(type(accepted_at) in (int, float) and math.isfinite(accepted_at) and accepted == {
+            "owner": current_owner, "worktree": worktree,
+            "guard": "existing exact native CMUX and hook binding", "continuity": "not_established"},
+            "Completed custody adoption lacks matching current-owner acceptance")
+        keys = ("harness", "session", "surface", "workspace", "started_at")
+        for owner, target, owner_tuple in ((old_owner, old, plan["old_owner_tuple"]),
+                                           (current_owner, new, plan["current_owner_tuple"])):
+            expected = {key: target[key] for key in keys}
+            hf.require(expected["harness"] == "claude" and expected["session"] == session and
+                       {key: owner_tuple[key] for key in keys} == expected,
+                       "Custody adoption does not name this exact Claude owner")
+            if target.get("delivery_transport", "cmux") != "cmux":
+                expected["delivery_transport"] = target["delivery_transport"]
+            hf.require(owner == expected, "Custody adoption owner and Hailing target differ")
+        hf.require(hailing["resource_id"] == session and old["cutoff"] == new["cutoff"] == hailing["cutoff"] and
+                   new == {**old, **{key: current_owner[key] for key in ("surface", "workspace", "started_at")}} and
+                   old["started_at"] < new["started_at"],
+                   "Custody adoption does not preserve the predecessor's Hailing target")
+        event = db.execute(
+            "SELECT plan_digest,old_owner_digest,new_owner_digest,before_digest,after_preserved_digest,committed_at "
+            "FROM custody_adoption_events WHERE operation_id=? AND resource_kind='hailing_session' AND resource_id=?",
+            (operation_id, session)).fetchone()
+        hf.require(event is not None and event[:5] == (
+                   digest, _custody_digest(old_owner), _custody_digest(current_owner),
+                   hailing["before_digest"], hailing["after_preserved_digest"]) and
+                   type(event[5]) in (int, float) and math.isfinite(event[5]) and event[5] >= accepted_at,
+                   "Matching committed Hailing custody adoption event is required")
+        hf.require(isinstance(worktree, str) and old["claude_inbox_wake_project"] == worktree and
+                   old["claude_inbox_wake"]["project_root"] == worktree and
+                   old["claude_inbox_wake"]["enabled"] is True,
+                   "Custody adoption does not preserve the exact opted-in Claude project")
+        predecessor = _target_process_tuple(old)
+        hf.require(_record_process_tuple(old["enrollment_process"]) == predecessor,
+                   "Custody adoption predecessor process pins differ")
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("Completed custody adoption evidence is malformed") from exc
+    return old, new, worktree, predecessor
+
+
+def _require_predecessor_ended(predecessor, reader):
+    import hailing_frequencies as hf
+
+    previous = reader(predecessor[0])
+    if previous is None:
+        # A failed kernel birth lookup alone cannot distinguish absence from unreadable identity.
+        try:
+            os.kill(predecessor[0], 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            pass
+        raise ValueError("Cannot verify that the predecessor Claude process ended")
+    hf.require(len(previous) == 4, "Predecessor process birth evidence is unavailable")
+    observed = _record_process_tuple(dict(zip(RECORD_PROCESS_FIELDS, (predecessor[0], *previous[2:]))))
+    hf.require(observed[1:] != predecessor[1:], "The prior Claude inbox-wake process is still live")
+    hf.require(observed[1:] > predecessor[1:], "Predecessor process birth evidence is ambiguous")
+
+
+def _historical_events(db, session, old, predecessor):
+    import hailing_frequencies as hf
+
+    # Only strictly earlier, independently pinned events can be left held across the refresh.
+    # Custody adoption does not assign a predecessor generation's unresolved wake events.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='claude_inbox_wake_events'").fetchone() is None:
+        # Opt-in alone does not create a wake event table.
+        hf.require(db.execute("SELECT 1 FROM batches WHERE session=? AND outcome='pending_hook' LIMIT 1",
+                              (session,)).fetchone() is None,
+                   "Claude inbox wake event ledger is missing for pending receipts")
+        return 0
+    rows = db.execute(
+        "SELECT started_at,pid,pid_start_seconds,pid_start_microseconds,surface,workspace,created_at,status "
+        "FROM claude_inbox_wake_events WHERE session=? AND status NOT IN ('signaled','resolved')",
+        (session,)).fetchall()
+    for started, pid, seconds, micros, surface, workspace, created, status in rows:
+        birth = _record_process_tuple(dict(zip(RECORD_PROCESS_FIELDS, (pid, seconds, micros))))
+        hf.require(status in ("pending", "claimed", "uncertain") and
+                   type(started) in (int, float) and type(created) in (int, float) and
+                   math.isfinite(started) and math.isfinite(created) and
+                   0 <= started <= created < old["started_at"] and birth[1:] < predecessor[1:] and
+                   seconds + micros / 1_000_000 <= created and
+                   isinstance(surface, str) and isinstance(workspace, str) and
+                   hf.identity(surface) == surface and hf.identity(workspace) == workspace,
+                   "Unresolved Claude inbox wake event has current, predecessor, or ambiguous provenance")
+    return len(rows)
+
+
+def refresh_after_custody(app, session, operation_id, digest):
+    """Refresh both exact process pins under the caller's monitor lock, without touching the ledger."""
+    import hailing_frequencies as hf
+
+    path = app.directory / "receipts.sqlite3"
+    config_path = app.directory / "config.json"
+    hf.require(path.is_file() and not path.is_symlink(), "Completed custody adoption journal is unavailable")
+    hf.require(not config_path.is_symlink(), "Refusing symlink Hailing config")
+    operation_id = str(uuid.UUID(operation_id))
+    reader = _process_reader()
+    with contextlib.closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        old, planned, worktree, predecessor = _completed_custody(db, session, operation_id, digest)
+        hf.require(not app.custody_adoption_hold("hailing_session", session),
+                   "Session is held by an explicit custody adoption")
+        config = app.config()
+        target = next((item for item in config["targets"] if item["session"] == session), None)
+        hf.require(target is not None and target.get("harness") == "claude",
+                   "Session is not an enrolled Claude target")
+        record, records = _native_caller_record(app, target, session, reader=reader, allow_wake_refresh=True)
+        generation = _unique_hook_process(record, records)
+        hf.require(generation[1:] > predecessor[1:], "Current Claude process birth does not follow the predecessor")
+        updated = copy.deepcopy(planned)
+        updated["enrollment_process"] = dict(zip(RECORD_PROCESS_FIELDS, generation))
+        updated["claude_inbox_wake"].update(zip(PROCESS_FIELDS, generation))
+        hf.require(target in (planned, updated), "Current Hailing target differs from completed custody adoption")
+        app.cmux.claude_inbox_wake_binding(updated, allow_draft=False)
+        # Re-read after checking CMUX input/receiving: the hook identity may have changed.
+        record, records = _native_caller_record(app, target, session, reader=reader, allow_wake_refresh=True)
+        hf.require(sum(isinstance(key, str) and key.upper() == session for key in records) == 1 and
+                   _record_process_tuple(record) == generation,
+                   "Current native Claude process is ambiguous or changed")
+        cwd = record.get("cwd") or record.get("workingDirectory")
+        hf.require(isinstance(cwd, str) and str(Path(cwd).expanduser().resolve(strict=True)) == worktree,
+                   "Current native Claude worktree differs from completed custody adoption")
+        _require_predecessor_ended(predecessor, reader)
+        held = _historical_events(db, session, old, predecessor)
+        changed = target != updated
+        if changed:
+            target.update(updated)
+            hf.atomic_json(config_path, app.config(config))
+        # No database writes: retain every receipt, lease, event, and custody record.
+        db.rollback()
+    return {"session": session, "enabled": True, "changed": changed, "operation_id": operation_id,
+            "plan_digest": digest, "historical_unresolved_events_preserved": held}
 
 
 def queue_event(db, target, messages, batch_token, now):

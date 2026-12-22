@@ -2419,6 +2419,11 @@ def parser():
     inbox_wake_enable.add_argument("--session", required=True)
     inbox_wake_enable.add_argument("--project-dir", type=Path,
                                    help="Exact Claude project directory (defaults to the native project context)")
+    inbox_wake_refresh = inbox_wake_sub.add_parser(
+        "refresh", help="Refresh both process pins after completed exact-owner custody adoption")
+    inbox_wake_refresh.add_argument("--session", required=True)
+    inbox_wake_refresh.add_argument("--operation-id", required=True)
+    inbox_wake_refresh.add_argument("--plan-digest", required=True)
     inbox_wake_disable = inbox_wake_sub.add_parser("disable", help="Disable one exact Claude inbox wake route")
     inbox_wake_disable.add_argument("--session", required=True)
     inbox_wake_status = inbox_wake_sub.add_parser("status", help="Inspect hook coverage and pending wake events")
@@ -2564,7 +2569,7 @@ def main(argv=None):
         _report, exit_code = run_hook(app)
         raise SystemExit(exit_code)
     if args.command == "inbox-wake":
-        from claude_inbox_wake import set_enabled, status as inbox_wake_status
+        from claude_inbox_wake import refresh_after_custody, set_enabled, status as inbox_wake_status
         session = session_identity(args.session, "claude")
         if args.inbox_wake_action == "status":
             config = app.config()
@@ -2575,6 +2580,9 @@ def main(argv=None):
         if args.inbox_wake_action == "enable":
             with app.locked():
                 return set_enabled(app, session, True, project_root=args.project_dir)
+        if args.inbox_wake_action == "refresh":
+            with app.locked():
+                return refresh_after_custody(app, session, args.operation_id, args.plan_digest)
         with app.locked():
             return set_enabled(app, session, False)
     if args.command == "agent-notify-diagnostic":

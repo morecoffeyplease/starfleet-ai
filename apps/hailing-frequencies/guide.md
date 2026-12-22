@@ -52,6 +52,19 @@ It does not change Claude permissions, global settings, Codex delivery, timers, 
 Claude may require its own native project trust confirmation before loading project hooks; resolve that only in Claude's supported UI.
 After a restart, recover the exact Hailing enrollment first, then rerun this enable command from the current Claude owner in the same project to refresh the saved process.
 The old process must have ended and unresolved inbox wake events must be reconciled before that refresh.
+If an operator-approved [custody adoption](../discord-watch/guide.md#explicit-current-generation-custody-adoption) has completed for this exact Claude session, use its operation ID and plan digest to refresh both the enrollment and inbox-wake process pins:
+
+```sh
+hailing-frequencies inbox-wake refresh --session YOUR_CLAUDE_SESSION_UUID \
+  --operation-id OPERATION_UUID --plan-digest PREVIEW_DIGEST
+```
+
+Run this from the adopted native Claude owner in the same canonical project, after the predecessor process has ended.
+Hailing checks the completed approval plan and committed Hailing adoption event in its own receipt database, the preserved target and cutoff, and the live native owner and receiving guards.
+Unresolved events with proven earlier generation, process birth and creation time remain held in the ledger, including those from an earlier pane.
+Unresolved current or predecessor generation events and ambiguous event provenance block refresh.
+The command updates both process pins together, preserves all receipts and events, and uses the existing local project hooks.
+Repeating it with the same proof and exact process is safe.
 Each native Stop or StopFailure callback parks a finite waiter for up to eight hours, and `status` reports whether recent coverage exists and its `covered_until` deadline.
 The existing Hailing worker continues to scan the inbox; this hook adds no persistent worker or duplicate service.
 The wake path requires the exact active Claude session, surface, workspace, process birth tuple, enabled native message receiving, and a unique active hook record.

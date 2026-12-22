@@ -81,6 +81,10 @@ If the native hook fails to deliver a message, leave it unacknowledged.
 `pending_events` counts only events a future exact hook may claim, while `event_counts` also shows claimed, signaled, resolved, and uncertain events.
 Inspect both fields because zero pending events does not resolve an uncertain or already-claimed wake.
 An uncertain hook feedback result is retained and is never automatically replayed.
+After a completed, approved custody adoption, the current exact Claude owner can use `hailing-frequencies inbox-wake refresh --session CLAUDE_SESSION_UUID --operation-id OPERATION_UUID --plan-digest PREVIEW_DIGEST` to refresh both the enrollment and wake process pins.
+The command checks the shared Hailing custody journal, exact adopted target, canonical project, and native process evidence, and preserves all existing receipts and wake events.
+Unresolved events from a proven earlier generation remain held while current, predecessor, or ambiguous unresolved events block this refresh.
+See the [inbox-wake guide](guide.md#claude-inbox-wakes-with-finite-native-coverage) for the exact-owner recovery conditions.
 Use `hailing-frequencies inbox-wake disable --session CLAUDE_SESSION_UUID` from that exact session to disable this route while preserving pending events and receipts.
 The command removes Hailing's marked project hooks when no other opted-in Hailing Claude session uses that same project; it preserves a shared hook needed by another opted-in session.
 The opt-in is configured state, while `covered` status is recent waiter evidence; neither status proves that Claude received, read, or acted on a message.
