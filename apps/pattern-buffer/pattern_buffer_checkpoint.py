@@ -1594,6 +1594,179 @@ def _report(ci, root, gitdir, harness, session, state, include_note=False):
     return result
 
 
+class StaleDashboardRevision(ValueError):
+    """A dashboard checkpoint edit no longer matches its current publication or draft."""
+
+
+def _dashboard_revision(state, draft_signature):
+    value = {"identity": state["identity"], "note_sha256": state.get("note_sha256"),
+             "published_at": state.get("published_at"), "draft_signature": draft_signature}
+    return _digest(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                              separators=(",", ":")).encode("utf-8"))
+
+
+def _dashboard_publication(ci, root, gitdir, harness, session, state):
+    state_path = _state_path(gitdir, harness, session)
+    note_path = Path(state["checkpoint_path"])
+    previous_path = Path(state["previous_path"])
+    draft = Path(state["draft_path"])
+    identity = _identity(root, gitdir, harness, session)
+    key = _digest(json.dumps(identity, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":")).encode("utf-8"))
+    journal = state_path.with_name("dashboard-publication.json")
+    scope = "pattern-buffer.dashboard-checkpoint.v1:" + key
+    return ci.auxiliary("sessions").DashboardPublication(
+        journal, scope, (state_path, note_path, previous_path, draft), preserve_external=(draft,))
+
+
+def dashboard_snapshot(ci, root, gitdir, harness, session):
+    """Read the exact owner's current draft and publication state under the checkpoint lock."""
+    path = _state_path(gitdir, harness, session)
+    if not path.exists() and not path.is_symlink():
+        return {"initialized": False, "note_limit_bytes": NOTE_LIMIT}
+    _check_path(path)
+    with ci.locked(_lock_path(path)):
+        _, state = _load_state(ci, root, gitdir, harness, session)
+        draft = _verify_draft(ci, root, gitdir, harness, session, state, missing_ok=True)
+        _dashboard_publication(ci, root, gitdir, harness, session, state).recover()
+        _, state = _load_state(ci, root, gitdir, harness, session)
+        draft = _verify_draft(ci, root, gitdir, harness, session, state, missing_ok=True)
+        draft_text = None
+        draft_signature = state["draft_signature"]
+        draft_error = "editable checkpoint draft is missing"
+        if draft.exists():
+            draft_text, draft_signature, draft_error = _draft_snapshot(draft)
+        note, note_warning = _read_note(state, ci)
+        published_text = _note_body(note) if note is not None and not note_warning else None
+        text = draft_text if draft_text is not None else published_text or ""
+        budget_source = ("draft" if draft_text is not None else
+                         "published" if note is not None and not note_warning else "unavailable")
+        budget_text = note if draft_text is None else None
+        if draft_text is not None:
+            budget_text = (_publication_header(state["identity"], state.get("published_at") or _now())
+                           + _note_body(draft_text))
+            try:
+                _validate_note(budget_text)
+            except (OSError, ValueError, TypeError, UnicodeError) as error:
+                draft_error = draft_error or str(error)
+        budget = _note_budget(budget_text)
+        return {"initialized": True, "enabled": state["enabled"], "text": text,
+                "published_text": published_text, "revision": _dashboard_revision(state, draft_signature),
+                "note_sha256": state.get("note_sha256"), "published_at": state.get("published_at"),
+                "draft_pending": (draft_signature[2] != _draft_digest(state)
+                                  or draft_signature != state["draft_signature"]),
+                "draft_error": draft_error, "note_warning": note_warning,
+                "recovery_required": state["recovery"].get("required", False),
+                "recovery_generation": state["recovery"].get("generation", 0),
+                "draft_bytes": draft_signature[1] if draft.exists() else None,
+                "note_budget_source": budget_source,
+                "note_limit_bytes": NOTE_LIMIT, **budget}
+
+
+def dashboard_preview(ci, root, gitdir, harness, session, text):
+    """Return the generated checkpoint size and validation result without publishing."""
+    try:
+        draft_bytes = len(text.encode("utf-8")) if isinstance(text, str) else None
+    except UnicodeError:
+        draft_bytes = None
+    snapshot = dashboard_snapshot(ci, root, gitdir, harness, session)
+    if not snapshot.get("initialized"):
+        return {"ok": False, "error": "checkpoint is not initialized for this exact session",
+                "draft_bytes": draft_bytes, "note_budget_source": "unavailable",
+                **_note_budget(None)}
+    budget = _note_budget(None)
+    try:
+        state_path = _state_path(gitdir, harness, session)
+        with ci.locked(_lock_path(state_path)):
+            _, state = _load_state(ci, root, gitdir, harness, session)
+            candidate = (_publication_header(state["identity"], state.get("published_at") or _now())
+                         + _note_body(text)) if isinstance(text, str) else None
+            budget = _note_budget(candidate)
+            _validate_note(text)
+            _validate_note(candidate)
+        return {"ok": True, "draft_bytes": draft_bytes, "note_budget_source": "draft", **budget}
+    except (OSError, ValueError, TypeError, UnicodeError) as error:
+        return {"ok": False, "error": str(error), "draft_bytes": draft_bytes,
+                "note_budget_source": "draft", **budget}
+
+
+def dashboard_publish(ci, root, gitdir, harness, session, expected_revision, text):
+    """Publish an explicit dashboard edit through the normal checkpoint publisher."""
+    if not isinstance(expected_revision, str) or re.fullmatch(r"[0-9a-f]{64}", expected_revision) is None:
+        raise ValueError("checkpoint revision is invalid")
+    _primary(ci, root, gitdir, harness, session)
+    state_path = _state_path(gitdir, harness, session)
+    if not state_path.exists() and not state_path.is_symlink():
+        raise ValueError("checkpoint is not initialized for this exact session")
+    _check_path(state_path)
+    with ci.locked(_lock_path(state_path)):
+        _, state = _load_state(ci, root, gitdir, harness, session)
+        draft = _verify_draft(ci, root, gitdir, harness, session, state, missing_ok=True)
+        _dashboard_publication(ci, root, gitdir, harness, session, state).recover()
+        _, state = _load_state(ci, root, gitdir, harness, session)
+        draft = _verify_draft(ci, root, gitdir, harness, session, state, missing_ok=True)
+        if draft.exists():
+            _draft_text, draft_signature, _draft_error = _draft_snapshot(draft)
+        else:
+            draft_signature = state["draft_signature"]
+        if _dashboard_revision(state, draft_signature) != expected_revision:
+            raise StaleDashboardRevision("checkpoint or working draft changed after it was opened; reload before publishing")
+        _validate_note(text)
+        published_at = _now()
+        reviewed_at = _now()
+        note = _published_note(text, state["identity"], published_at)
+        saved_revision = ci.git(root, "rev-parse", "HEAD")
+        note_path = Path(state["checkpoint_path"])
+        previous_path = Path(state["previous_path"])
+        publication = _dashboard_publication(ci, root, gitdir, harness, session, state)
+        replacements = {note_path: note.encode("utf-8"), draft: text.encode("utf-8")}
+        old, warning = _read_note(state, ci)
+        if old is not None and not warning:
+            replacements[previous_path] = old.encode("utf-8")
+        expected_draft_digest = draft_signature[2] if draft.exists() else None
+        publication.begin(replacements, deferred=(state_path,),
+                          expected_before_digests={draft: expected_draft_digest})
+        try:
+            publication.write(previous_path)
+            publication.write(note_path)
+            publication.write(draft)
+            state.update(note_sha256=_digest(note.encode("utf-8")), reviewed_at=reviewed_at,
+                         published_draft_sha256=_digest(text.encode("utf-8")),
+                         published_at=published_at, saved_revision=saved_revision,
+                         saved_generation=state.get("observed_generation", 0))
+            _draft_text, signature, error = _draft_snapshot(draft)
+            if error:
+                raise ValueError(error)
+            state["draft_signature"] = signature
+            state_bytes = (json.dumps(state, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+            publication.set_after(state_path, state_bytes)
+            publication.write(state_path)
+            publication.commit()
+        except Exception as error:
+            try:
+                publication.recover()
+            except Exception as recovery_error:
+                raise ValueError(f"checkpoint save failed and automatic dashboard recovery refused: {recovery_error}") from error
+            raise
+        _record(ci, root, state, "note.published", "published",
+                state.get("pending_warning_correlation") or state["note_sha256"],
+                {"bytes": len(note.encode("utf-8")), "source_sha256": state["note_sha256"],
+                 "reviewed_at": reviewed_at, "published_at": published_at,
+                 "saved_generation": state.get("saved_generation")})
+        if draft.exists():
+            _draft_text, latest_signature, draft_error = _draft_snapshot(draft)
+        else:
+            latest_signature, draft_error = state["draft_signature"], "editable checkpoint draft is missing"
+        draft_pending = (latest_signature[2] != _draft_digest(state)
+                         or latest_signature != state["draft_signature"])
+        return {"saved": True,
+                "revision": None if draft_pending or draft_error else _dashboard_revision(state, latest_signature),
+                "note_sha256": state["note_sha256"], "published_text": _note_body(note),
+                "draft_pending": draft_pending,
+                "draft_error": draft_error, "draft_bytes": latest_signature[1] if draft.exists() else None,
+                "note_budget_source": "published", **_note_budget(note)}
+
+
 def handle_cli(ci, root, gitdir, args):
     harness, session, command = args.harness, args.session, args.command
     if harness not in ("claude", "codex", "opencode") or not session:
@@ -2451,6 +2624,31 @@ def _recovery_guidance(ci, root, harness, session, state, note, note_warning):
     lines.append("Next command: " + command + ".")
     lines.append("Use checkpoint-status to see the remaining parts. Preserve standing context, task scope and human holds.")
     return " ".join(lines)
+
+
+def dashboard_compaction_preview(ci, root, gitdir, harness, session):
+    """Inspect the current recovery injection without observing or recording a hook event."""
+    path = _state_path(gitdir, harness, session)
+    if not path.exists() and not path.is_symlink():
+        return {"status": "not_initialized", "exact": True, "text": "",
+                "published_text": None, "note_warning": None}
+    _check_path(path)
+    with ci.locked(_lock_path(path)):
+        _, state = _load_state(ci, root, gitdir, harness, session)
+        note, warning = _read_note(state, ci)
+        published_text = _note_body(note) if note is not None and not warning else None
+        if not state.get("enabled"):
+            return {"status": "disabled", "exact": True, "text": "",
+                    "published_text": published_text, "note_warning": warning}
+        if state["recovery"].get("required"):
+            text = _recovery_guidance(ci, root, harness, session, state, note, warning)
+            return {"status": "current_recovery", "exact": True, "text": text,
+                    "published_text": published_text, "note_warning": warning,
+                    "dynamic": ("This recovery text exactly reflects the persisted checkpoint state. A later compact SessionStart may advance its generation or freshness from native transcript and PreCompact evidence, which is unavailable until that hook runs.")}
+        return {"status": "event_dependent", "exact": False, "text": "",
+                "published_text": published_text, "note_warning": warning,
+                "dynamic": ("The next compact SessionStart derives its recovery generation and checkpoint freshness "
+                            "from native transcript and PreCompact evidence. Those values are unavailable until the hook runs.")}
 
 
 def _parse_hook_cli(ci, root, harness, session, payload):

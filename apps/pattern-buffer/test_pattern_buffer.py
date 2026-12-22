@@ -4,12 +4,16 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
+import select
 import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
+import urllib.request
 from unittest import mock
 
 import pattern_buffer_reliability as reliability
@@ -1438,6 +1442,8 @@ else:
         launcher_source.write_bytes(SCRIPT.with_name("pattern-buffer").read_bytes())
         launcher_template = package / "pattern-buffer.template"
         launcher_template.write_bytes(SCRIPT.with_name("pattern-buffer.template").read_bytes())
+        dashboard_support = package / "pattern_buffer_dashboard.py"
+        dashboard_support.write_bytes(SCRIPT.with_name("pattern_buffer_dashboard.py").read_bytes())
         companion = package / "pattern_buffer_checkpoint.py"
         companion.write_bytes(SCRIPT.with_name("pattern_buffer_checkpoint.py").read_bytes())
         enrollment_support = package / "pattern_buffer_enrollment.py"
@@ -1452,6 +1458,18 @@ else:
         upstream_overlap_support.write_bytes(SCRIPT.with_name("pattern_buffer_upstream_overlap.py").read_bytes())
         session_effort_support = package / "pattern_buffer_session_effort.py"
         session_effort_support.write_bytes(SCRIPT.with_name("pattern_buffer_session_effort.py").read_bytes())
+        guide.write_bytes(b"x" * (64 * 1024 + 1))
+        oversized_settings = self.root.parent / "oversized guide settings.json"
+        oversized_runtime = self.root.parent / "oversized guide runtime"
+        rejected = subprocess.run([
+            sys.executable, str(source), "install", "--harness", "codex",
+            "--settings", str(oversized_settings), "--runtime-dir", str(oversized_runtime),
+        ], capture_output=True, text=True)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("file exceeds 65536 bytes", rejected.stderr)
+        self.assertFalse(oversized_settings.exists())
+        self.assertFalse(oversized_runtime.exists())
+        guide.write_bytes(GUIDE.read_bytes())
         result = subprocess.run([sys.executable, str(source), "install", *options,
                                  "--runtime-dir", str(runtime)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1462,6 +1480,7 @@ else:
         guide.unlink()
         launcher_source.unlink()
         launcher_template.unlink()
+        dashboard_support.unlink()
         companion.unlink()
         enrollment_support.unlink()
         session_support.unlink()
@@ -1538,6 +1557,74 @@ else:
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Track ownership", self.content(result))
         self.assertIn("Checkpoint:", self.content(result))
+
+        self.assertTrue((runtime / "pattern_buffer_dashboard.py").is_file())
+        dashboard_env = {**os.environ, "HOME": str(self.root.parent),
+                         "PYTHONPATH": "", "XDG_STATE_HOME": str(self.state_home)}
+        server = subprocess.Popen([str(runtime / "pattern-buffer"), "--cwd", str(self.root), "dashboard"],
+                                  cwd=outside, env=dashboard_env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, bufsize=0)
+        try:
+            startup_started = time.monotonic()
+            startup_deadline = startup_started + 30
+            startup_output_limit = 4096
+            startup_output = bytearray()
+            ready_line = None
+            ready_prefix = b"Pattern Buffer dashboard: http://127.0.0.1:"
+            while len(startup_output) < startup_output_limit:
+                remaining = startup_deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                readable, _, _ = select.select([server.stdout], [], [], remaining)
+                if not readable:
+                    break
+                chunk = os.read(server.stdout.fileno(), min(1024, startup_output_limit - len(startup_output)))
+                if not chunk:
+                    break
+                startup_output.extend(chunk)
+                for raw_line in bytes(startup_output).split(b"\n")[:-1]:
+                    if raw_line.startswith(ready_prefix):
+                        ready_line = raw_line.rstrip(b"\r").decode("utf-8", errors="replace")
+                        break
+                if ready_line is not None:
+                    break
+
+            startup_elapsed = time.monotonic() - startup_started
+            process_status = server.poll()
+            diagnostic = re.sub(
+                r"(https?://[^\s#]+)#\S*",
+                r"\1#<redacted>",
+                startup_output.decode("utf-8", errors="replace"),
+            )
+            process_state = "running" if process_status is None else f"exited with status {process_status}"
+            if len(startup_output) >= startup_output_limit:
+                observation_end = f"{startup_output_limit}-byte output cap reached"
+            elif time.monotonic() >= startup_deadline:
+                observation_end = "30s deadline reached"
+            else:
+                observation_end = "stdout closed before readiness"
+            self.assertIsNotNone(
+                ready_line,
+                f"installed dashboard did not print its loopback URL after {startup_elapsed:.2f}s "
+                f"({observation_end}, process {process_state}); bounded output: {diagnostic!r}",
+            )
+            print(f"Installed dashboard ready after {startup_elapsed:.3f}s")
+            url = ready_line.partition(": ")[2].strip().split("#", 1)[0]
+            with urllib.request.urlopen(url, timeout=5) as response:
+                self.assertEqual(response.status, 200)
+                self.assertIn("<title>Pattern Buffer dashboard</title>", response.read(65536).decode("utf-8"))
+            self.assertIsNone(server.poll())
+        finally:
+            try:
+                if server.poll() is None:
+                    server.terminate()
+                    try:
+                        server.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        server.kill()
+                        server.wait()
+            finally:
+                server.stdout.close()
 
     def test_uninstall_preserves_other_handlers_in_owned_group(self):
         settings, runtime, options = self.install_args()

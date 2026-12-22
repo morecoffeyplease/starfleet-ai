@@ -30,6 +30,7 @@ HARNESS_CHOICES = ("claude", "codex", "opencode")
 _BINDING_UNSET = object()
 LIMIT = 8192
 FILE_LIMIT = 32768
+GUIDE_LIMIT = 64 * 1024
 HOOK_INPUT_LIMIT = 1024 * 1024
 TASK_LIMIT = 16384
 INJECTION_LIMIT = 24576
@@ -818,7 +819,7 @@ def opencode_plugin_directory(runtime_dir=None):
     return runtime / "opencode-plugin"
 
 RUNTIME_HELPERS = ("checkpoint", "enrollment", "sessions", "reliability", "required_reads",
-                   "upstream_overlap", "session_effort")
+                   "upstream_overlap", "session_effort", "dashboard")
 
 
 def runtime_bundle_paths(script):
@@ -953,7 +954,7 @@ def prepare_install(args):
             raise ValueError(f"refusing to replace runtime helpers without an owned entrypoint: {script}")
     sources = {
         "core": bounded(Path(__file__).resolve(), 256 * 1024),
-        "guide": bounded(guide_source(), FILE_LIMIT),
+        "guide": bounded(guide_source(), GUIDE_LIMIT),
         "launcher_template": bounded(Path(__file__).resolve().with_name("pattern-buffer.template"), FILE_LIMIT),
         "checkpoint": bounded(checkpoint_source(), 256 * 1024),
         "enrollment": bounded(enrollment_source(), 256 * 1024),
@@ -962,6 +963,7 @@ def prepare_install(args):
         "required_reads": bounded(auxiliary_source("required_reads"), 256 * 1024),
         "upstream_overlap": bounded(auxiliary_source("upstream_overlap"), 256 * 1024),
         "session_effort": bounded(auxiliary_source("session_effort"), 256 * 1024),
+        "dashboard": bounded(auxiliary_source("dashboard"), 256 * 1024),
     }
     launcher_template = sources["launcher_template"]
     runtime_binding = "RUNTIME_DIR = None"
@@ -1203,7 +1205,7 @@ def configure_opencode(args):
             for destination, source in copies.items():
                 if destination.is_symlink():
                     raise ValueError(f"OpenCode runtime file must not be a symlink: {destination}")
-                atomic(destination, bounded(source, FILE_LIMIT if source.name == "guide.md" else 256 * 1024))
+                atomic(destination, bounded(source, GUIDE_LIMIT if source.name == "guide.md" else 256 * 1024))
             if plugin_entry not in plugins:
                 data["plugins"] = [*plugins, plugin_entry]
         else:
@@ -3745,6 +3747,10 @@ def main():
     init.add_argument("--default-role", choices=ROLES)
     init.add_argument("--repo-profile-file",
                       help="select an external JSON profile bound to this checkout's exact origin")
+    dashboard = sub.add_parser("dashboard", help="open the private local Pattern Buffer editor")
+    dashboard.add_argument("--port", type=int, default=0,
+                           help="loopback HTTP port; zero selects an available port")
+    dashboard.add_argument("--config", help="absolute path to a JSON list of configured worktrees")
     cmd = sub.add_parser("dispatch", help="enroll an implementer worktree and launch its task on stdin")
     cmd.add_argument("--owner-worktree", required=True)
     cmd.add_argument("--harness", choices=("claude", "codex"), required=True)
@@ -4025,7 +4031,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "guide":
-            sys.stdout.write(bounded(guide_source(), FILE_LIMIT))
+            sys.stdout.write(bounded(guide_source(), GUIDE_LIMIT))
             return 0
         if args.command == "hook":
             hook(args.harness, checkpoints_enabled=not args.required_reads_only)
@@ -4055,6 +4061,12 @@ def main():
         if args.command in ("install", "uninstall"):
             configure_hooks(args)
             return 0
+        if args.command == "dashboard":
+            if args.config:
+                return auxiliary("dashboard").serve(sys.modules[__name__], None, None,
+                                                     args.port, args.config)
+            root, gitdir = checkout(args.cwd)
+            return auxiliary("dashboard").serve(sys.modules[__name__], root, gitdir, args.port)
         root, gitdir = (retirement_checkout(args.cwd) if args.command == "enrollment-retire"
                         else checkout(args.cwd))
         config_path = gitdir / "context-injector" / "config.json"

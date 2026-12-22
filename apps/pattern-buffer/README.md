@@ -54,6 +54,56 @@ Initialize a directly managed Git worktree with an editable context file.
 Omit --default-role when sessions should remain unassigned until explicitly assigned.
 Use an owner worktree's dispatch command for a temporary implementer worktree that should share the owner's approved context.
 
+## Local dashboard
+
+Open the private loopback dashboard for one initialized worktree with `pattern-buffer --cwd /absolute/path/to/worktree dashboard`.
+Paste the printed one-time `127.0.0.1` URL into a browser on that machine.
+For one dashboard over several initialized worktrees, pass `--config /absolute/path/to/dashboard-instance.json` to `dashboard`.
+The instance file has schema version 1 and an explicit allowlist of worktree IDs, operator labels and canonical Git worktree roots.
+
+```json
+{
+  "schema_version": 1,
+  "worktrees": [
+    {"id": "primary", "label": "Primary worktree", "path": "/absolute/path/to/primary",
+     "owner": {"harness": "codex", "session": "selected-session"}},
+    {"id": "secondary", "label": "Secondary worktree", "path": "/absolute/path/to/secondary"}
+  ]
+}
+```
+
+Worktree IDs must be unique lowercase stable identifiers, labels must be nonempty and no larger than 160 UTF-8 bytes, and paths must be unique absolute canonical Git worktree roots.
+Each worktree may omit `owner` to keep root-only behavior, or set it to an object containing exactly a canonical `harness` and `session` identity.
+The harness must be lowercase `claude`, `codex`, or `opencode`.
+Claude and Codex session IDs must be a lowercase canonical UUID or a safe opaque token matching `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` without `..`.
+OpenCode session IDs must match `ses_[A-Za-z0-9]+` and retain their case.
+All session IDs are limited to 128 characters.
+Every configured worktree must already have Pattern Buffer initialized.
+The server accepts only loopback connections and requires its one-time URL key before showing worktree data.
+For an entry with `owner`, only that exact active orchestrator is listed and accepted by session-specific dashboard requests.
+The configured root, harness, and session are checked before selected-owner reads, writes, or dashboard journal recovery.
+A missing, stale, unknown, or blocked configured owner is shown as unavailable, and no other active actor at that root is selected as a fallback.
+Entries without `owner` retain root-only behavior and list active orchestrator enrollments from that worktree.
+The dashboard shows each listed exact harness, session, configured label, root and registered source path.
+Browser requests select only a configured worktree ID and exact registered harness/session; they cannot provide a filesystem path.
+Standing context and checkpoint editors show UTF-8 sizes and production-rendered budgets, and publish only after validation and a matching enrollment or checkpoint revision check under its existing lock.
+An outdated editor must reload before it can publish over a newer update.
+Dashboard saves keep a private per-document recovery record until the selected source, publication and metadata match the intended result.
+The next dashboard read or save rolls back a partial operation or clears a completed one under the existing owner lock.
+It preserves a newer direct checkpoint draft and refuses recovery without changing files when another publication target has content outside the recorded before and after versions.
+The refusal reports the conflicting file and private recovery record path.
+Direct writers do not share the dashboard lock, so a write racing an individual atomic replacement is outside this guarantee.
+CLI and hook publication keep their existing behavior.
+Checkpoint editing is unavailable when that exact session has no existing checkpoint; the dashboard never initializes session state.
+The instance-template panel has its own configured-worktree selector and displays each template label and source path.
+It copies the shipped default into a private, worktree-owned template file and registration, then validates and saves that copy with production role budgets and a revision check.
+The injection panel uses the production renderer, labels unavailable required-read state explicitly, marks configured required-read guidance as event-dependent because compaction resets its persisted receipts, and marks the full SessionStart checkpoint addendum as event-dependent because it reads native transcript provenance and may update checkpoint recovery state.
+Persisted checkpoint recovery guidance is shown separately from that unavailable hook output.
+Inspection does not trigger hooks, write session state, or call a model.
+The dashboard does not change permissions, hooks, enrollment or live instance settings.
+Template reads and writes remain scoped to the selected configured worktree and do not use the owner selector.
+For a portable isolated two-worktree browser fixture, run `sh apps/pattern-buffer/test_dashboard_ui.sh` from the source checkout and open its printed loopback URL.
+
 ## External repository profiles
 
 Repository-specific controls are supplied as a separate JSON file with schema_version, name, origin and fragment fields.

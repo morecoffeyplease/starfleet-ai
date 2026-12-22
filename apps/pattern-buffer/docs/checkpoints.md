@@ -246,6 +246,14 @@ python3 apps/pattern-buffer/pattern_buffer.py --cwd /absolute/worktree checkpoin
 Both publishing paths validate ownership/structure/size, retain the previous valid version and atomically replace the current note.
 Use the designated editable draft or another private input file rather than overwriting the reviewed recovery note before validation.
 An explicit save synchronizes the designated draft so an older draft cannot overwrite the new note at a later hook.
+The local dashboard adds a private per-session recovery record around its explicit multi-file checkpoint publication.
+On the next dashboard read or save, it clears a completed publication or rolls back a partial one when every publication file still matches its exact recorded before or after contents.
+A newer direct draft edit is preserved and appears as pending after a partial publication is rolled back.
+If the reviewed note or metadata has other contents, the dashboard refuses automatic recovery, makes no recovery writes, and reports the conflicting file and private recovery record path.
+Preserve that record and reconcile the named file before retrying.
+These guarantees cover interruptions between dashboard writes under the existing checkpoint lock.
+They cannot serialize a direct writer racing an individual atomic replacement because direct writers do not use that lock.
+CLI and hook publication retain their existing behavior.
 Only publishing an explicitly edited/reviewed draft or an explicit save updates the review timestamp; untouched drafts and pre-compaction captures do not.
 A saved timestamp or acknowledgment is not proof that the note is semantically current or was read by the model.
 Working-state updates within already-authorized scope do not need new approval each time.

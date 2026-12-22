@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+import base64
 import datetime
 import fcntl
 import hashlib
@@ -25,6 +26,8 @@ MAX_BINDINGS = 128
 MAX_EVENTS = 2048
 MAX_EVIDENCE_BYTES = 1024
 LOCK_TIMEOUT_SECONDS = 5
+DASHBOARD_TRANSACTION_FILE_LIMIT = 4 * 1024 * 1024
+DASHBOARD_TRANSACTION_RECORD_LIMIT = 8 * 1024 * 1024
 RETIREMENT_PROTOCOL = "pattern-buffer.enrollment-retirement.v1"
 RETIREMENT_MARKER_SCAN_LIMIT = 32 * 1024 * 1024
 HARNESS_NAMES = ("claude", "codex", "opencode")
@@ -76,6 +79,10 @@ class RetirementRequest:
     mode: str
     authorization_ref: str
     override_confirmed: bool
+
+
+class StaleDashboardRevision(ValueError):
+    """A dashboard edit no longer matches the registered session document."""
 
 
 def _now():
@@ -196,6 +203,235 @@ def _atomic_write(path, data):
             temp.unlink()
         except FileNotFoundError:
             pass
+
+
+class DashboardPublication:
+    def __init__(self, journal, scope, paths, preserve_external=()):
+        self.journal = Path(journal)
+        self.scope = scope
+        self.paths = tuple(sorted({str(Path(path)) for path in paths}))
+        self.preserve_external = {str(Path(path)) for path in preserve_external}
+        if (not self.journal.is_absolute() or ".." in self.journal.parts
+                or not isinstance(scope, str) or not scope or len(scope.encode("utf-8")) > 4096
+                or not self.paths or len(self.paths) > 8
+                or not self.preserve_external.issubset(self.paths)):
+            raise ValueError("dashboard publication transaction identity is invalid")
+        if any(not Path(path).is_absolute() or ".." in Path(path).parts for path in self.paths):
+            raise ValueError("dashboard publication targets must be absolute and traversal-free")
+
+    @staticmethod
+    def _snapshot(data, ready=True):
+        if not ready:
+            return {"ready": False}
+        if data is None:
+            return {"ready": True, "present": False, "sha256": None, "data": None}
+        return {"ready": True, "present": True, "sha256": _digest(data),
+                "data": base64.b64encode(data).decode("ascii")}
+
+    @staticmethod
+    def _decode_snapshot(value):
+        if not isinstance(value, dict) or type(value.get("ready")) is not bool:
+            raise ValueError("dashboard publication transaction record is invalid")
+        if not value["ready"]:
+            if set(value) != {"ready"}:
+                raise ValueError("dashboard publication transaction record is invalid")
+            return False, None
+        if (set(value) != {"ready", "present", "sha256", "data"}
+                or type(value["present"]) is not bool):
+            raise ValueError("dashboard publication transaction record is invalid")
+        if not value["present"]:
+            if value["sha256"] is not None or value["data"] is not None:
+                raise ValueError("dashboard publication transaction record is invalid")
+            return True, None
+        try:
+            data = base64.b64decode(value["data"], validate=True)
+        except (TypeError, ValueError) as error:
+            raise ValueError("dashboard publication transaction record is invalid") from error
+        if (not isinstance(value["sha256"], str) or _digest(data) != value["sha256"]
+                or len(data) > DASHBOARD_TRANSACTION_FILE_LIMIT):
+            raise ValueError("dashboard publication transaction record is invalid")
+        return True, data
+
+    def _read(self):
+        data = _read_file(self.journal, DASHBOARD_TRANSACTION_RECORD_LIMIT, missing_ok=True)
+        if data is None:
+            return None
+        try:
+            record = json.loads(data.decode("utf-8"))
+        except (UnicodeError, json.JSONDecodeError) as error:
+            raise ValueError(f"dashboard publication recovery record is unreadable: {self.journal}") from error
+        if (not isinstance(record, dict) or set(record) != {"version", "scope", "files"}
+                or type(record["version"]) is not int or record["version"] != 1
+                or record["scope"] != self.scope or not isinstance(record["files"], list)
+                or len(record["files"]) != len(self.paths)):
+            raise ValueError(f"dashboard publication recovery record does not match this owner: {self.journal}")
+        entries = {entry.get("path"): entry for entry in record["files"] if isinstance(entry, dict)}
+        if set(entries) != set(self.paths):
+            raise ValueError(f"dashboard publication recovery record does not match this owner: {self.journal}")
+        for path, entry in entries.items():
+            if (set(entry) != {"path", "preserve_external", "before", "after"}
+                    or type(entry["preserve_external"]) is not bool
+                    or entry["preserve_external"] != (path in self.preserve_external)):
+                raise ValueError(f"dashboard publication recovery record does not match this owner: {self.journal}")
+            before_ready, before = self._decode_snapshot(entry["before"])
+            after_ready, after = self._decode_snapshot(entry["after"])
+            if not before_ready:
+                raise ValueError(f"dashboard publication recovery record is invalid: {self.journal}")
+            if before is not None and len(before) > DASHBOARD_TRANSACTION_FILE_LIMIT:
+                raise ValueError(f"dashboard publication recovery record is oversized: {self.journal}")
+            if after_ready and after is not None and len(after) > DASHBOARD_TRANSACTION_FILE_LIMIT:
+                raise ValueError(f"dashboard publication recovery record is oversized: {self.journal}")
+        return record, entries
+
+    def _write(self, record):
+        data = (json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+        if len(data) > DASHBOARD_TRANSACTION_RECORD_LIMIT:
+            raise ValueError(f"dashboard publication recovery record exceeds {DASHBOARD_TRANSACTION_RECORD_LIMIT} bytes")
+        _ensure_dirs(self.journal.parent)
+        _check_path(self.journal, missing_final=True)
+        _atomic_write(self.journal, data)
+
+    def _current(self, path):
+        return _read_file(Path(path), DASHBOARD_TRANSACTION_FILE_LIMIT, missing_ok=True)
+
+    def _remove(self):
+        _check_path(self.journal)
+        self.journal.unlink()
+        descriptor = os.open(self.journal.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                             | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+    @staticmethod
+    def _restore(path, data):
+        path = Path(path)
+        if data is None:
+            if _lexists(path):
+                _check_path(path)
+                path.unlink()
+                descriptor = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                                     | getattr(os, "O_NOFOLLOW", 0))
+                try:
+                    os.fsync(descriptor)
+                finally:
+                    os.close(descriptor)
+        else:
+            _atomic_write(path, data)
+
+    def begin(self, replacements, *, deferred=(), expected_before_digests=None):
+        self.recover()
+        if _lexists(self.journal):
+            raise ValueError(f"dashboard publication recovery is still pending: {self.journal}")
+        replacements = {str(Path(path)): data for path, data in replacements.items()}
+        deferred = {str(Path(path)) for path in deferred}
+        expected = {str(Path(path)): digest for path, digest in (expected_before_digests or {}).items()}
+        if (not set(replacements).issubset(self.paths) or not deferred.issubset(self.paths)
+                or set(replacements).intersection(deferred) or not set(expected).issubset(self.paths)):
+            raise ValueError("dashboard publication transaction targets are invalid")
+        files = []
+        for path in self.paths:
+            current = self._current(path)
+            if path in expected and (None if current is None else _digest(current)) != expected[path]:
+                raise ValueError(f"dashboard publication target changed before save: {path}; reload before publishing")
+            if path in replacements:
+                after = replacements[path]
+                if after is not None and (not isinstance(after, bytes) or len(after) > DASHBOARD_TRANSACTION_FILE_LIMIT):
+                    raise ValueError(f"dashboard publication target exceeds {DASHBOARD_TRANSACTION_FILE_LIMIT} bytes: {path}")
+            else:
+                after = current
+            files.append({"path": path, "preserve_external": path in self.preserve_external,
+                          "before": self._snapshot(current),
+                          "after": self._snapshot(None, ready=False) if path in deferred else self._snapshot(after)})
+        self._write({"version": 1, "scope": self.scope, "files": files})
+
+    def set_after(self, path, data):
+        path = str(Path(path))
+        loaded = self._read()
+        if loaded is None:
+            raise ValueError(f"dashboard publication recovery record is missing: {self.journal}")
+        record, entries = loaded
+        entry = entries.get(path)
+        if entry is None or (data is not None and not isinstance(data, bytes)):
+            raise ValueError("dashboard publication transaction target is invalid")
+        before_ready, before = self._decode_snapshot(entry["before"])
+        if self._current(path) != before:
+            raise ValueError(f"dashboard publication target changed before metadata write: {path}")
+        entry["after"] = self._snapshot(data)
+        self._write(record)
+
+    def write(self, path):
+        path = str(Path(path))
+        loaded = self._read()
+        if loaded is None:
+            raise ValueError(f"dashboard publication recovery record is missing: {self.journal}")
+        _record, entries = loaded
+        entry = entries.get(path)
+        if entry is None:
+            raise ValueError("dashboard publication target is outside this transaction")
+        before_ready, before = self._decode_snapshot(entry["before"])
+        after_ready, after = self._decode_snapshot(entry["after"])
+        if not before_ready or not after_ready:
+            raise ValueError("dashboard publication target has no complete transaction intent")
+        current = self._current(path)
+        if current == after:
+            return
+        if current != before:
+            raise ValueError(f"dashboard publication target changed outside this save: {path}")
+        self._restore(path, after)
+        if self._current(path) != after:
+            raise ValueError(f"dashboard publication target did not retain the intended content: {path}")
+
+    def commit(self):
+        loaded = self._read()
+        if loaded is None:
+            raise ValueError(f"dashboard publication recovery record is missing: {self.journal}")
+        _record, entries = loaded
+        for path, entry in entries.items():
+            if entry["preserve_external"]:
+                continue
+            after_ready, after = self._decode_snapshot(entry["after"])
+            if not after_ready or self._current(path) != after:
+                raise ValueError(f"dashboard publication is incomplete at {path}")
+        self._remove()
+
+    def recover(self):
+        loaded = self._read()
+        if loaded is None:
+            return None
+        _record, entries = loaded
+        current = {path: self._current(path) for path in entries}
+        conflicts = []
+        committed = True
+        for path, entry in entries.items():
+            before_ready, before = self._decode_snapshot(entry["before"])
+            after_ready, after = self._decode_snapshot(entry["after"])
+            if entry["preserve_external"]:
+                continue
+            if current[path] != before and (not after_ready or current[path] != after):
+                conflicts.append(path)
+            if not after_ready or current[path] != after:
+                committed = False
+        if conflicts:
+            details = ", ".join(conflicts)
+            raise ValueError(f"dashboard publication recovery refused because {details} changed outside the transaction. No recovery files were written. Preserve {self.journal}, reconcile this exact document, then retry.")
+        if not committed:
+            for path, entry in entries.items():
+                before_ready, before = self._decode_snapshot(entry["before"])
+                after_ready, after = self._decode_snapshot(entry["after"])
+                if not after_ready or current[path] != after or current[path] == before:
+                    continue
+                if entry["preserve_external"] and current[path] != after:
+                    continue
+                if self._current(path) != after:
+                    raise ValueError(f"dashboard publication recovery refused because {path} changed during recovery. No further recovery files were written. Preserve {self.journal} and retry.")
+                self._restore(path, before)
+            result = "rolled_back"
+        else:
+            result = "committed"
+        self._remove()
+        return result
 
 
 def _canonical_dir(value, label):
@@ -633,6 +869,34 @@ def _find_record(registry, harness, session_id):
     return None, None
 
 
+def _dashboard_context_publication(meta, root, gitdir, enrollment_id, harness, session_id):
+    identity = {"root": str(root), "gitdir": str(gitdir), "harness": harness,
+                "session": session_id, "enrollment_id": enrollment_id}
+    key = _digest(json.dumps(identity, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":")).encode("utf-8"))
+    source = _session_path(root, harness, session_id)
+    marker = _marker_path(meta, harness, session_id)
+    registry = meta / "registry.json"
+    journal = meta / "dashboard-publications" / f"{key}.json"
+    scope = "pattern-buffer.dashboard-context.v1:" + key
+    return DashboardPublication(journal, scope, (source, marker, registry))
+
+
+def recover_dashboard_context(root, gitdir, harness, session_id):
+    harness = _harness(harness)
+    session_id = _normalize_session(session_id, strict=True)
+    root, gitdir = _root_gitdir(root, gitdir)
+    with _locked(root, gitdir, create=False) as (meta, registry):
+        if meta is None:
+            return None
+        record, binding = _find_record(registry, harness, session_id)
+        if record is None or binding is None:
+            return None
+        publication = _dashboard_context_publication(
+            meta, root, gitdir, record["enrollment_id"], harness, session_id)
+        return publication.recover()
+
+
 def _pending_record(registry, harness, session_id):
     for record in registry["enrollments"].values():
         successor = record.get("pending_successor")
@@ -919,6 +1183,50 @@ def role_holders_readonly(root, gitdir, role):
     return result
 
 
+def dashboard_orchestrator_holders(root, gitdir, selected_owner=None):
+    """Recover and list active dashboard owners after applying an optional exact selector."""
+    root, gitdir = _root_gitdir(root, gitdir)
+    if selected_owner is not None:
+        if not isinstance(selected_owner, dict) or set(selected_owner) != {"harness", "session"}:
+            raise ValueError("dashboard owner selector is invalid")
+        selected_identity = _identity(root, selected_owner["harness"], selected_owner["session"])
+        if (selected_identity["harness"] != selected_owner["harness"]
+                or selected_identity["session_id"] != selected_owner["session"]):
+            raise ValueError("dashboard owner selector must use a canonical harness and session identity")
+        selected_owner = (selected_identity["harness"], selected_identity["session_id"])
+    holders, errors = [], []
+    with _locked(root, gitdir, create=False) as (meta, registry):
+        if meta is None:
+            return holders, errors
+        for enrollment_id, record in registry["enrollments"].items():
+            identity = record["active_identity"]
+            if identity is None:
+                continue
+            if (selected_owner is not None
+                    and (identity["harness"], identity["session_id"]) != selected_owner):
+                continue
+            if (record["bindings"][-1]["role"] != "orchestrator"
+                    or record.get("retirement") is not None):
+                continue
+            binding = _find(record, identity["harness"], identity["session_id"])
+            if binding is None or binding["state"] != "active" or binding["role"] != "orchestrator":
+                continue
+            try:
+                _dashboard_context_publication(
+                    meta, root, gitdir, enrollment_id, identity["harness"],
+                    identity["session_id"]).recover()
+                marker = _check_marker(meta, root, enrollment_id, binding, record)
+                if marker.get("retirement_receipt") is not None:
+                    continue
+                holders.append(_public(root, gitdir, enrollment_id, record, binding, marker))
+            except (OSError, ValueError, TypeError, UnicodeError) as error:
+                errors.append({"enrollment_id": enrollment_id,
+                               "harness": identity["harness"],
+                               "session_id": identity["session_id"],
+                               "error": str(error)})
+    return holders, errors
+
+
 def enroll(root, gitdir, harness, session_id, source_file, role, validator, *,
            reviewed_update=False, evidence=None, from_role=None, exclusive_role=False):
     """Create an enrollment or explicitly review an update by its active owner.
@@ -1000,6 +1308,84 @@ def enroll(root, gitdir, harness, session_id, source_file, role, validator, *,
         _write_session(root, harness, session_id, data)
         _write_registry(meta, registry)
         return _public(root, gitdir, enrollment_id, record, binding)
+
+
+def publish_dashboard_context(root, gitdir, harness, session_id, expected_enrollment_id,
+                              expected_revision, text, validator):
+    """Publish one validated editor value to the exact active enrollment it loaded."""
+    harness = _harness(harness)
+    session_id = _normalize_session(session_id, strict=True)
+    expected_enrollment_id = _enrollment_id(expected_enrollment_id)
+    if not isinstance(expected_revision, str) or not _DIGEST.fullmatch(expected_revision):
+        raise ValueError("standing context revision is invalid")
+    if not isinstance(text, str):
+        raise ValueError("standing context must be Markdown text")
+    try:
+        data = text.encode("utf-8")
+    except UnicodeError as error:
+        raise ValueError("standing context must be valid UTF-8") from error
+    if not data or b"\0" in data or len(data) > SESSION_FILE_LIMIT:
+        raise ValueError(f"standing context must contain nonempty Markdown no larger than {SESSION_FILE_LIMIT} bytes")
+
+    root, gitdir = _root_gitdir(root, gitdir)
+    identity = _identity(root, harness, session_id)
+    expected_path = _session_path(root, harness, session_id)
+    with _locked(root, gitdir, create=False) as (meta, registry):
+        if meta is None:
+            raise StaleDashboardRevision("standing context enrollment is no longer available; reload the dashboard")
+        record, current = _find_record(registry, harness, session_id)
+        if record is not None and current is not None:
+            publication = _dashboard_context_publication(
+                meta, root, gitdir, record["enrollment_id"], harness, session_id)
+            publication.recover()
+            registry = _read_registry(meta) or _empty_registry(root, gitdir)
+            _validate_registry(registry, root, gitdir)
+            record, current = _find_record(registry, harness, session_id)
+        if (record is None or current is None or current.get("state") != "active"
+                or record.get("active_identity") != identity or record.get("retirement") is not None):
+            raise StaleDashboardRevision("standing context owner is no longer active; reload the dashboard")
+        if record.get("enrollment_id") != expected_enrollment_id or current.get("role") != "orchestrator":
+            raise StaleDashboardRevision("standing context enrollment or orchestrator role changed; reload the dashboard")
+        if current.get("source_sha256") != expected_revision:
+            raise StaleDashboardRevision("standing context changed after it was opened; reload before publishing")
+        marker = _check_marker(meta, root, record["enrollment_id"], current, record)
+        if marker.get("retirement_receipt") is not None:
+            raise StaleDashboardRevision("standing context owner was retired; reload the dashboard")
+        old, observed_size, observed_digest = _read_reviewable_session(root, harness, session_id)
+        if old is None or observed_digest != expected_revision:
+            raise StaleDashboardRevision("registered standing context changed outside publication; reload and inspect it")
+        _validate(text, expected_path, current["role"], validator)
+        if observed_digest == _digest(data):
+            return _public(root, gitdir, record["enrollment_id"], record, current, marker)
+
+        current.update(source_sha256=_digest(data), source_bytes=len(data), updated_at=_now())
+        _append_event(record, "operator_dashboard_publish", identity=identity, role=current["role"],
+                      previous_sha256=expected_revision, source_sha256=current["source_sha256"],
+                      observed_previous_sha256=observed_digest, observed_previous_bytes=observed_size)
+        _check_registry_size(registry)
+        marker_data = {"enrollment_id": record["enrollment_id"], **identity, "state": "active",
+                       "role": current["role"], "source_sha256": current["source_sha256"],
+                       "predecessor": current.get("predecessor"), "successor": current.get("successor"),
+                       "release_evidence": None, "adoption_evidence": None, "timers_safe": None}
+        marker_path = _marker_path(meta, harness, session_id)
+        registry_path = meta / "registry.json"
+        publication = _dashboard_context_publication(
+            meta, root, gitdir, record["enrollment_id"], harness, session_id)
+        publication.begin({expected_path: data, marker_path: (json.dumps(marker_data, sort_keys=True) + "\n").encode("utf-8"),
+                           registry_path: _registry_bytes(registry)},
+                          expected_before_digests={expected_path: expected_revision})
+        try:
+            publication.write(expected_path)
+            publication.write(marker_path)
+            publication.write(registry_path)
+            publication.commit()
+        except Exception as error:
+            try:
+                publication.recover()
+            except Exception as recovery_error:
+                raise ValueError(f"standing context save failed and automatic dashboard recovery refused: {recovery_error}") from error
+            raise
+        return _public(root, gitdir, record["enrollment_id"], record, current)
 
 
 def release(root, gitdir, enrollment_id, outgoing_harness, outgoing_session_id,
