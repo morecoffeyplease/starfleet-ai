@@ -110,6 +110,29 @@ class OnboardingTest(unittest.TestCase):
                 self.call("enroll-self", "lane")
         self.assertEqual(self.app.state("orchestrators", {}), {})
 
+    def test_capped_single_visible_owner_preserves_ordinary_paths(self):
+        for harness in ("codex", "muse", "claude"):
+            with self.subTest(harness=harness):
+                self.recipient.update(harness=harness, session=str(uuid.uuid4()))
+                inventory = self.inventory()
+                item = inventory["items"][0]
+                item["omitted"] = {"agents": 2, "projections": 0}
+                item["agents"].extend({"session_id": str(uuid.uuid4()), "kind": harness, "state": "ended"}
+                                      for _ in range(7))
+                with patch.object(mp, "run_json", return_value=self.identify()), \
+                        patch.object(mp.App, "current", return_value=inventory), \
+                        patch.object(mp, "native_hook_store") as native_store:
+                    self.assertEqual(self.app.caller(), self.recipient)
+                    self.call("enroll-self", "lane", "--replace")
+                    self.assertEqual(mp.capture_dispatch_owner(self.app),
+                                     {"status": "verified", "identity": self.recipient})
+                    if harness != "claude":
+                        self.assertEqual(mp.capture_dispatch_owner(self.app, raise_ambiguous=True),
+                                         {"status": "verified", "identity": self.recipient})
+                        token = self.call("status")["active"]["selection"]
+                        self.assertEqual(self.call("adopt", "lane", "--selection", token)["recipient"], self.recipient)
+                    native_store.assert_not_called()
+
     def test_adoption_is_separate_idempotent_and_invalidated_by_selection_or_owner(self):
         self.enroll()
         self.assertEqual(self.call("status")["adoption"]["lane"]["status"], "not_acknowledged")
@@ -459,9 +482,9 @@ class NativeCallerRecoveryTest(unittest.TestCase):
         self.item["omitted"]["agents"] = 2
         self.processes.update({42: (41, b"claude", 100, 5), 41: (40, b"zsh", 90, 1),
                                44: (43, b"python3", 103, 9)})
-        metadata = {42: {"pid": 42, "parent": 41, "uid": 501, "tty": "s004",
+        metadata = {42: {"pid": 42, "parent": 41, "uid": 501, "tty": "ttys004",
                          "birth": time.localtime(100)[:6], "command": "/bin/claude"},
-                    40: {"pid": 40, "parent": 39, "uid": 0, "tty": "s004",
+                    40: {"pid": 40, "parent": 39, "uid": 0, "tty": "ttys004",
                          "birth": time.localtime(80)[:6], "command": "/usr/bin/login"}}
         pids = {40, 41, 42, 43, 44}
         with self.native(), patch.object(mp.os, "getpid", return_value=44), \
@@ -472,7 +495,11 @@ class NativeCallerRecoveryTest(unittest.TestCase):
             yield historical, pids, metadata
 
     def test_capped_inventory_recovers_adoption_and_ordinary_dispatch(self):
-        with self.capped_inventory(), self.dispatch_fixture() as (dispatch, stream):
+        with self.capped_inventory() as (_, pids, _), self.dispatch_fixture() as (dispatch, stream):
+            self.processes.update({43: (42, b"node", 102, 7), 55: (41, b"node", 103, 1),
+                                   56: (41, b"cmux", 103, 2), 57: (41, b"cmux-cua", 103, 3),
+                                   58: (41, b"zsh", 103, 4)})
+            pids.update({55, 56, 57, 58})
             before = self.saved_bytes()
             adopted = self.adopt()
             self.assertEqual(adopted["recipient"], self.recipient)
@@ -495,8 +522,11 @@ class NativeCallerRecoveryTest(unittest.TestCase):
             for label, change in (
                 ("unreadable extra", lambda: pids.add(55)),
                 ("live Codex", lambda: (pids.add(55), self.processes.update({55: (41, b"codex", 103, 1)}))),
-                ("unknown executable", lambda: (pids.add(55), self.processes.update({55: (41, b"node", 103, 1)}))),
-                ("unknown ancestor", lambda: self.processes.update({43: (42, b"node", 102, 7)})),
+                ("platform Codex", lambda: (pids.add(55), self.processes.update({55: (41, b"codex-aarch64-a", 103, 1)}))),
+                ("live Claude", lambda: (pids.add(55), self.processes.update({55: (41, b"claude", 103, 1)}))),
+                ("live OpenCode", lambda: (pids.add(55), self.processes.update({55: (41, b"opencode", 103, 1)}))),
+                ("live Muse", lambda: (pids.add(55), self.processes.update({55: (41, b"muse", 103, 1)}))),
+                ("missing executable", lambda: (pids.add(55), self.processes.update({55: (41, b"", 103, 1)}))),
                 ("owner missing", lambda: pids.remove(42)),
                 ("login missing", lambda: pids.remove(40)),
                 ("caller birth mismatch", lambda: self.processes.update({44: (43, b"python3", 101, 9)})),
@@ -523,7 +553,6 @@ class NativeCallerRecoveryTest(unittest.TestCase):
                 ("live hidden birth", lambda: self.processes.update({record["pid"]: (1, b"codex", record["pidStartSeconds"], 5)})),
                 ("earlier hidden birth", lambda: self.processes.update({record["pid"]: (1, b"codex", 1, 1)})),
                 ("missing hidden birth", lambda: historical[hidden].pop("pidStartSeconds")),
-                ("malformed lifecycle", lambda: historical[hidden].update(agentLifecycle="unknown")),
                 ("competing workspace", lambda: historical[hidden].update(workspaceId=str(uuid.uuid4()))),
                 ("unbound visible", lambda: historical.pop(next(iter(historical)))),
             ):
@@ -542,6 +571,14 @@ class NativeCallerRecoveryTest(unittest.TestCase):
             self.assert_refusal()
             self.save_hooks("codex", {"sessions": original})
             self.assertEqual(self.adopt()["recipient"], self.recipient)
+            for lifecycle in ("unknown", "needsInput"):
+                original[hidden]["agentLifecycle"] = lifecycle
+                original[next(iter(original))]["agentLifecycle"] = lifecycle
+                self.save_hooks("codex", {"sessions": original})
+                self.assertEqual(self.adopt()["recipient"], self.recipient)
+                self.processes[record["pid"]] = (1, b"codex", record["pidStartSeconds"], 5)
+                self.assert_refusal()
+                self.processes.pop(record["pid"])
             self.save_hooks("codex", {"sessions": original, "activeSessionsBySurface": None})
             self.assert_refusal()
             self.save_hooks("codex", {"sessions": original, "activeSessionsBySurface": {}})
@@ -564,7 +601,27 @@ class NativeCallerRecoveryTest(unittest.TestCase):
                 self.save_hooks("opencode", store)
                 self.assert_refusal()
 
-    def test_capped_inventory_refuses_malformed_projection_and_sole_visible_owner(self):
+    def test_capped_terminal_process_with_conflicting_hook_elsewhere_refuses(self):
+        with self.capped_inventory() as (_, pids, _):
+            pids.add(55)
+            self.processes[55] = (41, b"node", 103, 1)
+            unrelated = str(uuid.uuid4())
+            record = dict(self.record, surfaceId=unrelated, pid=55, pidStartSeconds=103, pidStartMicroseconds=1)
+            for harness in ("claude", "codex", "opencode"):
+                with self.subTest(harness=harness):
+                    original = mp.native_hook_store(harness, optional=True)
+                    for competing in (record, dict(record, pidStartSeconds=104), dict(record, pidStartSeconds=None)):
+                        changed = copy.deepcopy(original)
+                        changed["sessions"][str(uuid.uuid4())] = competing
+                        self.save_hooks(harness, changed)
+                        self.assert_refusal()
+                    changed["sessions"] = {**original["sessions"], str(uuid.uuid4()): dict(record, pidStartSeconds=102)}
+                    self.save_hooks(harness, changed)
+                    self.assertEqual(self.adopt()["recipient"], self.recipient)
+                    self.save_hooks(harness, original)
+            self.assertEqual(self.adopt()["recipient"], self.recipient)
+
+    def test_capped_inventory_refuses_malformed_projection(self):
         with self.capped_inventory():
             baseline = copy.deepcopy(self.current)
             for change in (
@@ -579,6 +636,58 @@ class NativeCallerRecoveryTest(unittest.TestCase):
                 self.current = copy.deepcopy(baseline)
                 change(self.current["items"][0])
                 self.assert_refusal()
+
+    def test_capped_sole_visible_claude_requires_exact_native_proof(self):
+        with self.capped_inventory() as (historical, _, _), self.dispatch_fixture() as (dispatch, stream):
+            # Replace the idle helper with an independently bound ended Codex row.
+            hidden = next(key for key in historical if key not in {row["session_id"] for row in self.item["agents"]})
+            self.item["agents"][1] = {"session_id": hidden, "kind": "codex", "state": "ended"}
+            self.assertEqual(self.adopt()["recipient"], self.recipient)
+            result = dispatch()
+            launch = self.app.state(f"launches/{result['launch']}", None)
+            self.assertEqual(launch["recovery_provenance"]["owner"], {"status": "verified", "identity": self.recipient})
+            stream.assert_called_once()
+            with patch.object(mp, "native_process_reader", side_effect=mp.PreferenceError("unavailable")):
+                self.assert_refusal()
+
+    def test_helper_active_pointer_without_saved_session_refuses_both_paths(self):
+        for fixture in (self.native, self.capped_inventory):
+            with self.subTest(fixture=fixture.__name__), fixture():
+                for harness in ("claude", "codex", "opencode"):
+                    original = mp.native_hook_store(harness, optional=True)
+                    changed = copy.deepcopy(original)
+                    changed.setdefault("activeSessionsBySurface", {})[str(uuid.uuid4())] = {
+                        "sessionId": self.helper["session_id"]}
+                    self.save_hooks(harness, changed)
+                    self.assert_refusal()
+                    for malformed in (None, [], {str(uuid.uuid4()): {}}, {str(uuid.uuid4()): None}):
+                        self.save_hooks(harness, {**original, "activeSessionsBySurface": malformed})
+                        self.assert_refusal()
+                    self.save_hooks(harness, original)
+
+    def test_capped_ordinary_processes_may_change_during_final_recheck(self):
+        with self.capped_inventory() as (_, pids, _), self.dispatch_fixture() as (dispatch, stream):
+            pids.add(55)
+            self.processes[55] = (41, b"node", 103, 1)
+            observed = 0
+
+            def inventory():
+                nonlocal observed
+                observed += 1
+                if observed in (3, 6):
+                    pids.discard(55)
+                    pids.add(56)
+                    self.processes[56] = (41, b"cmux-cua", 104, 1)
+                return copy.deepcopy(self.current)
+
+            with patch.object(mp.App, "current", side_effect=inventory):
+                self.assertEqual(self.adopt()["recipient"], self.recipient)
+                pids.remove(56)
+                pids.add(55)
+                result = dispatch()
+                launch = self.app.state(f"launches/{result['launch']}", None)
+                self.assertEqual(launch["recovery_provenance"]["owner"], {"status": "verified", "identity": self.recipient})
+                stream.assert_called_once()
 
     def test_capped_inventory_does_not_match_omitted_count_to_saved_identities(self):
         with self.capped_inventory() as (historical, _, _):
@@ -599,6 +708,7 @@ class NativeCallerRecoveryTest(unittest.TestCase):
             for command in (self.adopt, dispatch):
                 for change in (
                     lambda: pids.add(55),
+                    lambda: (pids.add(55), self.processes.update({55: (41, b"codex", 103, 1)})),
                     lambda: self.processes.update({44: (43, b"python3", 104, 9)}),
                     lambda: self.processes.update({hidden["pid"]: (1, b"codex", hidden["pidStartSeconds"], 5)}),
                 ):
@@ -639,9 +749,14 @@ class NativeCallerRecoveryTest(unittest.TestCase):
                 patch.object(ctypes, "CDLL", return_value=SimpleNamespace(proc_listpids=proc_listpids)), \
                 patch.object(mp.subprocess, "run") as run:
             run.return_value = subprocess.CompletedProcess([], 0, "40\n42\n", "")
-            self.assertEqual(mp.native_tty_pids("s004"), {40, 42})
+            self.assertEqual(mp.native_tty_pids("ttys004"), {40, 42})
             self.assertEqual(run.call_args.args[0], ["/bin/ps", "-t", "/dev/ttys004", "-o", "pid="])
             self.assertTrue(run.call_args.kwargs["start_new_session"])
+            birth = time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(100))
+            run.side_effect = [subprocess.CompletedProcess([], 0, f"42 41 501 ttys004 {birth} /bin/claude\n", ""),
+                               subprocess.CompletedProcess([], 0, "40\n42\n", "")]
+            self.assertEqual(mp.native_tty_pids(mp.native_ps_identity(42)["tty"]), {40, 42})
+            run.side_effect = None
             for byte_count in (0, 7, 4096 * 4, -1):
                 with self.subTest(byte_count=byte_count), self.assertRaises(mp.PreferenceError):
                     mp.native_tty_pids("s004")
@@ -1047,7 +1162,7 @@ class NativeCallerRecoveryTest(unittest.TestCase):
                                  stdin=slave, stdout=subprocess.PIPE, text=True, start_new_session=True)
         try:
             self.assertEqual(child.stdout.readline().strip(), "ready")
-            tty = device.removeprefix("/dev/tty")
+            tty = mp.native_ps_identity(child.pid)["tty"]
             self.assertEqual(mp.native_tty_pids(tty), {child.pid})
             for stdout in ("", f"{child.pid}\n{child.pid}\n", f"{child.pid}\n999999\n", "unknown\n"):
                 with self.subTest(stdout=stdout), patch.object(mp.subprocess, "run", return_value=
