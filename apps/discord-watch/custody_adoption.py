@@ -89,22 +89,7 @@ def _require_missing_pane(cmux, old_surface):
 
 
 def _verify_unique_projection(cmux, target):
-    current = cmux.command("current", "--limit", "200")
-    require(not current.get("truncated", True)
-            and current.get("owner_availability", {}).get("agent_sessions") == "available",
-            "Complete CMUX session inventory is required for attachment recovery")
-    locations = [
-        (hf.identity(projection["panel_id"]), hf.identity(projection["workspace_id"]),
-         item.get("freshness", {}).get("state"))
-        for item in current["items"] if item.get("placement", {}).get("kind") == "local"
-        for agent in item["agents"]
-        if agent.get("kind") == target["harness"]
-        and (agent.get("session_id") or "").upper() == target["session"]
-        and agent.get("state") != "ended"
-        for projection in item["projections"]
-    ]
-    require(locations == [(target["surface"], target["workspace"], "current")],
-            "CMUX reports a missing, stale or competing live owner")
+    hf.verify_unique_projection(cmux, target)
 
 
 def _hook_current(app, old_target, from_surface=None, from_workspace=None):

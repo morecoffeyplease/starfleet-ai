@@ -574,19 +574,43 @@ class CustodyAdoptionTests(unittest.TestCase):
             self.assertEqual(hailing_target["cutoff"], 80.0)
 
 
-class ClaudeCustodyRefreshTests(unittest.TestCase):
+class ClaudeCustodyRefreshFixture(unittest.TestCase):
+    from_surface = None
+
     def setUp(self):
         import claude_inbox_wake as wake
 
         fixture = self.fixture = CustodyAdoptionTests()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
+        fixture.cmux = hf.Cmux("fixture-cmux", hook_directory=fixture.hailing)
+        self.inventory = {
+            "truncated": False, "owner_availability": {"agent_sessions": "available"},
+            "items": [{"placement": {"kind": "local"}, "freshness": {"state": "current"},
+                       "agents": [{"kind": "claude", "session_id": SESSION, "state": "idle"}],
+                       "projections": [{"panel_id": SURFACE, "workspace_id": WORKSPACE}]}],
+        }
+        fixture.cmux.command = mock.Mock(return_value=self.inventory)
+
+        def rpc(method, **params):
+            if method == "surface.input_state":
+                if params["surface_id"] == NEW_SURFACE:
+                    raise ValueError("Error: not_found: Surface not found")
+                return {"surface_id": SURFACE, "workspace_id": WORKSPACE, "agent": True,
+                        "terminal": True, "state": "empty", "blocks_typing": False,
+                        "waiting_on_human": False}
+            if method == "agent.message.settings":
+                return {"messages_enabled": True, "receiving": True, "workspace_receiving": True}
+            raise AssertionError(f"Unexpected CMUX RPC: {method}")
+
+        fixture.cmux.rpc = mock.Mock(side_effect=rpc)
         self.monitor = hf.Monitor(fixture.hailing, cmux=fixture.cmux)
         self.config_path = fixture.hailing / "config.json"
         self.hook_path = fixture.hailing / "claude-hook-sessions.json"
         self.old_pin = {"pid": 4321, "pidStartSeconds": 100, "pidStartMicroseconds": 12}
         self.new_pin = {"pid": 5432, "pidStartSeconds": 200, "pidStartMicroseconds": 34}
         fixture.old.update(harness="claude", delivery_transport="claude_cmux_queue",
+                           surface=self.from_surface or SURFACE,
                            enrollment_process=self.old_pin,
                            claude_inbox_wake={"enabled": True, "project_root": str(fixture.worktree),
                                               "pid": 4321, "pid_start_seconds": 100,
@@ -606,7 +630,7 @@ class ClaudeCustodyRefreshTests(unittest.TestCase):
                                               **self.new_pin}},
                       "activeSessionsBySurface": {SURFACE: {"sessionId": SESSION}}}
         hf.atomic_json(self.hook_path, self.store)
-        fixture.cmux.claude_inbox_wake_binding = mock.Mock(return_value=True)
+        fixture.cmux.claude_inbox_wake_binding = mock.Mock(wraps=fixture.cmux.claude_inbox_wake_binding)
         self.processes = {5432: (1, b"claude", 200, 34), 7000: (5432, b"python", 200, 35)}
         for patcher in (mock.patch.dict(os.environ, {"CMUX_AGENT_LAUNCH_KIND": "claude",
                                                      "CLAUDE_CODE_SESSION_ID": SESSION}),
@@ -617,9 +641,13 @@ class ClaudeCustodyRefreshTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         with contextlib.closing(self.monitor.database()) as db:
-            wake.ensure_schema(db)
-        self.add_event("historical", 50, (3210, 50, 1), NEW_SURFACE)
-        preview, _, _ = fixture._prepare_and_accept(timer_id=[])
+            historical = {**fixture.old, "started_at": 50, "surface": NEW_SURFACE,
+                          "claude_inbox_wake": {"pid": 3210, "pid_start_seconds": 50,
+                                                "pid_start_microseconds": 1}}
+            self.historical_batch = self.monitor.reserve(
+                db, historical, [{"id": str(uuid.uuid4()).upper()}], "reminder", 60,
+                claude_inbox_wake=True)
+        preview, _, _ = fixture._prepare_and_accept(timer_id=[], from_surface=self.from_surface)
         self.digest = preview["plan_digest"]
         done = adoption.run(fixture.app, fixture._namespace("apply", plan_digest=self.digest))
         self.assertEqual(done["state"], "complete")
@@ -639,6 +667,16 @@ class ClaudeCustodyRefreshTests(unittest.TestCase):
             args.extend(["--operation-id", operation_id, "--plan-digest", digest or self.digest])
         return hf.main(args)
 
+    def assert_refused(self, reason, **args):
+        config = self.config_path.read_bytes()
+        db = (self.fixture.hailing / "receipts.sqlite3").read_bytes()
+        with self.assertRaisesRegex(ValueError, reason):
+            self.command(**args)
+        self.assertEqual(self.config_path.read_bytes(), config)
+        self.assertEqual((self.fixture.hailing / "receipts.sqlite3").read_bytes(), db)
+
+
+class ClaudeCustodyRefreshTests(ClaudeCustodyRefreshFixture):
     def test_completed_custody_refreshes_both_pins_and_preserves_historical_event(self):
         with self.assertRaisesRegex(ValueError, "unresolved Claude inbox wake events"):
             self.command("enable")
@@ -646,6 +684,7 @@ class ClaudeCustodyRefreshTests(unittest.TestCase):
         receipts = (self.fixture.hailing / "receipts.sqlite3").read_bytes()
         watch = (self.fixture.watch_state / "discord-watch.sqlite3").read_bytes()
         expected = before["targets"][0]
+        self.assertEqual(expected["surface"], SURFACE)
         self.assertEqual(expected["enrollment_process"], self.old_pin)
         expected["enrollment_process"] = self.new_pin
         expected["claude_inbox_wake"].update(pid=5432, pid_start_seconds=200, pid_start_microseconds=34)
@@ -659,6 +698,31 @@ class ClaudeCustodyRefreshTests(unittest.TestCase):
         self.assertEqual((self.fixture.hailing / "receipts.sqlite3").read_bytes(), receipts)
         self.assertEqual((self.fixture.watch_state / "discord-watch.sqlite3").read_bytes(), watch)
         self.assertFalse((self.fixture.worktree / ".claude" / "settings.local.json").exists())
+
+    def test_refresh_requires_absolute_native_worktree_even_from_adopted_directory(self):
+        record = self.store["sessions"][SESSION]
+        original_cwd = Path.cwd()
+        try:
+            os.chdir(self.fixture.worktree)
+            for evidence in ({}, {"workingDirectory": ""}, {"cwd": "."}, {"workingDirectory": "."}):
+                with self.subTest(evidence=evidence):
+                    record.pop("cwd", None)
+                    record.pop("workingDirectory", None)
+                    record.update(evidence)
+                    hf.atomic_json(self.hook_path, self.store)
+                    self.assert_refused("absolute native Claude worktree")
+            record.pop("cwd", None)
+            record["workingDirectory"] = str(self.fixture.worktree)
+            hf.atomic_json(self.hook_path, self.store)
+            self.assertTrue(self.command()["changed"])
+        finally:
+            os.chdir(original_cwd)
+
+    def test_refresh_refuses_pending_hook_batch_without_matching_event(self):
+        with contextlib.closing(self.monitor.database()) as db:
+            db.execute("DELETE FROM claude_inbox_wake_events WHERE batch_token=?", (self.historical_batch,))
+            db.commit()
+        self.assert_refused("event ledger is missing for pending receipts")
 
     def test_refresh_preserves_existing_project_settings_and_does_not_need_discord_state(self):
         settings_dir = self.fixture.worktree / ".claude"
@@ -680,14 +744,6 @@ class ClaudeCustodyRefreshTests(unittest.TestCase):
 
         self.fixture.cmux.claude_inbox_wake_binding.side_effect = change_native_record
         self.assert_refused("binding or generation changed")
-
-    def assert_refused(self, reason, **args):
-        config = self.config_path.read_bytes()
-        db = (self.fixture.hailing / "receipts.sqlite3").read_bytes()
-        with self.assertRaisesRegex(ValueError, reason):
-            self.command(**args)
-        self.assertEqual(self.config_path.read_bytes(), config)
-        self.assertEqual((self.fixture.hailing / "receipts.sqlite3").read_bytes(), db)
 
     def test_missing_or_inconsistent_custody_proof_refuses(self):
         self.assert_refused("completed custody adoption", operation_id=str(uuid.uuid4()))
@@ -774,6 +830,33 @@ class ClaudeCustodyRefreshTests(unittest.TestCase):
                         db.execute("DELETE FROM claude_inbox_wake_events WHERE token='blocking'")
                         db.commit()
         self.assertTrue(self.command()["changed"])
+
+
+class ClaudeMovedCustodyRefreshTests(ClaudeCustodyRefreshFixture):
+    from_surface = NEW_SURFACE
+
+    def test_refresh_refuses_stale_or_competing_projection_after_moved_pane_adoption(self):
+        item = self.inventory["items"][0]
+        item["freshness"]["state"] = "stale"
+        with self.subTest(inventory="stale"):
+            self.assert_refused("missing, stale or competing live owner")
+        item["freshness"]["state"] = "current"
+        self.inventory["items"].append({
+            **item, "projections": [{"panel_id": str(uuid.uuid4()).upper(), "workspace_id": WORKSPACE}]})
+        with self.subTest(inventory="competing"):
+            self.assert_refused("missing, stale or competing live owner")
+        self.inventory["items"].pop()
+        expected = self.monitor.config()
+        self.assertEqual(expected["targets"][0]["surface"], SURFACE)
+        expected["targets"][0]["enrollment_process"] = self.new_pin
+        expected["targets"][0]["claude_inbox_wake"].update(
+            pid=5432, pid_start_seconds=200, pid_start_microseconds=34)
+        receipts = (self.fixture.hailing / "receipts.sqlite3").read_bytes()
+        result = self.command()
+        self.assertTrue(result["changed"])
+        self.assertEqual(result["historical_unresolved_events_preserved"], 1)
+        self.assertEqual(self.monitor.config(), expected)
+        self.assertEqual((self.fixture.hailing / "receipts.sqlite3").read_bytes(), receipts)
 
 
 if __name__ == "__main__":

@@ -333,6 +333,26 @@ def recognized_empty_composer(guard):
     return guard.get("state") == "empty" and guard.get("draft_length") in (None, 0)
 
 
+def verify_unique_projection(cmux, target):
+    """Prove the exact owner has one current local projection for explicit recovery."""
+    current = cmux.command("current", "--limit", "200")
+    require(not current.get("truncated", True)
+            and current.get("owner_availability", {}).get("agent_sessions") == "available",
+            "Complete CMUX session inventory is required for attachment recovery")
+    locations = [
+        (identity(projection["panel_id"]), identity(projection["workspace_id"]),
+         item.get("freshness", {}).get("state"))
+        for item in current["items"] if item.get("placement", {}).get("kind") == "local"
+        for agent in item["agents"]
+        if agent.get("kind") == target["harness"]
+        and (agent.get("session_id") or "").upper() == target["session"]
+        and agent.get("state") != "ended"
+        for projection in item["projections"]
+    ]
+    require(locations == [(target["surface"], target["workspace"], "current")],
+            "CMUX reports a missing, stale or competing live owner")
+
+
 class Cmux:
     def __init__(self, executable="cmux", hook_directory=None):
         self.executable = executable

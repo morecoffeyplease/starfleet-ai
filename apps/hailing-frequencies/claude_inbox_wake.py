@@ -538,6 +538,12 @@ def _historical_events(db, session, old, predecessor):
                               (session,)).fetchone() is None,
                    "Claude inbox wake event ledger is missing for pending receipts")
         return 0
+    hf.require(db.execute(
+        "SELECT 1 FROM batches AS b WHERE b.session=? AND b.outcome='pending_hook' "
+        "AND NOT EXISTS (SELECT 1 FROM claude_inbox_wake_events AS e "
+        "WHERE e.batch_token=b.token AND e.session=b.session) LIMIT 1",
+        (session,)).fetchone() is None,
+        "Claude inbox wake event ledger is missing for pending receipts")
     rows = db.execute(
         "SELECT started_at,pid,pid_start_seconds,pid_start_microseconds,surface,workspace,created_at,status "
         "FROM claude_inbox_wake_events WHERE session=? AND status NOT IN ('signaled','resolved')",
@@ -582,13 +588,16 @@ def refresh_after_custody(app, session, operation_id, digest):
         updated["claude_inbox_wake"].update(zip(PROCESS_FIELDS, generation))
         hf.require(target in (planned, updated), "Current Hailing target differs from completed custody adoption")
         app.cmux.claude_inbox_wake_binding(updated, allow_draft=False)
+        hf.verify_unique_projection(app.cmux, updated)
         # Re-read after checking CMUX input/receiving: the hook identity may have changed.
         record, records = _native_caller_record(app, target, session, reader=reader, allow_wake_refresh=True)
         hf.require(sum(isinstance(key, str) and key.upper() == session for key in records) == 1 and
                    _record_process_tuple(record) == generation,
                    "Current native Claude process is ambiguous or changed")
         cwd = record.get("cwd") or record.get("workingDirectory")
-        hf.require(isinstance(cwd, str) and str(Path(cwd).expanduser().resolve(strict=True)) == worktree,
+        hf.require(isinstance(cwd, str) and bool(cwd) and Path(cwd).is_absolute(),
+                   "Current absolute native Claude worktree is unavailable")
+        hf.require(str(Path(cwd).resolve(strict=True)) == worktree,
                    "Current native Claude worktree differs from completed custody adoption")
         _require_predecessor_ended(predecessor, reader)
         held = _historical_events(db, session, old, predecessor)
