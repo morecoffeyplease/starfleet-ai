@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import uuid
@@ -282,6 +283,219 @@ class NativeCallerRecoveryTest(unittest.TestCase):
         return {str(path.relative_to(self.root)): path.read_bytes()
                 for directory in (self.config, self.state, self.hooks)
                 for path in directory.rglob("*") if path.is_file() and path.name != ".lock"}
+
+    @contextlib.contextmanager
+    def dispatch_fixture(self):
+        task = self.root / "task.md"
+        task.write_text("Do the fixture task.")
+        with patch.object(mp.shutil, "which", return_value="codex"), \
+                patch.object(mp, "stream_codex", return_value=subprocess.CompletedProcess([], 0)) as stream, \
+                patch.object(mp, "process_birth_identity", return_value="fixture dispatch birth"):
+            yield (lambda: self.call("dispatch", "--role", "implementer", "--cwd", str(self.worktree),
+                                     "--task-file", str(task))), stream
+
+    def test_final_inventory_revalidates_directory_and_ended_sibling_uniqueness(self):
+        historical_id = str(uuid.uuid4())
+        historical = {"session_id": historical_id, "kind": "codex", "state": "ended"}
+        self.item["agents"].append(historical)
+        alias = self.root / "owner-link"
+        self.item.update(cwd=str(alias), working_directory=str(self.worktree))
+        self.item["agents"][0]["evidence"] = {"owner": "AgentChatSessionRegistry", "reference": "stable"}
+
+        def duplicate_ended(current, item):
+            other = copy.deepcopy(item)
+            other["projections"][0]["panel_id"] = str(uuid.uuid4())
+            other["agents"] = [dict(historical, state="working")]
+            current["items"].append(other)
+
+        def retarget_directory(current, item):
+            alias.unlink()
+            alias.symlink_to(self.root)
+
+        with self.native(), self.dispatch_fixture() as (dispatch, stream), \
+                patch.object(mp.os, "kill", side_effect=ProcessLookupError):
+            self.save_hooks("codex", {"sessions": {historical_id: dict(self.record, pid=199,
+                             pidStartSeconds=80, agentLifecycle="idle")}})
+            for name, command in (("adopt", self.adopt), ("dispatch", dispatch)):
+                for label, change in (
+                    ("cwd", lambda current, item: item.update(cwd=str(self.root))),
+                    ("working_directory", lambda current, item: item.update(working_directory=str(self.root))),
+                    ("removed cwd", lambda current, item: item.pop("cwd")),
+                    ("retargeted canonical cwd", retarget_directory),
+                    ("duplicate ended sibling", duplicate_ended),
+                    ("reference", lambda current, item: item["agents"][0]["evidence"].update(reference="changed")),
+                ):
+                    with self.subTest(command=name, change=label):
+                        alias.unlink(missing_ok=True)
+                        alias.symlink_to(self.worktree)
+                        observed = 0
+
+                        def inventory():
+                            nonlocal observed
+                            observed += 1
+                            current = copy.deepcopy(self.current)
+                            item = current["items"][0]
+                            item["agents"][0]["evidence"]["observed_at"] = str(observed)
+                            if observed == 3:
+                                change(current, item)
+                            return current
+
+                        before = self.saved_bytes()
+                        with patch.object(mp.App, "current", side_effect=inventory), self.assertRaises(mp.PreferenceError):
+                            command()
+                        self.assertEqual(observed, 3)
+                        self.assertEqual(self.saved_bytes(), before)
+                        stream.assert_not_called()
+
+    def test_final_inventory_rechecks_unique_enrollment_after_concurrent_enroll(self):
+        other_config = self.root / "other-config"
+        mp.write(other_config / "profiles.json", self.app.config())
+        competing = dict(self.recipient, surface=str(uuid.uuid4()))
+        with self.native(), self.dispatch_fixture() as (dispatch, stream):
+            for name, command in (("adopt", self.adopt), ("dispatch", dispatch)):
+                with self.subTest(command=name):
+                    self.app.save_state("orchestrators", {"lane": self.recipient})
+                    before = self.saved_bytes()
+                    observed = 0
+                    concurrent_bytes = None
+
+                    def inventory():
+                        nonlocal observed, concurrent_bytes
+                        observed += 1
+                        if observed == 3:
+                            args = ["--config-dir", str(other_config), "--state-dir", str(self.state), "enroll", "second"]
+                            for key, value in competing.items():
+                                args.extend(["--" + key, value])
+                            with patch.object(mp.App, "current", return_value=self.inventory(competing)):
+                                mp.execute(mp.parser().parse_args(args))
+                            concurrent_bytes = self.saved_bytes()
+                        return copy.deepcopy(self.current)
+
+                    with patch.object(mp.App, "current", side_effect=inventory), self.assertRaises(mp.PreferenceError):
+                        command()
+                    self.assertEqual(observed, 3)
+                    self.assertEqual(self.app.state("orchestrators", {}), {"lane": self.recipient, "second": competing})
+                    self.assertEqual(self.saved_bytes(), concurrent_bytes)
+                    self.assertEqual({key: value for key, value in concurrent_bytes.items() if key != "state/orchestrators.json"},
+                                     {key: value for key, value in before.items() if key != "state/orchestrators.json"})
+                    stream.assert_not_called()
+
+    @contextlib.contextmanager
+    def login_fixture(self):
+        self.processes.update({42: (41, b"claude", 100, 5), 41: (40, b"zsh", 90, 1)})
+        # PID 40 is root-owned login, unreadable through the kernel reader.
+        metadata = {42: (41, 501, "s004", 100, "/bin/claude"),
+                    40: (39, 0, "s004", 80, "/usr/bin/login")}
+
+        def ps(argv, **kwargs):
+            pid = int(argv[argv.index("-p") + 1])
+            self.assertEqual(argv, ["/bin/ps", "-ww", "-p", str(pid), "-o", "pid=", "-o", "ppid=",
+                                    "-o", "uid=", "-o", "tty=", "-o", "lstart=", "-o", "comm="])
+            self.assertEqual(kwargs["timeout"], 2)
+            if pid not in metadata:
+                return subprocess.CompletedProcess(argv, 1, "", "")
+            ppid, uid, tty, seconds, command = metadata[pid]
+            birth = time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(seconds))
+            return subprocess.CompletedProcess(argv, 0, f"{pid} {ppid} {uid} {tty} {birth} {command}\n", "")
+
+        with self.native(), patch.object(mp.subprocess, "run", side_effect=ps), \
+                patch.object(mp.os, "kill", return_value=None):
+            yield metadata
+
+    def test_root_login_boundary_recovers_adopt_and_dispatch(self):
+        historical = {}
+        for index in range(6):
+            session = str(uuid.uuid4())
+            self.item["agents"].append({"session_id": session, "kind": "codex", "state": "ended"})
+            historical[session] = dict(self.record, pid=199 + index, pidStartSeconds=80 + index,
+                                       agentLifecycle="idle" if index < 5 else "running")
+        self.item["cwd"] = str(self.worktree)
+        observed = 0
+
+        def inventory():
+            nonlocal observed
+            observed += 1
+            current = copy.deepcopy(self.current)
+            for row in current["items"][0]["agents"]:
+                row["evidence"] = {"owner": "AgentChatSessionRegistry", "reference": row["session_id"],
+                                   "observed_at": str(observed)}
+            return current
+
+        def process_signal(pid, signal):
+            self.assertEqual(signal, 0)
+            if pid == 40:
+                return None  # Actual root login can respond successfully to signal zero.
+            self.assertIn(pid, range(199, 205))
+            raise ProcessLookupError
+
+        with self.login_fixture(), self.dispatch_fixture() as (dispatch, stream), \
+                patch.object(mp.App, "current", side_effect=inventory), patch.object(mp.os, "kill", side_effect=process_signal):
+            self.save_hooks("codex", {"sessions": historical, "activeSessionsBySurface": {}})
+            before = self.saved_bytes()
+            adopted = self.adopt()
+            self.assertEqual(adopted["recipient"], self.recipient)
+            after = self.saved_bytes()
+            self.assertEqual(set(after) - set(before), {"state/adoptions.json"})
+            self.assertEqual({key: after[key] for key in before}, before)
+            self.assertEqual(self.adopt(), adopted)
+            self.assertEqual(self.saved_bytes(), after)
+            result = dispatch()
+            launch = self.app.state(f"launches/{result['launch']}", None)
+            self.assertEqual(launch["recovery_provenance"]["owner"], {"status": "verified", "identity": self.recipient})
+            finished = self.saved_bytes()
+            self.assertEqual(set(finished) - set(after), {f"state/launches/{result['launch']}.json"})
+            self.assertEqual({key: finished[key] for key in after}, after)
+            stream.assert_called_once()
+
+    def test_root_login_boundary_refuses_unproven_or_competing_ancestry(self):
+        with self.login_fixture() as metadata, self.dispatch_fixture() as (dispatch, stream):
+            original = dict(metadata)
+            original_processes = dict(self.processes)
+            for label, change in (
+                ("missing login", lambda: metadata.pop(40)),
+                ("wrong command", lambda: metadata.update({40: (39, 0, "s004", 80, "/usr/bin/other")})),
+                ("wrong uid", lambda: metadata.update({40: (39, 501, "s004", 80, "/usr/bin/login")})),
+                ("wrong tty", lambda: metadata.update({40: (39, 0, "s005", 80, "/usr/bin/login")})),
+                ("no tty", lambda: metadata.update({40: (39, 0, "??", 80, "/usr/bin/login"),
+                                                    42: (41, 501, "??", 100, "/bin/claude")})),
+                ("missing Claude tty evidence", lambda: metadata.pop(42)),
+                ("Claude birth mismatch", lambda: metadata.update({42: (41, 501, "s004", 101, "/bin/claude")})),
+                ("login younger than shell", lambda: metadata.update({40: (39, 0, "s004", 91, "/usr/bin/login")})),
+                ("unreadable before Claude", lambda: self.processes.pop(42)),
+                ("nested agent", lambda: self.processes.update({41: (40, b"codex", 90, 1)})),
+            ):
+                with self.subTest(case=label):
+                    metadata.clear(); metadata.update(original)
+                    self.processes.clear(); self.processes.update(original_processes)
+                    change()
+                    self.assert_refusal()
+                    result = dispatch()
+                    launch = self.app.state(f"launches/{result['launch']}", None)
+                    self.assertEqual(launch["recovery_provenance"]["owner"], {"status": "unavailable"})
+                    stream.assert_called()
+
+    def test_root_login_boundary_birth_and_identity_change_hold_at_final_read(self):
+        with self.login_fixture() as metadata, self.dispatch_fixture() as (dispatch, stream):
+            original = metadata[40]
+            for name, command in (("adopt", self.adopt), ("dispatch", dispatch)):
+                for changed in ((39, 0, "s004", 81, "/usr/bin/login"), (38, 0, "s004", 80, "/usr/bin/login")):
+                    with self.subTest(command=name, changed=changed):
+                        metadata[40] = original
+                        observed = 0
+
+                        def inventory():
+                            nonlocal observed
+                            observed += 1
+                            if observed == 3:
+                                metadata[40] = changed
+                            return copy.deepcopy(self.current)
+
+                        before = self.saved_bytes()
+                        with patch.object(mp.App, "current", side_effect=inventory), self.assertRaises(mp.PreferenceError):
+                            command()
+                        self.assertEqual(observed, 3)
+                        self.assertEqual(self.saved_bytes(), before)
+                        stream.assert_not_called()
 
     def test_supported_adopt_recovers_exact_owner_and_is_idempotent(self):
         with self.native():
