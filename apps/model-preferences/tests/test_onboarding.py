@@ -1,5 +1,9 @@
 """Owner-bound onboarding, adoption receipts and complete bounded review output."""
+import contextlib
+import copy
 import json
+import os
+import stat
 from pathlib import Path
 import subprocess
 import sys
@@ -204,6 +208,404 @@ class OnboardingTest(unittest.TestCase):
         self.assertEqual(result["scope"], "original")
         self.assertEqual(result["path_classification"], "unavailable_in_legacy_plan")
         self.assertIsNone(result["untracked_paths_count"])
+
+
+class NativeCallerRecoveryTest(unittest.TestCase):
+    call = OnboardingTest.call
+    activate = OnboardingTest.activate
+    inventory = OnboardingTest.inventory
+    identify = OnboardingTest.identify
+    enroll = OnboardingTest.enroll
+
+    def setUp(self):
+        OnboardingTest.setUp(self)
+        self.recipient.update(session=str(uuid.uuid4()), harness="claude")
+        self.activate("Claude-Codex")
+        self.enroll()
+        self.current = self.inventory()
+        self.current["owner_availability"] = {"agent_sessions": "available"}
+        self.item = self.current["items"][0]
+        self.item.update(placement={"kind": "local"}, omitted={"agents": 0, "projections": 0})
+        self.helper = {"session_id": str(uuid.uuid4()), "kind": "codex", "state": "idle",
+                       "has_hook_lifecycle_state": True}
+        self.item["agents"].append(self.helper)
+        self.identification = self.identify()
+        self.worktree = (self.root / "owner").resolve()
+        self.worktree.mkdir()
+        self.hooks = self.root / ".cmuxterm"
+        self.hooks.mkdir()
+        self.record = {"surfaceId": self.recipient["surface"].upper(),
+                       "workspaceId": self.recipient["workspace"].upper(), "startedAt": 101,
+                       "pid": 42, "pidStartSeconds": 100, "pidStartMicroseconds": 5,
+                       "cwd": str(self.worktree), "agentLifecycle": "working"}
+        self.store = {"sessions": {self.recipient["session"].upper(): self.record},
+                      "activeSessionsBySurface": {self.recipient["surface"].upper():
+                                                  {"sessionId": self.recipient["session"]}}}
+        self.processes = {43: (42, b"bash", 102, 7), 42: (1, b"claude", 100, 5)}
+        self.route = {"source": "pid", "pid_resolution": "controlling_tty", "pid": 42,
+                      "workspace_id": self.recipient["workspace"], "surface_id": self.recipient["surface"]}
+        self.env = {"CMUX_AGENT_LAUNCH_KIND": "claude", "CLAUDE_CODE_SESSION_ID": self.recipient["session"],
+                    "CMUX_SURFACE_ID": self.recipient["surface"], "CMUX_WORKSPACE_ID": self.recipient["workspace"]}
+        self.token = self.call("status")["active"]["selection"]
+
+    def save_hooks(self, harness, value):
+        path = self.hooks / f"{harness}-hook-sessions.json"
+        mp.write(path, value)
+        return path
+
+    def cmux(self, argv, stdin=None):
+        if argv[-1] == "identify":
+            return copy.deepcopy(self.identification)
+        if "agent.resolve_delivery_target" in argv:
+            self.assertEqual(json.loads(argv[-1]), {"pid": 42, "pid_resolution": "controlling_tty"})
+            return copy.deepcopy(self.route)
+        self.fail(f"Unexpected CMUX operation {argv}")
+
+    @contextlib.contextmanager
+    def native(self):
+        self.save_hooks("claude", self.store)
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, self.env, clear=True))
+            stack.enter_context(patch.object(mp.Path, "home", return_value=self.root))
+            stack.enter_context(patch.object(mp.Path, "cwd", return_value=self.worktree))
+            stack.enter_context(patch.object(mp.os, "getppid", return_value=43))
+            stack.enter_context(patch.object(mp, "native_process_reader", return_value=self.processes.get))
+            stack.enter_context(patch.object(mp, "native_process_worktree", return_value=self.worktree))
+            stack.enter_context(patch.object(mp, "run_json", side_effect=self.cmux))
+            stack.enter_context(patch.object(mp.App, "current", side_effect=lambda app=None: copy.deepcopy(self.current)))
+            yield
+
+    def adopt(self, name="lane", token=None):
+        return self.call("adopt", name, "--selection", token or self.token)
+
+    def saved_bytes(self):
+        return {str(path.relative_to(self.root)): path.read_bytes()
+                for directory in (self.config, self.state, self.hooks)
+                for path in directory.rglob("*") if path.is_file() and path.name != ".lock"}
+
+    def test_supported_adopt_recovers_exact_owner_and_is_idempotent(self):
+        with self.native():
+            before = self.saved_bytes()
+            original_inventory = copy.deepcopy(self.current)
+            result = self.adopt()
+            self.assertEqual(result["recipient"], self.recipient)
+            self.assertEqual(result["selection"], self.token)
+            after = self.saved_bytes()
+            self.assertEqual(set(after) - set(before), {"state/adoptions.json"})
+            self.assertEqual({key: after[key] for key in before}, before)
+            self.assertEqual(self.adopt(), result)
+            self.assertEqual(self.saved_bytes(), after)
+            self.assertEqual(self.current, original_inventory)
+
+
+    def test_adopt_preserves_ended_sibling_with_stale_saved_hook(self):
+        historical_id = str(uuid.uuid4())
+        historical = dict(self.record, pid=199, pidStartSeconds=80,
+                          pidStartMicroseconds=1, agentLifecycle="idle")
+        self.item["agents"].append({"session_id": historical_id, "kind": "codex", "state": "ended"})
+        with self.native(), patch.object(mp.os, "kill", side_effect=ProcessLookupError):
+            self.save_hooks("codex", {"sessions": {historical_id: historical}})
+            before = self.saved_bytes()
+            self.processes[199] = (1, b"codex", 80, 1)
+            self.assert_refusal()
+            del self.processes[199]
+            original_row = self.item["agents"].pop()
+            self.assert_refusal()
+            self.item["agents"].append(original_row)
+            result = self.adopt()
+            self.assertEqual(result["recipient"], self.recipient)
+            after = self.saved_bytes()
+            self.assertEqual({key: after[key] for key in before}, before)
+            self.assertEqual(self.adopt(), result)
+
+    def test_projection_observation_clock_can_advance_without_identity_change(self):
+        observed = 0
+
+        def inventory(app=None):
+            nonlocal observed
+            observed += 1
+            current = copy.deepcopy(self.current)
+            for agent in current["items"][0]["agents"]:
+                agent["evidence"] = {"owner": "AgentChatSessionRegistry",
+                                     "reference": agent["session_id"] + "@14",
+                                     "observed_at": f"2026-01-01T00:00:{observed:02d}Z"}
+            return current
+
+        with self.native(), patch.object(mp.App, "current", side_effect=inventory):
+            result = self.adopt()
+            self.assertEqual(result["recipient"], self.recipient)
+            self.assertGreater(observed, 1)
+
+    def test_projection_reference_change_still_refuses(self):
+        observed = 0
+
+        def inventory(app=None):
+            nonlocal observed
+            observed += 1
+            current = copy.deepcopy(self.current)
+            current["items"][0]["agents"][0]["evidence"] = {
+                "owner": "AgentChatSessionRegistry", "reference": f"changed-{observed}",
+                "observed_at": f"2026-01-01T00:00:{observed:02d}Z"}
+            return current
+
+        with self.native(), patch.object(mp.App, "current", side_effect=inventory):
+            self.assert_refusal()
+
+    def assert_refusal(self, name="lane", token=None):
+        before = self.saved_bytes()
+        with self.assertRaises(mp.PreferenceError):
+            self.adopt(name, token)
+        self.assertEqual(self.saved_bytes(), before)
+
+    def test_refuses_inventory_competition_and_incomplete_projection(self):
+        baseline = copy.deepcopy(self.current)
+        for label, change in (
+            ("truncated", lambda current, item: current.update(truncated=True)),
+            ("owner availability", lambda current, item: current.pop("owner_availability")),
+            ("stale", lambda current, item: item["freshness"].update(state="stale")),
+            ("remote", lambda current, item: item["placement"].update(kind="remote")),
+            ("omitted", lambda current, item: item["omitted"].update(agents=1)),
+            ("unknown omissions", lambda current, item: item.pop("omitted")),
+            ("duplicate projection", lambda current, item: item["projections"].append(copy.deepcopy(item["projections"][0]))),
+            ("duplicate owner row", lambda current, item: item["agents"].append(copy.deepcopy(item["agents"][0]))),
+            ("duplicate other surface", lambda current, item: current["items"].append({**copy.deepcopy(item),
+                "projections": [{"workspace_id": self.recipient["workspace"], "panel_id": str(uuid.uuid4())}]})),
+            ("stale same surface", lambda current, item: current["items"].append({**copy.deepcopy(item),
+                "freshness": {"state": "stale"}})),
+            ("competing Claude", lambda current, item: item["agents"].append({"session_id": str(uuid.uuid4()),
+                "kind": "claude", "state": "working"})),
+            ("working Codex", lambda current, item: item["agents"][1].update(state="working")),
+            ("anonymous helper", lambda current, item: item["agents"][1].update(session_id="fallback-1234")),
+            ("non-Claude owner", lambda current, item: item["agents"][0].update(kind="codex")),
+        ):
+            with self.subTest(label=label), self.native():
+                self.current = copy.deepcopy(baseline)
+                change(self.current, self.current["items"][0])
+                self.assert_refusal()
+
+    def test_refuses_wrong_selection_owner_and_native_environment(self):
+        with self.native():
+            self.assert_refusal(token="obsolete-selection")
+            self.assert_refusal(name="unknown-owner")
+            for key, wrong in (("CLAUDE_CODE_SESSION_ID", str(uuid.uuid4())),
+                               ("CMUX_SURFACE_ID", str(uuid.uuid4())),
+                               ("CMUX_WORKSPACE_ID", str(uuid.uuid4())),
+                               ("CMUX_AGENT_LAUNCH_KIND", "codex"),
+                               ("CODEX_THREAD_ID", str(uuid.uuid4()))):
+                with self.subTest(key=key), patch.dict(os.environ, {key: wrong}):
+                    self.assert_refusal()
+            self.app.save_state("orchestrators", {"lane": dict(self.recipient, session=str(uuid.uuid4()))})
+            self.assert_refusal()
+            self.app.save_state("orchestrators", {"lane": self.recipient, "duplicate": self.recipient})
+            self.assert_refusal()
+
+    def test_refuses_missing_conflicting_and_malformed_hook_records(self):
+        hook_file = self.hooks / "claude-hook-sessions.json"
+        with self.native():
+            hook_file.unlink()
+            self.assert_refusal()
+            cases = (
+                ("missing session", {**self.store, "sessions": {}}),
+                ("missing active map", {"sessions": self.store["sessions"]}),
+                ("wrong active session", {**self.store, "activeSessionsBySurface": {
+                    self.recipient["surface"]: {"sessionId": str(uuid.uuid4())}}}),
+                ("duplicate active surface", {**self.store, "activeSessionsBySurface": {
+                    **self.store["activeSessionsBySurface"], self.recipient["surface"]: {"sessionId": self.recipient["session"]}}}),
+                ("duplicate active session", {**self.store, "activeSessionsBySurface": {
+                    **self.store["activeSessionsBySurface"], str(uuid.uuid4()): {"sessionId": self.recipient["session"]}}}),
+                ("case duplicate session", {**self.store, "sessions": {
+                    **self.store["sessions"], self.recipient["session"]: self.record}}),
+                ("duplicate process", {**self.store, "sessions": {
+                    **self.store["sessions"], str(uuid.uuid4()): dict(self.record, surfaceId=str(uuid.uuid4()))}}),
+                ("competing active hook", {**self.store, "sessions": {
+                    **self.store["sessions"], str(uuid.uuid4()): dict(self.record, pid=999)}}),
+            )
+            for label, data in cases:
+                with self.subTest(label=label):
+                    self.save_hooks("claude", data)
+                    self.assert_refusal()
+            for key, value in (("surfaceId", str(uuid.uuid4())), ("workspaceId", str(uuid.uuid4())),
+                               ("startedAt", None), ("pid", None), ("pidStartSeconds", 99),
+                               ("pidStartMicroseconds", 6), ("agentLifecycle", "ended"),
+                               ("cwd", str(self.root)), ("cwd", ""), ("cwd", "relative")):
+                with self.subTest(record_field=key, value=value):
+                    self.save_hooks("claude", {**self.store, "sessions": {
+                        self.recipient["session"]: dict(self.record, **{key: value})}})
+                    self.assert_refusal()
+            self.save_hooks("claude", self.store)
+            path = self.save_hooks("codex", {"sessions": {self.helper["session_id"]: dict(self.record, pid=199)}})
+            self.assert_refusal()
+            path.unlink()
+            self.save_hooks("codex", {"sessions": {str(uuid.uuid4()): dict(self.record, pid=199)}})
+            self.assert_refusal()
+            path.unlink()
+            hook_file.write_text('{"sessions": {}, "sessions": {}}')
+            self.assert_refusal()
+            self.save_hooks("claude", self.store).chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP)
+            self.assert_refusal()
+
+    def test_refuses_process_ancestry_birth_worktree_and_native_routing_failures(self):
+        with self.native():
+            for label, processes in (
+                ("missing", {43: self.processes[43]}),
+                ("reused pid", {43: self.processes[43], 42: (1, b"claude", 100, 6)}),
+                ("wrong command", {43: self.processes[43], 42: (1, b"codex", 100, 5)}),
+                ("nearest is Codex", {43: (42, b"codex", 102, 7), 42: self.processes[42]}),
+                ("nearest is another Claude", {43: (42, b"claude", 102, 7), 42: self.processes[42]}),
+                ("competing Claude above owner", {43: self.processes[43], 42: (41, b"claude", 100, 5),
+                                                  41: (1, b"claude", 99, 4)}),
+                ("broken chain", {43: (43, b"bash", 102, 7), 42: self.processes[42]}),
+            ):
+                with self.subTest(label=label), patch.object(mp, "native_process_reader", return_value=processes.get):
+                    self.assert_refusal()
+            with patch.object(mp, "native_process_reader", side_effect=mp.PreferenceError("native unavailable")):
+                self.assert_refusal()
+            with patch.object(mp, "native_process_worktree", side_effect=OSError("unavailable")):
+                self.assert_refusal()
+            with patch.object(mp, "native_process_worktree", return_value=self.root):
+                self.assert_refusal()
+            with patch.object(mp.Path, "cwd", return_value=self.root):
+                self.assert_refusal()
+            with patch.dict(self.identification["caller"], {"working_directory": str(self.root)}):
+                self.assert_refusal()
+            with patch.dict(self.route, {"surface_id": str(uuid.uuid4())}):
+                self.assert_refusal()
+            with patch.dict(self.route, {"pid_resolution": "environment"}):
+                self.assert_refusal()
+
+    def test_rechecks_hook_process_projection_selection_and_registration_before_adoption(self):
+        with self.native():
+            original = copy.deepcopy(self.current)
+            changed = copy.deepcopy(original)
+            changed["items"][0]["agents"][1]["session_id"] = str(uuid.uuid4())
+            with patch.object(mp.App, "current", side_effect=[original, changed]):
+                self.assert_refusal()
+            with patch.object(mp.App, "current", side_effect=[original, original, changed]):
+                self.assert_refusal()
+            # The first proof reads ancestry twice. Change only the final proof's process.
+            changed_processes = {**self.processes, 42: (1, b"claude", 100, 6)}
+            with patch.object(mp, "native_process_reader", side_effect=[self.processes.get, changed_processes.get]):
+                self.assert_refusal()
+            original_store = copy.deepcopy(self.store)
+            calls = 0
+            def changed_hook(argv, stdin=None):
+                nonlocal calls
+                packet = self.cmux(argv, stdin)
+                if "agent.resolve_delivery_target" in argv:
+                    calls += 1
+                    if calls == 2:
+                        # A literal hook change during the final route request must be noticed.
+                        self.save_hooks("claude", {**original_store, "sessions": {
+                            self.recipient["session"].upper(): dict(self.record, startedAt=102)}})
+                return packet
+            with patch.object(mp, "run_json", side_effect=changed_hook), self.assertRaises(mp.PreferenceError):
+                self.adopt()
+            self.assertFalse((self.state / "adoptions.json").exists())
+            self.assertEqual(self.app.state("orchestrators", {}), {"lane": self.recipient})
+            self.save_hooks("claude", original_store)
+            recheck = mp.recheck_native_claude_caller
+            def changed_selection(*args, **kwargs):
+                recheck(*args, **kwargs)
+                config = self.app.config(); config["active"] = "Claude-only"
+                mp.write(self.app.config_path, config)
+            with patch.object(mp, "recheck_native_claude_caller", side_effect=changed_selection), self.assertRaises(mp.PreferenceError):
+                self.adopt()
+            self.assertFalse((self.state / "adoptions.json").exists())
+            config = self.app.config(); config["active"] = "Claude-Codex"
+            mp.write(self.app.config_path, config)
+            def changed_registration(*args, **kwargs):
+                recheck(*args, **kwargs)
+                self.app.save_state("orchestrators", {"lane": dict(self.recipient, session=str(uuid.uuid4()))})
+            with patch.object(mp, "recheck_native_claude_caller", side_effect=changed_registration), self.assertRaises(mp.PreferenceError):
+                self.adopt()
+            self.assertFalse((self.state / "adoptions.json").exists())
+
+    def test_non_claude_and_enrollment_paths_retain_sole_owner_guard(self):
+        with self.native(), patch.object(mp, "native_hook_store") as native_store:
+            with self.assertRaisesRegex(mp.PreferenceError, "one unambiguous active native owner"):
+                self.call("enroll-self", "lane", "--replace")
+            self.app.save_state("orchestrators", {"lane": dict(self.recipient, harness="codex")})
+            self.assert_refusal()
+            native_store.assert_not_called()
+
+    def test_ordinary_saved_codex_dispatch_captures_verified_claude_owner(self):
+        task = self.root / "task.md"; task.write_text("Do the fixture task.")
+        child = self.root / "child"; child.mkdir()
+        with self.native(), patch.object(mp.shutil, "which", return_value="codex"), \
+                patch.object(mp, "stream_codex", return_value=subprocess.CompletedProcess([], 0)) as stream, \
+                patch.object(mp, "process_birth_identity", return_value="fixture dispatch birth"):
+            result = self.call("dispatch", "--role", "implementer", "--cwd", str(child), "--task-file", str(task))
+            launch = self.app.state(f"launches/{result['launch']}", None)
+            self.assertEqual(launch["choice"]["harness"], "codex")
+            self.assertEqual(launch["choice"]["selection"], self.token)
+            self.assertEqual(launch["recovery_provenance"]["owner"], {"status": "verified", "identity": self.recipient})
+            self.assertEqual(launch["cwd"], str(child.resolve()))
+            stream.assert_called_once()
+            self.assertEqual(self.app.state("orchestrators", {}), {"lane": self.recipient})
+
+    def test_single_owner_claude_and_absent_hints(self):
+        with self.native(), patch.object(mp.App, "current", return_value=self.inventory()), \
+                patch.object(mp, "native_hook_store") as native_store:
+            first = self.adopt()
+            self.assertEqual(first["recipient"], self.recipient)
+            native_store.assert_not_called()
+        with self.native(), patch.dict(os.environ, {}, clear=True):
+            # The hook and actual ancestor select the recipient without session hints.
+            self.assertEqual(self.adopt(), first)
+
+    def test_dispatch_without_native_proof_keeps_optional_owner_capture_and_other_roles_unchanged(self):
+        task = self.root / "task.md"; task.write_text("Do the fixture task.")
+        with self.native(), patch.object(mp.shutil, "which", return_value="codex"), \
+                patch.object(mp, "stream_codex", return_value=subprocess.CompletedProcess([], 0)), \
+                patch.object(mp, "process_birth_identity", return_value="fixture dispatch birth"), \
+                patch.object(mp, "native_process_reader", side_effect=mp.PreferenceError("fixture unavailable")):
+            result = self.call("dispatch", "--role", "implementer", "--cwd", str(self.worktree), "--task-file", str(task))
+            launch = self.app.state(f"launches/{result['launch']}", None)
+            self.assertEqual(launch["recovery_provenance"]["owner"], {"status": "unavailable"})
+        # Non-ordinary choices still use the original optional capture path.
+        with self.native(), patch.object(mp.shutil, "which", return_value="codex"), \
+                patch.object(mp, "stream_codex", return_value=subprocess.CompletedProcess([], 0)), \
+                patch.object(mp, "process_birth_identity", return_value="fixture dispatch birth"), \
+                patch.object(mp, "native_hook_store") as native_store:
+            result = self.call("dispatch", "--role", "implementer", "--cwd", str(self.worktree), "--task-file", str(task),
+                               "--effort-override", "high", "--operator-authorization", "Fixture override")
+            launch = self.app.state(f"launches/{result['launch']}", None)
+            self.assertEqual(launch["recovery_provenance"]["owner"], {"status": "unavailable"})
+            native_store.assert_not_called()
+
+    def test_dispatch_final_recheck_refuses_changed_owner_proof_before_launch(self):
+        task = self.root / "task.md"; task.write_text("Do the fixture task.")
+        changed = copy.deepcopy(self.current)
+        changed["items"][0]["agents"][1]["session_id"] = str(uuid.uuid4())
+        with self.native(), patch.object(mp.shutil, "which", return_value="codex"), \
+                patch.object(mp, "stream_codex") as stream, \
+                patch.object(mp, "process_birth_identity", return_value="fixture dispatch birth"), \
+                patch.object(mp.App, "current", side_effect=[self.current, changed]):
+            before = self.saved_bytes()
+            with self.assertRaises(mp.PreferenceError):
+                self.call("dispatch", "--role", "implementer", "--cwd", str(self.worktree), "--task-file", str(task))
+            self.assertEqual(before, self.saved_bytes())
+            stream.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS kernel process evidence")
+    def test_kernel_reader_and_cwd_on_disposable_local_process(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(30)"],
+                                 cwd=self.worktree, stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), "ready")
+            reader = mp.native_process_reader()
+            process = reader(child.pid)
+            self.assertIsNotNone(process)
+            self.assertEqual(process[0], os.getpid())
+            self.assertGreater(process[2], 0)
+            self.assertIn(process[3], range(1_000_000))
+            self.assertEqual(mp.native_process_worktree(child.pid), self.worktree)
+            self.assertEqual(reader(child.pid), process)
+        finally:
+            child.terminate()
+            child.wait(timeout=5)
+            child.stdout.close()
+        self.assertIsNone(reader(child.pid))
 
 
 if __name__ == "__main__":
