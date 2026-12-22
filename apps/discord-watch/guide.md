@@ -193,6 +193,7 @@ Selected resources remain held during a partial operation, including timers that
 Uncertain submissions remain uncertain and are never replayed automatically.
 Retry only the same operation ID and digest after an interruption, and stop if a snapshot changed or another owner transition is present.
 The ordinary enrollment, transfer, receive, and binding guards remain strict.
+For an adopted Claude owner with an existing inbox-wake opt-in and a replaced native process, follow the [Hailing inbox-wake refresh](../hailing-frequencies/guide.md#claude-inbox-wakes-with-finite-native-coverage) instructions with the completed operation ID and plan digest.
 This command does not authorize production adoption or a legacy-listener shutdown.
 
 ## Observe, pilot, and supervise
