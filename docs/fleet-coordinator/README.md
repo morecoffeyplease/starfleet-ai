@@ -56,7 +56,7 @@ python3 docs/fleet-coordinator/install.py --skills-dir "$HOME/.claude/skills"
 ```
 
 In a shared directory the skills can be visible to other sessions, so each checks the coordinator mandate before acting.
-The installer copies the maintained [Fleet handoff](skills/fleet-handoff/SKILL.md), [Fleet roadmap](skills/fleet-roadmap/SKILL.md), [Fleet status](skills/fleet-status/SKILL.md), [Fleet load snapshot](skills/fleet-load-snapshot/SKILL.md), and [Fleet memory index](skills/fleet-memory-index/SKILL.md) skills and prints their installed paths.
+The installer copies the maintained [Fleet handoff](skills/fleet-handoff/SKILL.md), [Fleet roadmap](skills/fleet-roadmap/SKILL.md), [Fleet status](skills/fleet-status/SKILL.md), [Fleet load snapshot](skills/fleet-load-snapshot/SKILL.md), [Fleet memory index](skills/fleet-memory-index/SKILL.md), and [Fleet Vercel queue](skills/fleet-vercel-queue/SKILL.md) skills and prints their installed paths.
 Pass `--coordinator-worktree` and `--backlog-config` when those instance values are known.
 The installer uses the main Git worktree for the printed Backlog command when it contains Backlog.
 Before writing skills, the installer verifies that the selected checkout contains both `apps/backlog/bin/backlog.mjs` and `docs/fleet-coordinator/check_memory_index.py`.
@@ -66,11 +66,11 @@ A PATH launcher is optional.
 Use Node.js 22 or later and the operator's approved [Backlog configuration](backlog-setup.md).
 Copy the printed slots into the approved standing context and fill the remaining values with the operator's approved references.
 Keep longer tool-owner and standing-grant records in approved private files and link them from the slots.
-At startup and after a move, confirm all five skills appear in the harness skill list.
+At startup and after a move, confirm all six skills appear in the harness skill list.
 Run the printed Backlog readiness command and confirm that `checkpoint-status` shows a current coordinator checkpoint.
 A file on disk shows installation, while the harness list shows discovery.
 Re-run the same installer to update the Starfleet-owned copies.
-To remove the skills, remove the installed `fleet-handoff/SKILL.md`, `fleet-roadmap/SKILL.md`, `fleet-status/SKILL.md`, `fleet-load-snapshot/SKILL.md`, and `fleet-memory-index/SKILL.md` you own.
+To remove the skills, remove the installed `fleet-handoff/SKILL.md`, `fleet-roadmap/SKILL.md`, `fleet-status/SKILL.md`, `fleet-load-snapshot/SKILL.md`, `fleet-memory-index/SKILL.md`, and the owned `fleet-vercel-queue` skill directory including its two scripts.
 Installation creates no session registration, hook, worker, or assignment.
 
 ## Monitor Fleet disk space
@@ -82,6 +82,8 @@ The [disk monitoring guide](../../apps/hailing-frequencies/fleet-operations.md) 
 ## Operate the fleet
 
 - **Local load.** Use [Fleet load snapshot](skills/fleet-load-snapshot/SKILL.md) to inventory approved local process, browser, development-stack, and container load without changing resources.
+- **Deployment queues.** Use [Fleet Vercel queue](skills/fleet-vercel-queue/SKILL.md) to inspect configured Vercel projects, review superseded previews and perform authorized post-merge queue cleanup.
+  Store team, repository, project and protected-branch selection in the private instance configuration.
 - **Shared memory.** Use [Fleet memory index](skills/fleet-memory-index/SKILL.md) to review the approved shared memory index and get operator approval before changing it.
 - **Roadmap.** Use the configured GitHub project and run `backlog list --json` for issue status, milestone, priority, hold, blocker, and lane values.
   Keep only approved work on the board and leave unapproved work in the icebox.

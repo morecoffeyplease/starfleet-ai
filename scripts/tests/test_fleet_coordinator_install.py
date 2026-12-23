@@ -98,6 +98,11 @@ class FleetCoordinatorInstallerTests(unittest.TestCase):
             self.assertEqual(printed_source, source.resolve())
             self.assertIn(str(source / "apps/backlog/bin/backlog.mjs"), result.stdout)
             self.assertTrue((skills_dir / "fleet-memory-index/SKILL.md").is_file())
+            self.assertTrue((skills_dir / "fleet-vercel-queue/SKILL.md").is_file())
+            for helper in ("queue_plan.py", "apply.py"):
+                installed = skills_dir / "fleet-vercel-queue/scripts" / helper
+                maintained = REPOSITORY_ROOT / "docs/fleet-coordinator/skills/fleet-vercel-queue/scripts" / helper
+                self.assertEqual(installed.read_bytes(), maintained.read_bytes())
 
             index = root / "index.md"
             index.write_bytes(b"- [Owner](owner.md)\n")
