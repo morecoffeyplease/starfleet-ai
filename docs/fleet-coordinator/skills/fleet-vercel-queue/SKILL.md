@@ -66,7 +66,8 @@ The first command is read-only and rechecks the selected IDs against current sta
 The second revalidates group/identity, then calls `vercel inspect` immediately before `vercel rm DEPLOYMENT_ID --scope SCOPE --safe --yes` for exactly one approved QUEUED preview.
 The CLI removal deletes a deployment record and cannot be undone; `--safe` protects active aliases but is not an atomic queued-state guard.
 Queue state can change between readback and removal; stop if current state, identity, approval, or receipt is uncertain.
-Check the first removal's exact result and queue readback before proceeding with additional explicitly selected `--id` values, or `--all-approved` if the operator authorized the entire exact plan.
+Check the first removal's exact result and queue readback before proceeding with additional explicitly selected `--id` values and a matching `--limit` from the same approved plan.
+Use `--all-approved` only on a fresh plan whose entire exact candidate list the operator authorized.
 The limit applies to the original selected IDs before fresh checks, so a stale selected ID can never be replaced by another candidate.
 The script stops on changed eligibility, unsuccessful removal, unexpected production queue drift, or absent readback.
 Never retry an uncertain removal blindly; inspect the exact ID and report it.
