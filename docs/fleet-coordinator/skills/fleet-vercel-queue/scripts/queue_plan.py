@@ -50,10 +50,15 @@ def read_queue(config, cwd):
                     raise ValueError("Queue changed during pagination; take a new snapshot")
                 seen_ids.add(raw["id"])
                 metadata = raw.get("meta") or {}
+                target = raw.get("target")
+                if raw.get("customEnvironment") or raw.get("customEnvironmentId"):
+                    target = "custom"
+                elif target is None and "target" in raw:
+                    target = "preview"
                 owner = metadata.get("githubCommitOrg")
                 name = metadata.get("githubCommitRepo")
                 rows.append({"project": project, "id": raw["id"], "state": raw["state"],
-                             "target": "preview" if raw.get("target") is None and "target" in raw else raw.get("target"),
+                             "target": target,
                              "created": raw["createdAt"], "ref": metadata.get("githubCommitRef"),
                              "sha": metadata.get("githubCommitSha"), "pr": metadata.get("githubPrId"),
                              "repository": f"{owner}/{name}" if owner and name else None})
