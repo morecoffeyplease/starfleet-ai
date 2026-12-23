@@ -479,7 +479,8 @@ def attestation_owner_state(state, cwd):
 
 def attestation_packet(path, state):
     path = Path(path).resolve()
-    packet = json.loads(path.read_text())
+    raw = path.read_bytes()
+    packet = json.loads(raw)
     try:
         packet_pr = github.reference(packet.get('pr_url', ''), 'pull')['url']
         current_pr = github.reference(state['pr_url'], 'pull')['url']
@@ -488,7 +489,7 @@ def attestation_packet(path, state):
     if (packet_pr.casefold() != current_pr.casefold() or
             packet.get('base_ref') != state.get('base_ref')):
         raise ValueError('Guidance evidence packet PR and target must match the attached PG binding')
-    return packet, path
+    return packet, path, hashlib.sha256(raw).hexdigest()
 
 
 def captured_gh(state):
@@ -809,7 +810,7 @@ def require_guidance_attestation(state, cwd, *, local_inspection=False):
     packet_path = receipt.get('packet_path') if isinstance(receipt, dict) else None
     if not isinstance(packet_path, str):
         raise ValueError('Guidance attestation requires the current report packet path; record the report before covered delivery')
-    packet, path = attestation_packet(packet_path, state)
+    packet, path, _ = attestation_packet(packet_path, state)
     attestation_record = packet.get('guidance_attestation') if isinstance(packet, dict) else None
     scope_policy_version = required_scope_decision_version(state)
     if scope_policy_version == 2 and (
@@ -829,6 +830,7 @@ def require_guidance_attestation(state, cwd, *, local_inspection=False):
     rendered = delivery.render_guidance_attestation(packet, path.parent, state['pr_url'],
                                                     published.get('stage'), report=report,
                                                     receipt_context=published.get('required_reads'),
+                                                    _historical_opening=published.get('stage') == 'opening',
                                                     _allow_legacy_repair=legacy_repair_publication)
     if (published.get('body_sha256') != rendered['body_sha256'] or
             published.get('attestation_sha256') != rendered['attestation_sha256']):
@@ -858,7 +860,7 @@ def require_guidance_attestation(state, cwd, *, local_inspection=False):
 
 def attestation_render(args):
     state = attestation_owner_state(read(args.cwd), args.cwd)
-    packet, path = attestation_packet(args.evidence, state)
+    packet, path, _ = attestation_packet(args.evidence, state)
     stage = args.stage.replace('-', '_')
     attestation_record = packet.get('guidance_attestation') if isinstance(packet, dict) else None
     if (required_scope_decision_version(state) == 2 and
@@ -866,10 +868,15 @@ def attestation_render(args):
         raise ValueError('This PR requires scope decision policy version 2; update the packet before rendering')
     report = None
     if stage in ('opening', 'scope_assessment', 'successor_validation') and not args.proposal_only:
-        report = delivery.report(args.cwd, state['base_ref'], state['pr_url'], path)
+        receipt = state.get('receipt')
+        policy_path = (Path(receipt['policy_path']) if isinstance(receipt, dict) and
+                       isinstance(receipt.get('policy_path'), str) else delivery.POLICY)
+        report = delivery.report(args.cwd, state['base_ref'], state['pr_url'], path, policy_path)
         if report['snapshot']['base_ref'] != state['base_ref']:
             label = 'Successor validation' if stage == 'successor_validation' else 'Opening attestation'
             raise ValueError(label + ' report must match the current PG target binding')
+        if stage == 'opening':
+            delivery.require_opening_publication_state(packet, path.parent, report)
     if stage == 'successor_validation':
         successor_predecessor(state, packet)
     owner = state['lane_owner']
@@ -916,7 +923,7 @@ def attestation_start_check(args):
         if (stage != 'successor_validation' and 'attestation_required' not in state and
                 not args.enable and seat_policy is None):
             raise ValueError('This legacy target is unchanged; first owner-coordinated adoption requires --enable')
-        packet, path = attestation_packet(args.evidence, state)
+        packet, path, packet_sha256 = attestation_packet(args.evidence, state)
         attestation_record = packet.get('guidance_attestation') if isinstance(packet, dict) else None
         if required_version == 2 and (
                 not isinstance(attestation_record, dict) or attestation_record.get('version') != 2):
@@ -943,11 +950,19 @@ def attestation_start_check(args):
         receipt_context = delivery.require_required_read_receipts(receipt_report, packet, path.parent)
         report = None
         if stage in ('opening', 'scope_assessment', 'successor_validation'):
-            report = delivery_runs.check(state.get('receipt'), args.cwd, state['pr_url'])
+            receipt = state.get('receipt')
+            report = delivery_runs.check(receipt, args.cwd, state['pr_url'])
             if report['snapshot']['base_ref'] != state['base_ref']:
                 label = 'Successor validation' if stage == 'successor_validation' else 'Opening attestation'
                 raise ValueError(label + ' report must match the current PG target binding')
-            if not delivery.opening_report_ready(report):
+            if stage == 'opening':
+                if (report.get('opening_proof_policy') == 'focused' and
+                        'opening_verification' in attestation_record and
+                        (str(path) != receipt['packet_path'] or
+                         packet_sha256 != receipt['inputs']['packet_sha256'])):
+                    raise ValueError('Focused opening publication requires the exact recorded evidence packet; run record again')
+                delivery.require_opening_publication_state(packet, path.parent, report)
+            elif not delivery.opening_report_ready(report):
                 label = 'Successor validation' if stage == 'successor_validation' else 'Opening attestation'
                 raise ValueError(label + ' requires a current clean PG report with successful canonical verification')
         rendered = delivery.render_guidance_attestation(packet, path.parent, state['pr_url'],
@@ -1034,6 +1049,10 @@ def require(state, cwd, event=None, *, local_inspection=False):
         report=delivery_runs.check(state.get('receipt'),cwd,state['pr_url'])
         if report['snapshot']['base_ref']!=state['base_ref']:
             raise ValueError('Published PR target ref changed; record a report for the selected target')
+        if (not local_inspection and
+                (state.get('attestation_required') is True or
+                 required_scope_decision_version(state, seat_policy) == 2)):
+            delivery.require_current_canonical_verification(report)
         return report
     except Exception as error:
         command = shlex.join([sys.executable, str(SELF), '--cwd', str(root(cwd)), 'record',
