@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,27 @@ class Classification(unittest.TestCase):
     def test_branch_identity_changed(self):
         self.assertFalse(classify([row('wrong',1)],{'1':pr(1,'MERGED','different')},CONFIG))
 class ApplyChecks(unittest.TestCase):
+    def test_cancel_queued_unassigned_branch_alias(self):
+        candidate = row("approved", 1)
+        queued = {"id": candidate["id"], "name": candidate["project"], "readyState": "QUEUED",
+                  "target": None, "aliasAssigned": False, "alias": ["generated-preview"],
+                  "gitSource": {"ref": candidate["ref"], "sha": candidate["sha"]}}
+        canceled = dict(queued, readyState="CANCELED")
+        with patch.object(queue_apply, "deployment_api", side_effect=[queued, canceled, canceled]) as api:
+            self.assertTrue(queue_apply.cancel_queued(candidate, CONFIG, "synthetic"))
+            self.assertEqual(api.call_count, 3)
+            self.assertTrue(api.call_args_list[1].kwargs["cancel"])
+        for changes in ({"readyState": "BUILDING"}, {"aliasAssigned": True}, {"target": "production"},
+                        {"userAliases": ["custom"]}, {"gitSource": {"ref": "different", "sha": "old"}}):
+            with self.subTest(changes=changes), patch.object(queue_apply, "deployment_api", return_value=dict(queued, **changes)) as api:
+                self.assertFalse(queue_apply.cancel_queued(candidate, CONFIG, "synthetic"))
+                api.assert_called_once()
+        with patch.object(queue_apply, "deployment_api", side_effect=[queued, canceled, queued]):
+            self.assertFalse(queue_apply.cancel_queued(candidate, CONFIG, "synthetic"))
+
+    def test_exact_id_cancel_and_receipt(self):
+        self.exercise_apply(queued=True, cancel=True)
+
     def test_exact_id_removal_and_receipt(self):
         self.exercise_apply(queued=True)
 
@@ -71,7 +93,7 @@ class ApplyChecks(unittest.TestCase):
         with patch("queue_plan.command_json", return_value={"contextName": "team", "deployments": [raw], "pagination": {"next": None}}):
             self.assertEqual(read_queue(config, "/synthetic")[0]["target"], "custom")
 
-    def exercise_apply(self, queued, readback_fails=False):
+    def exercise_apply(self, queued, readback_fails=False, cancel=False):
         candidate = dict(row("approved", 1, ref="done", pr="2"), reason="B")
         production = row("prod", 1, target="production")
         before = {"config": CONFIG, "merged_pr": 2, "candidates": [candidate],
@@ -86,7 +108,11 @@ class ApplyChecks(unittest.TestCase):
             plan_path.write_text(json.dumps(before))
             args = ["apply.py", "--config", str(config_path), "--plan", str(plan_path),
                     "--apply", "--id", "dpl_approved", "--approval-ref", "synthetic grant", "--log", str(log_path)]
+            if cancel:
+                args.append("--cancel")
             with patch.object(sys, "argv", args), \
+                 patch.dict(os.environ, {"VERCEL_TOKEN": "synthetic"}), \
+                 patch.object(queue_apply, "cancel_queued", return_value=True) as cancel_execute, \
                  patch.object(queue_apply, "snapshot", side_effect=[before, before, ValueError("synthetic") if readback_fails else after]), \
                  patch.object(queue_apply, "still_queued", return_value=queued), \
                  patch.object(queue_apply.subprocess, "run", return_value=subprocess.CompletedProcess(
@@ -95,11 +121,15 @@ class ApplyChecks(unittest.TestCase):
                 result = queue_apply.main()
             self.assertEqual(result, 0 if queued and not readback_fails else 1)
             if queued:
-                self.assertEqual(execute.call_args.args[0],
+                if cancel:
+                    cancel_execute.assert_called_once_with(candidate, CONFIG, "synthetic")
+                    execute.assert_not_called()
+                else:
+                    self.assertEqual(execute.call_args.args[0],
                                  ["vercel", "rm", "dpl_approved", "--scope", "team", "--safe", "--yes"])
                 receipts = [json.loads(line) for line in log_path.read_text().splitlines()]
                 self.assertEqual([r["step"] for r in receipts], ["intent", "result"])
-                self.assertTrue(receipts[1]["reported_removed"])
+                self.assertTrue(receipts[1]["reported_canceled" if cancel else "reported_removed"])
                 if readback_fails:
                     self.assertTrue(receipts[1]["readback_uncertain"])
                 else:
