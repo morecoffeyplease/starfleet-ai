@@ -29,6 +29,20 @@ GUIDANCE_ATTESTATION_STATEMENT = '\n'.join((
     'Any required fact that was initially unknown was investigated or raised to the configured human on Discord, then resolved before I attested.',
     'Disclosing uncertainty does not waive a missing prerequisite.',
 ))
+REPOSITORY_SELECTOR = re.compile(
+    r'(?P<host>[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)/'
+    r'(?P<owner>[a-z0-9](?:[a-z0-9_.-]*[a-z0-9])?)/'
+    r'(?P<repo>[a-z0-9](?:[a-z0-9_.-]*[a-z0-9])?)')
+
+
+def valid_repository_selector(value):
+    if not isinstance(value, str):
+        return False
+    match = REPOSITORY_SELECTOR.fullmatch(value)
+    if match is None:
+        return False
+    return all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]*[a-z0-9])?', label)
+               for label in match['host'].split('.'))
 SUCCESSOR_VALIDATION_STATEMENT = '\n'.join((
     'The current native owner has reread applicable guidance and reconciled inherited work, existing repair history, current approved scope and human holds, and current candidate evidence.',
     'For this current review, the current native owner confirms the inherited approach remains the simplest viable route for the approved outcome and constraints, and remains proportionate.',
@@ -585,6 +599,10 @@ def guidance_attestation(packet, directory, pr_url, stage=None, *, _allow_legacy
                 raise ValueError('A pending split out must keep approval_required false and approval_evidence_ref null until the operator decision is recorded')
     if record.get('prerequisites_complete') is not True:
         raise ValueError('Guidance prerequisites are not explicitly complete')
+    if 'opening_verification' in record:
+        if record['stage'] != 'opening':
+            raise ValueError('opening_verification is only valid on an opening attestation')
+        validate_opening_verification(record['opening_verification'], directory)
     gaps = record.get('gaps')
     if not isinstance(gaps, list) or gaps:
         raise ValueError('Guidance attestation has unresolved prerequisite gaps')
@@ -618,8 +636,15 @@ def render_guidance_attestation(packet, directory, pr_url, stage, report=None, r
                                   _allow_legacy_repair=_allow_legacy_repair)
     if proposal_only and stage != 'scope_assessment':
         raise ValueError('--proposal-only is available only for a scope_assessment render')
+    focused_opening = None
+    if (stage == 'opening' and isinstance(report, dict) and
+            report.get('opening_proof_policy') == 'focused'):
+        focused_opening = record.get('opening_verification')
+        if focused_opening is not None:
+            focused_opening = validate_opening_verification(focused_opening, directory, report)
     if (stage in ('opening', 'scope_assessment', 'successor_validation') and
-            not opening_report_ready(report) and not (stage == 'scope_assessment' and proposal_only)):
+            not opening_report_ready(report) and focused_opening is None and
+            not (stage == 'scope_assessment' and proposal_only)):
         label = 'Successor validation' if stage == 'successor_validation' else 'Opening attestation'
         if stage == 'scope_assessment':
             label = 'Scope assessment'
@@ -702,6 +727,16 @@ def render_guidance_attestation(packet, directory, pr_url, stage, report=None, r
             '## Completed evidence',
             lines(record['evidence_refs']),
         ]
+        if focused_opening is not None:
+            sections.extend([
+                '## Focused opening verification',
+                'Candidate: ' + focused_opening['candidate_revision'],
+                'Command: ' + shlex.join(focused_opening['command']),
+                'Result: passed with exit code 0.',
+                'Evidence: ' + str(focused_opening['evidence_path']) + '@sha256:' +
+                focused_opening['evidence_sha256'],
+                'Canonical verification at opening: pending. Successful current-candidate canonical verification is required before ready or merge.',
+            ])
     elif stage == 'repair_batch':
         assessment = record.get('repair_assessment')
         sections = [
@@ -841,6 +876,71 @@ def opening_report_ready(report):
         return False
     return any(item.get('id') == 'local-verification' and item.get('status') == 'satisfied'
                for item in report.get('items', []) if isinstance(item, dict))
+
+
+def validate_opening_verification(proof, directory, report=None):
+    if not isinstance(proof, dict):
+        raise ValueError('guidance_attestation.opening_verification must be an object')
+    candidate_revision = text(proof, 'candidate_revision')
+    if not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', candidate_revision):
+        raise ValueError('opening_verification.candidate_revision must be a full immutable commit SHA')
+    command = proof.get('command')
+    if (not isinstance(command, list) or not command or
+            any(not isinstance(value, str) or not value.strip() for value in command)):
+        raise ValueError('opening_verification.command must be a nonempty argv array')
+    if type(proof.get('exit_code')) is not int or proof['exit_code'] != 0:
+        raise ValueError('Focused opening verification must record a successful exit code 0')
+    if proof.get('outcome') != 'passed':
+        raise ValueError('Focused opening verification outcome must be passed')
+    evidence_path = artifact(proof.get('evidence'), directory)
+    if report is not None:
+        snapshot_value = report.get('snapshot') if isinstance(report, dict) else None
+        if (not isinstance(snapshot_value, dict) or snapshot_value.get('clean') is not True or
+                snapshot_value.get('head') != candidate_revision):
+            raise ValueError('Focused opening verification must identify the exact clean current candidate')
+    return {'candidate_revision': candidate_revision, 'command': command,
+            'exit_code': proof['exit_code'], 'outcome': proof['outcome'],
+            'evidence_path': evidence_path,
+            'evidence_sha256': proof['evidence']['sha256']}
+
+
+def canonical_opening_state(packet, report):
+    if opening_report_ready(report):
+        return 'satisfied'
+    snapshot_value = report.get('snapshot') if isinstance(report, dict) else None
+    verification_record = packet.get('local-verification') if isinstance(packet, dict) else None
+    if (isinstance(snapshot_value, dict) and isinstance(verification_record, dict) and
+            verification_record.get('revision') == snapshot_value.get('head') and
+            (verification_record.get('outcome') == 'failed' or
+             (type(verification_record.get('exit_code')) is int and verification_record['exit_code'] != 0))):
+        return 'failed'
+    return 'pending'
+
+
+def require_opening_publication_state(packet, directory, report):
+    record = packet.get('guidance_attestation') if isinstance(packet, dict) else None
+    proof = record.get('opening_verification') if isinstance(record, dict) else None
+    if isinstance(report, dict) and report.get('opening_proof_policy') == 'focused' and proof is not None:
+        validate_opening_verification(proof, directory, report)
+        state = canonical_opening_state(packet, report)
+        if state != 'pending':
+            raise ValueError('Focused opening publication requires canonical verification to be pending; current state is ' + state)
+        return 'focused'
+    if not opening_report_ready(report):
+        raise ValueError('Opening attestation requires a current clean report with successful canonical verification')
+    return 'canonical'
+
+
+def require_current_canonical_verification(report):
+    items = report.get('items') if isinstance(report, dict) else None
+    item = next((value for value in items if isinstance(value, dict) and
+                 value.get('id') == 'local-verification'), None) if isinstance(items, list) else None
+    snapshot_value = report.get('snapshot') if isinstance(report, dict) else None
+    if (not isinstance(snapshot_value, dict) or snapshot_value.get('clean') is not True or
+            item is None or item.get('status') != 'satisfied'):
+        detail = item.get('detail') if isinstance(item, dict) else 'No local-verification result is recorded'
+        raise ValueError('Adopted ready and merge require current successful local-verification; ' + str(detail))
+    return item
 
 
 def candidate(record, current, cwd):
@@ -1131,6 +1231,14 @@ def report(cwd, base_ref, pr_url, packet_path, policy_path=POLICY):
     current = snapshot(cwd, base_ref)
     cwd = current['root']
     policy = json.loads(Path(policy_path).read_text())
+    opening_repositories = policy.get('focused_opening_proof_repositories', [])
+    if (not isinstance(opening_repositories, list) or
+            any(not valid_repository_selector(value) for value in opening_repositories) or
+            len(set(opening_repositories)) != len(opening_repositories)):
+        raise ValueError('focused_opening_proof_repositories must be a unique list of exact lowercase host/owner/repo selectors')
+    pr_reference = github.reference(pr_url, 'pull')
+    opening_policy = ('focused' if pr_reference['host'] + '/' + pr_reference['repo'] in opening_repositories
+                      else 'canonical')
     approval_authority = policy.get('approval_authority')
     if (not isinstance(approval_authority, dict) or
             not isinstance(approval_authority.get('label'), str) or not approval_authority['label'].strip() or
@@ -1185,13 +1293,16 @@ def report(cwd, base_ref, pr_url, packet_path, policy_path=POLICY):
     after = snapshot(cwd, base_ref)
     if any(current[key] != after[key] for key in ('head', 'base_head', 'tree', 'clean')):
         raise ValueError('Candidate or target changed during observation; retry the report')
-    return {'pr_url': pr_url, 'snapshot': current, 'items': items,
-            'disabled': [entry['id'] for entry in checks if not entry['enabled']],
-            'omitted': [identifier for identifier in CHECKS if identifier not in identifiers],
-            'policy_sha256': hashlib.sha256(Path(policy_path).read_bytes()).hexdigest(),
-            'notice': 'Offline local snapshots only. PR identity/target, evidence completeness and approval authorship '
-                      'are recorded assertions, not authenticated proof. No readiness or merge authorization.',
-            'missing': sum(item['status'] == 'missing' for item in items)}
+    result = {'pr_url': pr_url, 'snapshot': current, 'items': items,
+              'disabled': [entry['id'] for entry in checks if not entry['enabled']],
+              'omitted': [identifier for identifier in CHECKS if identifier not in identifiers],
+              'policy_sha256': hashlib.sha256(Path(policy_path).read_bytes()).hexdigest(),
+              'notice': 'Offline local snapshots only. PR identity/target, evidence completeness and approval authorship '
+                        'are recorded assertions, not authenticated proof. No readiness or merge authorization.',
+              'missing': sum(item['status'] == 'missing' for item in items)}
+    if opening_policy == 'focused':
+        result['opening_proof_policy'] = opening_policy
+    return result
 
 
 def command(args):

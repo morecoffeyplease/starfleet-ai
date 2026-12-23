@@ -149,6 +149,13 @@ Add one `guidance_attestation` object to the existing evidence packet.
 Use `stage: "opening"` for the opening comment and `stage: "repair_batch"` for an accepted repair batch.
 Both stages require an exact `issue_ref`, explicit prerequisite completion and an empty `gaps` list, current `reread` file references, `guidance_application`, concrete `approach` and `approach_reason`, `evidence_refs`, `assumptions: []`, an explicit `uncertainty` list, and links to the approved scope and human holds.
 Missing, null, non-list or nonempty `assumptions` values are rejected instead of discarded, and the rendered assumptions section states `None`.
+Opening requires successful canonical verification by default, preserving the existing opening body and digest.
+An instance-owned checklist policy may list exact lowercase `host/owner/repo` selectors in `focused_opening_proof_repositories` to permit focused opening proof for those repositories while current-candidate canonical verification is pending.
+An absent or empty list keeps all repositories on the canonical opening requirement, and malformed or duplicate selectors are rejected.
+The opening attestation must then include `opening_verification` with the exact `candidate_revision`, nonempty argv `command`, `exit_code: 0`, `outcome: "passed"`, and an `evidence` object with the file `path` and its SHA-256.
+The published opening body records the focused proof and states that canonical verification was pending at opening.
+Adopted ready and merge actions still require successful current-candidate canonical verification, including an explicit successful nothing-affected result.
+Focused opening does not change the existing scope-assessment, repair-batch, successor-validation or required-read checks.
 Repair batches also require `accepted_batch_ref` to identify the accepted batch and `repair_history_ref` to link existing repair history.
 Resolve an unknown required fact by investigating it or asking the configured human on Discord, and do not attest while a required fact or prerequisite remains unresolved.
 Disclosing an unknown as an assumption or uncertainty does not complete a prerequisite or waive missing evidence, verification, scope or authority.

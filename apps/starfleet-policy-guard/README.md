@@ -27,6 +27,10 @@ A recorded report is a covered-delivery requirement, not proof of setup or a pre
 
 Prime Directive (Policy Guard) is the same delivery tool described by this README and its `lane.py` CLI.
 An owner can explicitly adopt its stage-specific opening and accepted repair-batch attestations for a target; older attachments remain unchanged until adoption.
+Opening requires successful canonical verification by default.
+An instance-owned checklist policy may list exact `host/owner/repo` selectors in `focused_opening_proof_repositories` for hashed, exact-candidate opening verification while canonical verification is pending.
+An absent or empty list keeps every repository on the canonical opening requirement.
+Focused opening does not change the ready or merge checks, which require successful current-candidate canonical verification.
 For Starfleet itself, the successor records concise acceptance in the existing handoff evidence packet with the ordinary `record` command.
 The default checklist scopes this policy to `github.com/morecoffeyplease/starfleet-ai`.
 Exact owner history, current candidate verification, required reads, repair history and human holds remain required.

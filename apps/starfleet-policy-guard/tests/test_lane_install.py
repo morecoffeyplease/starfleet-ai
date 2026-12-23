@@ -1992,6 +1992,262 @@ class LaneInstallTest(unittest.TestCase):
 
         return source, owner_a, first_publication, historical_body
 
+    def focused_opening_fixture(self, name):
+        source = self.source_checkout_same_fingerprints(name)
+        previous_head = self.head
+        owner = dict(self.env, CMUX_AGENT_LAUNCH_KIND='codex',
+                     CODEX_THREAD_ID='codex-fixture-thread')
+        self.install_from_source(source, lane=True, lane_pr_url=self.url, env=owner)
+        self.call_source(source, 'discover', env=owner)
+
+        readme = self.repo / 'README.md'
+        readme.write_text('Canonical verification: python3 verify.py\n')
+        self.git('add', 'README.md')
+        self.git('commit', '-m', 'document canonical verification fixture')
+        self.head = self.git('rev-parse', 'HEAD').stdout.strip()
+        self.remote['head']['sha'] = self.head
+        self.remote_path.write_text(json.dumps(self.remote))
+        state = lane_runtime.read(self.repo)
+
+        required = self.required_reads_report('current', generation=3)
+        self.set_pattern_buffer_report(required)
+        suggested = json.loads(self.call_source(source, 'attestation-rereads', env=owner).stdout)
+        guidance = self.base / (name + '-guidance.md')
+        guidance.write_text('Synthetic guidance required for the opening attestation.\n')
+        focused = self.base / (name + '-focused-verification.txt')
+        focused.write_text('Synthetic focused verification passed on the exact candidate.\n')
+        packet = json.loads(self.packet.read_text())
+        packet.update(pr_url=self.url, base_ref=state['base_ref'])
+        packet['design-fidelity']['revision'] = self.head
+        packet['local-verification'] = {'revision': self.head, 'outcome': 'pending'}
+        packet['guidance_attestation'] = {
+            'version': 1, 'stage': 'opening',
+            'issue_ref': 'https://fixture.invalid/starfleet/guard/issues/37',
+            'prerequisites_complete': True, 'gaps': [],
+            'reread': [{
+                'kind': 'playbook', 'name': 'Focused opening guidance',
+                'source_ref': 'https://fixture.invalid/starfleet/guard/blob/abc/guide.md',
+                'path': str(guidance),
+                'sha256': hashlib.sha256(guidance.read_bytes()).hexdigest(),
+            }, *[
+                {**entry, 'source_ref': 'https://fixture.invalid/starfleet/guard/blob/abc/' + entry['name'] + '.md'}
+                for entry in suggested
+            ]],
+            'guidance_application': 'The current guidance keeps opening review scoped to focused proof.',
+            'approach': 'Publish the exact focused opening evidence.',
+            'approach_reason': 'The canonical verification is pending and remains a final delivery prerequisite.',
+            'evidence_refs': ['The current synthetic PR packet and focused verification log.'],
+            'assumptions': [], 'uncertainty': ['The fixture does not establish live GitHub delivery.'],
+            'approved_scope_ref': 'https://fixture.invalid/starfleet/guard/issues/37#approved-scope',
+            'human_holds_ref': 'No additional hold is represented in this fixture.',
+            'opening_verification': {
+                'candidate_revision': self.head,
+                'command': ['python3', 'focused-opening-check.py'],
+                'exit_code': 0, 'outcome': 'passed',
+                'evidence': {'path': str(focused),
+                             'sha256': hashlib.sha256(focused.read_bytes()).hexdigest()},
+            },
+        }
+        self.packet.write_text(json.dumps(packet))
+        policy = json.loads((source / 'config/delivery-checklist.json').read_text())
+        policy['focused_opening_proof_repositories'] = ['fixture.invalid/starfleet/guard']
+        policy_path = self.base / (name + '-delivery-policy.json')
+        policy_path.write_text(json.dumps(policy))
+        self.call_source(source, 'record', '--evidence', self.packet, '--policy', policy_path,
+                         '--format', 'json', env=owner)
+        return source, owner, policy_path, previous_head
+
+    def test_focused_opening_proof_publishes_pending_then_adopted_delivery_requires_final_canonical(self):
+        source, owner, _policy_path, previous_head = self.focused_opening_fixture(
+            'focused-opening-final-gate')
+
+        rendered = json.loads(self.call_source(
+            source, 'attestation-render', '--evidence', self.packet,
+            '--stage', 'opening', '--format', 'json', env=owner).stdout)
+        self.assertIn('Canonical verification at opening: pending', rendered['body'])
+        self.assertIn('python3 focused-opening-check.py', rendered['body'])
+        self.assertIn('sha256:', rendered['body'])
+        comment_url = self.url + '#issuecomment-4401'
+        self.remote['comments'] = {'4401': {
+            'id': 4401, 'html_url': comment_url,
+            'issue_url': 'https://api.fixture.invalid/repos/starfleet/guard/issues/901',
+            'body': rendered['body'],
+        }}
+        self.remote_path.write_text(json.dumps(self.remote))
+
+        wrong_owner = dict(owner, CODEX_THREAD_ID='codex-different-owner')
+        denied_owner = self.call_source(
+            source, 'attestation-start-check', '--evidence', self.packet,
+            '--stage', 'opening', '--comment-url', comment_url, '--enable',
+            env=wrong_owner, ok=False)
+        self.assertEqual(denied_owner.returncode, 2)
+        self.assertIn('belongs to another native session', denied_owner.stderr)
+
+        pending_reads = self.required_reads_report('pending', generation=4)
+        self.set_pattern_buffer_report(pending_reads)
+        denied_reads = self.call_source(
+            source, 'attestation-start-check', '--evidence', self.packet,
+            '--stage', 'opening', '--comment-url', comment_url, '--enable',
+            env=owner, ok=False)
+        self.assertEqual(denied_reads.returncode, 2)
+        self.assertIn('read-required', denied_reads.stderr)
+        self.assertNotIn('attestation_required', lane_runtime.read(self.repo))
+
+        current_reads = self.required_reads_report('current', generation=3)
+        self.set_pattern_buffer_report(current_reads)
+        wrong_remote_url = self.url.replace('/901', '/902') + '#issuecomment-4401'
+        denied_remote_identity = self.call_source(
+            source, 'attestation-start-check', '--evidence', self.packet,
+            '--stage', 'opening', '--comment-url', wrong_remote_url, '--enable',
+            env=owner, ok=False)
+        self.assertEqual(denied_remote_identity.returncode, 2)
+        self.assertIn('currently bound pull request', denied_remote_identity.stderr)
+        self.assertNotIn('attestation_required', lane_runtime.read(self.repo))
+
+        self.remote['comments']['4401']['body'] = 'Edited publication body.'
+        self.remote_path.write_text(json.dumps(self.remote))
+        denied_remote = self.call_source(
+            source, 'attestation-start-check', '--evidence', self.packet,
+            '--stage', 'opening', '--comment-url', comment_url, '--enable',
+            env=owner, ok=False)
+        self.assertEqual(denied_remote.returncode, 2)
+        self.assertIn('does not match the exact current rendered attestation', denied_remote.stderr)
+        self.assertNotIn('attestation_required', lane_runtime.read(self.repo))
+
+        self.remote['comments']['4401']['body'] = rendered['body']
+        self.remote_path.write_text(json.dumps(self.remote))
+        started = self.call_source(
+            source, 'attestation-start-check', '--evidence', self.packet,
+            '--stage', 'opening', '--comment-url', comment_url, '--enable', env=owner)
+        self.assertEqual(json.loads(started.stdout)['status'], 'published_attestation_current')
+
+        for label, verification in (
+                ('missing', None),
+                ('pending', {'revision': self.head, 'outcome': 'pending'}),
+                ('failed', {'revision': self.head, 'exit_code': 1, 'outcome': 'failed'}),
+                ('stale', {'revision': previous_head, 'exit_code': 0, 'outcome': 'passed'})):
+            with self.subTest(canonical_state=label):
+                packet = json.loads(self.packet.read_text())
+                if verification is None:
+                    packet.pop('local-verification', None)
+                else:
+                    packet['local-verification'] = verification
+                self.packet.write_text(json.dumps(packet))
+                self.call_source(source, 'record', '--evidence', self.packet,
+                                 '--policy', _policy_path, '--format', 'json', env=owner)
+                for action in ('ready', 'merge'):
+                    with self.subTest(action=action):
+                        denied = self.invoke_owner(owner, 'pr', action, self.url, '--starfleet-probe')
+                        self.assertEqual(denied.returncode, 2, denied.stderr)
+                        self.assertIn('current successful local-verification', denied.stderr)
+
+        packet = json.loads(self.packet.read_text())
+        canonical_log = self.base / 'nothing-affected-verification.txt'
+        canonical_log.write_text('Synthetic canonical runner reported no affected targets.\n')
+        packet['local-verification'] = {
+            'revision': self.head,
+            'command': ['python3', 'verify.py'],
+            'command_source': {'path': str(self.repo / 'README.md'),
+                               'sha256': hashlib.sha256((self.repo / 'README.md').read_bytes()).hexdigest()},
+            'exit_code': 0, 'outcome': 'nothing-affected',
+            'nothing_affected_reason': 'The canonical runner found no affected targets for unchanged inputs.',
+            'evidence': {'path': str(canonical_log),
+                         'sha256': hashlib.sha256(canonical_log.read_bytes()).hexdigest()},
+            'inputs': [], 'input_scope': 'Synthetic fixture has no external canonical inputs',
+        }
+        self.packet.write_text(json.dumps(packet))
+        satisfied = json.loads(self.call_source(
+            source, 'record', '--evidence', self.packet,
+            '--policy', _policy_path, '--format', 'json', env=owner).stdout)
+        self.assertEqual(next(item for item in satisfied['items']
+                              if item['id'] == 'local-verification')['status'], 'satisfied')
+        for action in ('ready', 'merge'):
+            with self.subTest(final_action=action):
+                allowed = self.invoke_owner(owner, 'pr', action, self.url, '--starfleet-probe')
+                self.assertEqual(allowed.returncode, 0, allowed.stderr)
+
+    def test_focused_opening_proof_rejects_missing_malformed_failed_stale_and_changed_evidence(self):
+        source, owner, _policy_path, previous_head = self.focused_opening_fixture(
+            'focused-opening-invalid-proof')
+        cases = (
+            ('missing', lambda record: record.pop('opening_verification')),
+            ('missing-evidence', lambda record: record['opening_verification'].pop('evidence')),
+            ('malformed-command', lambda record: record['opening_verification'].update(command='python focused.py')),
+            ('failed', lambda record: record['opening_verification'].update(exit_code=1)),
+            ('stale-candidate', lambda record: record['opening_verification'].update(candidate_revision=previous_head)),
+            ('changed-hash', lambda record: record['opening_verification']['evidence'].update(sha256='0' * 64)),
+        )
+        original_packet = json.loads(self.packet.read_text())
+        for label, change in cases:
+            with self.subTest(focused_proof=label):
+                packet = copy.deepcopy(original_packet)
+                change(packet['guidance_attestation'])
+                self.packet.write_text(json.dumps(packet))
+                refused = self.call_source(
+                    source, 'attestation-render', '--evidence', self.packet,
+                    '--stage', 'opening', '--format', 'json', env=owner, ok=False)
+                self.assertEqual(refused.returncode, 2)
+
+    def test_adopted_repair_publication_does_not_waive_final_canonical_verification(self):
+        source, owner, _publication, _body = self.adopted_guidance_fixture(
+            'adopted-repair-final-canonical')
+        packet = json.loads(self.packet.read_text())
+        packet.pop('local-verification', None)
+        self.packet.write_text(json.dumps(packet))
+        self.call_source(source, 'record', '--evidence', self.packet, '--format', 'json', env=owner)
+
+        for action in ('ready', 'merge'):
+            with self.subTest(adopted_repair_action=action):
+                denied = self.invoke_owner(owner, 'pr', action, self.url, '--starfleet-probe')
+                self.assertEqual(denied.returncode, 2, denied.stderr)
+                self.assertIn('current successful local-verification', denied.stderr)
+
+    def test_focused_opening_does_not_label_a_failed_current_canonical_attempt_as_pending(self):
+        source, owner, _policy_path, _previous_head = self.focused_opening_fixture(
+            'focused-opening-failed-canonical')
+        packet = json.loads(self.packet.read_text())
+        packet['local-verification'] = {
+            'revision': self.head, 'exit_code': 1, 'outcome': 'failed',
+        }
+        self.packet.write_text(json.dumps(packet))
+        refused = self.call_source(
+            source, 'attestation-render', '--evidence', self.packet,
+            '--stage', 'opening', '--format', 'json', env=owner, ok=False)
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn('current state is failed', refused.stderr)
+
+    def test_focused_opening_policy_is_exact_repository_scoped_and_rejects_malformed_selectors(self):
+        source, owner, policy_path, _previous_head = self.focused_opening_fixture(
+            'focused-opening-policy-scope')
+        policy = json.loads(policy_path.read_text())
+        for label, repositories in (
+                ('missing', None),
+                ('wrong-repository', ['fixture.invalid/starfleet/another-repo'])):
+            with self.subTest(policy_scope=label):
+                if repositories is None:
+                    policy.pop('focused_opening_proof_repositories', None)
+                else:
+                    policy['focused_opening_proof_repositories'] = repositories
+                policy_path.write_text(json.dumps(policy))
+                self.call_source(source, 'record', '--evidence', self.packet,
+                                 '--policy', policy_path, '--format', 'json', env=owner)
+                refused = self.call_source(
+                    source, 'attestation-render', '--evidence', self.packet,
+                    '--stage', 'opening', '--format', 'json', env=owner, ok=False)
+                self.assertEqual(refused.returncode, 2)
+                self.assertIn('successful canonical verification', refused.stderr)
+
+        for selector in ('fixture.invalid/*/guard', 'fixture.invalid/starfleet/guard/extra',
+                         'fixture.invalid/../guard', 'fixture.invalid/starfleet/guard:tag'):
+            with self.subTest(malformed_selector=selector):
+                policy['focused_opening_proof_repositories'] = [selector]
+                policy_path.write_text(json.dumps(policy))
+                refused = self.call_source(source, 'record', '--evidence', self.packet,
+                                           '--policy', policy_path, '--format', 'json',
+                                           env=owner, ok=False)
+                self.assertEqual(refused.returncode, 2)
+                self.assertIn('exact lowercase host/owner/repo selectors', refused.stderr)
+
     def test_packet_successor_acceptance_uses_existing_record_without_publication(self):
         source, owner_a, publication, old_body = self.adopted_guidance_fixture('packet-successor')
         owner_b = dict(owner_a, CODEX_THREAD_ID='codex-packet-successor')
@@ -2618,6 +2874,24 @@ class LaneInstallTest(unittest.TestCase):
         self.assertEqual(changed_reread_status['report_status']['state'], 'stale-or-unusable')
         self.assertIn('Evidence hash changed', changed_reread_status['report_status']['reason'])
         evidence.write_text('The selected current guidance.')
+
+        canonical_source = self.base / 'canonical-command.txt'
+        canonical_source.write_text('Canonical verification: python3 verify.py\n')
+        canonical_log = self.base / 'canonical-success.txt'
+        canonical_log.write_text('Synthetic canonical verification succeeded.\n')
+        packet = json.loads(self.packet.read_text())
+        packet['local-verification'] = {
+            'revision': self.head,
+            'command': ['python3', 'verify.py'],
+            'command_source': {'path': str(canonical_source),
+                               'sha256': hashlib.sha256(canonical_source.read_bytes()).hexdigest()},
+            'exit_code': 0, 'outcome': 'passed',
+            'evidence': {'path': str(canonical_log),
+                         'sha256': hashlib.sha256(canonical_log.read_bytes()).hexdigest()},
+            'inputs': [], 'input_scope': 'Synthetic fixture has no external canonical inputs',
+        }
+        self.packet.write_text(json.dumps(packet))
+        self.call_source(source, 'record', '--evidence', self.packet, env=owner_env)
 
         pattern_calls_before_delivery = (self.pattern_buffer_calls.read_text().splitlines()
                                          if self.pattern_buffer_calls.exists() else [])

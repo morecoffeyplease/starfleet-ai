@@ -866,10 +866,15 @@ def attestation_render(args):
         raise ValueError('This PR requires scope decision policy version 2; update the packet before rendering')
     report = None
     if stage in ('opening', 'scope_assessment', 'successor_validation') and not args.proposal_only:
-        report = delivery.report(args.cwd, state['base_ref'], state['pr_url'], path)
+        receipt = state.get('receipt')
+        policy_path = (Path(receipt['policy_path']) if isinstance(receipt, dict) and
+                       isinstance(receipt.get('policy_path'), str) else delivery.POLICY)
+        report = delivery.report(args.cwd, state['base_ref'], state['pr_url'], path, policy_path)
         if report['snapshot']['base_ref'] != state['base_ref']:
             label = 'Successor validation' if stage == 'successor_validation' else 'Opening attestation'
             raise ValueError(label + ' report must match the current PG target binding')
+        if stage == 'opening':
+            delivery.require_opening_publication_state(packet, path.parent, report)
     if stage == 'successor_validation':
         successor_predecessor(state, packet)
     owner = state['lane_owner']
@@ -947,7 +952,9 @@ def attestation_start_check(args):
             if report['snapshot']['base_ref'] != state['base_ref']:
                 label = 'Successor validation' if stage == 'successor_validation' else 'Opening attestation'
                 raise ValueError(label + ' report must match the current PG target binding')
-            if not delivery.opening_report_ready(report):
+            if stage == 'opening':
+                delivery.require_opening_publication_state(packet, path.parent, report)
+            elif not delivery.opening_report_ready(report):
                 label = 'Successor validation' if stage == 'successor_validation' else 'Opening attestation'
                 raise ValueError(label + ' requires a current clean PG report with successful canonical verification')
         rendered = delivery.render_guidance_attestation(packet, path.parent, state['pr_url'],
@@ -1034,6 +1041,10 @@ def require(state, cwd, event=None, *, local_inspection=False):
         report=delivery_runs.check(state.get('receipt'),cwd,state['pr_url'])
         if report['snapshot']['base_ref']!=state['base_ref']:
             raise ValueError('Published PR target ref changed; record a report for the selected target')
+        if (not local_inspection and
+                (state.get('attestation_required') is True or
+                 required_scope_decision_version(state, seat_policy) == 2)):
+            delivery.require_current_canonical_verification(report)
         return report
     except Exception as error:
         command = shlex.join([sys.executable, str(SELF), '--cwd', str(root(cwd)), 'record',
