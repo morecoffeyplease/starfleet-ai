@@ -15,7 +15,11 @@ SKILL_NAMES = (
     "fleet-status",
     "fleet-load-snapshot",
     "fleet-memory-index",
+    "fleet-vercel-queue",
 )
+SKILL_RESOURCES = {
+    "fleet-vercel-queue": ("scripts/queue_plan.py", "scripts/apply.py"),
+}
 OWNER_MARKER = "  starfleet-owner: fleet-coordinator"
 
 
@@ -56,6 +60,17 @@ def install(skills_dir):
         for name in SKILL_NAMES
     ]
     pending = [(path, contents) for path, contents in skills if needs_install(path, contents)]
+    # Check the owned entrypoints above before touching their explicitly listed resources.
+    for name, resources in SKILL_RESOURCES.items():
+        for relative in resources:
+            path = skills_dir / name / relative
+            if path.parent.is_symlink() or path.is_symlink():
+                raise ValueError(f"Refusing symlink skill resource: {path}")
+            if path.exists() and not path.is_file():
+                raise ValueError(f"Refusing non-file skill resource: {path}")
+            contents = (source / name / relative).read_bytes()
+            if not path.exists() or path.read_bytes() != contents:
+                pending.append((path, contents))
     for path, contents in pending:
         publish(path, contents)
     return [path for path, _ in skills]

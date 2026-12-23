@@ -25,6 +25,7 @@ Use [Fleet roadmap](../fleet-roadmap/SKILL.md) for issue placement, native relat
    If the work is paused, record the next pickup action and any dependency.
    Mark the item Done only when the accepted scope is complete or the operator has agreed to track or defer the remainder.
    Have the lane owner clean up retired resources through supported procedures.
+   If the instance uses Vercel, use [Fleet Vercel queue](../fleet-vercel-queue/SKILL.md) to check for queued previews of the verified merged pull request under the configured cleanup authority.
    Preserve live jobs, unpushed work, required evidence, and anything held.
 2. **Confirm the next assignment and recipient.**
    Use `backlog next --lane LANE --json` to find approved candidates in roadmap order.

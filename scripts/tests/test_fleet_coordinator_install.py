@@ -98,6 +98,11 @@ class FleetCoordinatorInstallerTests(unittest.TestCase):
             self.assertEqual(printed_source, source.resolve())
             self.assertIn(str(source / "apps/backlog/bin/backlog.mjs"), result.stdout)
             self.assertTrue((skills_dir / "fleet-memory-index/SKILL.md").is_file())
+            self.assertTrue((skills_dir / "fleet-vercel-queue/SKILL.md").is_file())
+            for helper in ("queue_plan.py", "apply.py"):
+                installed = skills_dir / "fleet-vercel-queue/scripts" / helper
+                maintained = REPOSITORY_ROOT / "docs/fleet-coordinator/skills/fleet-vercel-queue/scripts" / helper
+                self.assertEqual(installed.read_bytes(), maintained.read_bytes())
 
             index = root / "index.md"
             index.write_bytes(b"- [Owner](owner.md)\n")
@@ -109,6 +114,26 @@ class FleetCoordinatorInstallerTests(unittest.TestCase):
             )
             self.assertEqual(check.returncode, 0, check.stderr)
             self.assertIn("File bytes: 20\nFile lines: 1\nEntry count: 1\n", check.stdout)
+
+
+    def test_owned_skill_refuses_symlink_resource_before_writes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            self.write_backlog(source)
+            self.write_checker(source)
+            skills_dir = root / "skills"
+            skill = skills_dir / "fleet-vercel-queue"
+            (skill / "scripts").mkdir(parents=True)
+            (skill / "SKILL.md").write_text("---\nmetadata:\n  starfleet-owner: fleet-coordinator\n---\n")
+            outside = root / "outside"
+            outside.write_text("keep")
+            (skill / "scripts/apply.py").symlink_to(outside)
+            result = self.run_installer(skills_dir, "--source-checkout", str(source))
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("Refusing symlink skill resource", result.stderr)
+            self.assertEqual(outside.read_text(), "keep")
+            self.assertFalse((skills_dir / "fleet-handoff").exists())
 
 
 if __name__ == "__main__":
