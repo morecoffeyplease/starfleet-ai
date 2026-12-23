@@ -630,7 +630,7 @@ def guidance_attestation(packet, directory, pr_url, stage=None, *, _allow_legacy
 
 
 def render_guidance_attestation(packet, directory, pr_url, stage, report=None, receipt_context=None,
-                                *, _allow_legacy_repair=False, proposal_only=False):
+                                *, _allow_legacy_repair=False, _historical_opening=False, proposal_only=False):
     """Render the approved stage ordering and return digests for the exact body."""
     record = guidance_attestation(packet, directory, pr_url, stage,
                                   _allow_legacy_repair=_allow_legacy_repair)
@@ -641,7 +641,8 @@ def render_guidance_attestation(packet, directory, pr_url, stage, report=None, r
             report.get('opening_proof_policy') == 'focused'):
         focused_opening = record.get('opening_verification')
         if focused_opening is not None:
-            focused_opening = validate_opening_verification(focused_opening, directory, report)
+            focused_opening = validate_opening_verification(
+                focused_opening, directory, None if _historical_opening else report)
     if (stage in ('opening', 'scope_assessment', 'successor_validation') and
             not opening_report_ready(report) and focused_opening is None and
             not (stage == 'scope_assessment' and proposal_only)):
@@ -909,12 +910,16 @@ def canonical_opening_state(packet, report):
         return 'satisfied'
     snapshot_value = report.get('snapshot') if isinstance(report, dict) else None
     verification_record = packet.get('local-verification') if isinstance(packet, dict) else None
-    if (isinstance(snapshot_value, dict) and isinstance(verification_record, dict) and
-            verification_record.get('revision') == snapshot_value.get('head') and
+    if (isinstance(verification_record, dict) and
             (verification_record.get('outcome') == 'failed' or
              (type(verification_record.get('exit_code')) is int and verification_record['exit_code'] != 0))):
         return 'failed'
-    return 'pending'
+    if isinstance(snapshot_value, dict) and snapshot_value.get('clean') is True:
+        head = snapshot_value.get('head')
+        if (isinstance(head, str) and re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', head) and
+                verification_record == {'revision': head, 'outcome': 'pending'}):
+            return 'pending'
+    return 'unproven'
 
 
 def require_opening_publication_state(packet, directory, report):

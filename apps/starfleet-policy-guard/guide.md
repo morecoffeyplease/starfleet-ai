@@ -152,8 +152,14 @@ Missing, null, non-list or nonempty `assumptions` values are rejected instead of
 Opening requires successful canonical verification by default, preserving the existing opening body and digest.
 An instance-owned checklist policy may list exact lowercase `host/owner/repo` selectors in `focused_opening_proof_repositories` to permit focused opening proof for those repositories while current-candidate canonical verification is pending.
 An absent or empty list keeps all repositories on the canonical opening requirement, and malformed or duplicate selectors are rejected.
+Pass `--policy` with the same reviewed private checklist path on every `record` for a focused opening, including the report for final delivery.
+The evidence packet must declare pending canonical verification with exactly `"local-verification": {"revision": "<full current candidate SHA>", "outcome": "pending"}`.
+Do not add command, result, evidence or other fields to the pending declaration.
+Missing, stale, failed or otherwise unproven canonical records do not qualify as pending.
 The opening attestation must then include `opening_verification` with the exact `candidate_revision`, nonempty argv `command`, `exit_code: 0`, `outcome: "passed"`, and an `evidence` object with the file `path` and its SHA-256.
+Use the exact evidence packet from `record` for focused `attestation-start-check`.
 The published opening body records the focused proof and states that canonical verification was pending at opening.
+Keep the original focused proof and its evidence intact when the candidate changes after publication.
 Adopted ready and merge actions still require successful current-candidate canonical verification, including an explicit successful nothing-affected result.
 Focused opening does not change the existing scope-assessment, repair-batch, successor-validation or required-read checks.
 Repair batches also require `accepted_batch_ref` to identify the accepted batch and `repair_history_ref` to link existing repair history.

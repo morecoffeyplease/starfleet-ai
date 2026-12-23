@@ -2203,18 +2203,193 @@ class LaneInstallTest(unittest.TestCase):
                 self.assertIn('current successful local-verification', denied.stderr)
 
     def test_focused_opening_does_not_label_a_failed_current_canonical_attempt_as_pending(self):
-        source, owner, _policy_path, _previous_head = self.focused_opening_fixture(
+        source, owner, policy_path, previous_head = self.focused_opening_fixture(
             'focused-opening-failed-canonical')
+        original = json.loads(self.packet.read_text())
+        comment_url = self.focused_opening_comment(source, owner)
+        canonical = self.focused_canonical_result()
+        self.packet.write_text(json.dumps({**original, 'local-verification': canonical}))
+        item = self.record_focused_canonical(source, owner, policy_path)
+        self.assertEqual(item['status'], 'satisfied')
+        valid = self.call_source(source, 'attestation-render', '--evidence', self.packet,
+                                 '--stage', 'opening', env=owner, ok=False)
+        self.assertEqual(valid.returncode, 2)
+        self.assertIn('current state is satisfied', valid.stderr)
+
+        Path(canonical['evidence']['path']).write_text('The canonical result bytes changed.\n')
+        cases = (
+            ('hash-invalid success', canonical, 'unproven'),
+            ('missing', None, 'unproven'),
+            ('malformed', [], 'unproven'),
+            ('stale pending', {'revision': previous_head, 'outcome': 'pending'}, 'unproven'),
+            ('malformed revision', {'revision': 'HEAD', 'outcome': 'pending'}, 'unproven'),
+            ('extra field', {'revision': self.head, 'outcome': 'pending', 'exit_code': 0}, 'unproven'),
+            ('contradictory pending', {'revision': self.head, 'outcome': 'pending',
+                                       'evidence': canonical['evidence']}, 'unproven'),
+            ('failed current', {'revision': self.head, 'exit_code': 1, 'outcome': 'failed'}, 'failed'),
+        )
+        for label, verification, expected in cases:
+            with self.subTest(canonical_record=label):
+                packet = copy.deepcopy(original)
+                if verification is None:
+                    packet.pop('local-verification')
+                else:
+                    packet['local-verification'] = verification
+                self.packet.write_text(json.dumps(packet))
+                item = self.record_focused_canonical(source, owner, policy_path)
+                self.assertEqual(item['status'], 'missing')
+                if label == 'hash-invalid success':
+                    self.assertIn('Evidence hash changed', item['detail'])
+                self.assert_focused_opening_refused(source, owner, comment_url, expected)
+
+        failed_sha = self.head
+        self.git('commit', '--amend', '-m', 'message-only amendment to candidate')
+        self.head = self.git('rev-parse', 'HEAD').stdout.strip()
+        self.assertNotEqual(self.head, failed_sha)
+        self.assertEqual(self.git('rev-parse', self.head + '^{tree}').stdout,
+                         self.git('rev-parse', failed_sha + '^{tree}').stdout)
+        self.remote['head']['sha'] = self.head
+        self.remote_path.write_text(json.dumps(self.remote))
         packet = json.loads(self.packet.read_text())
-        packet['local-verification'] = {
-            'revision': self.head, 'exit_code': 1, 'outcome': 'failed',
+        packet['guidance_attestation']['opening_verification']['candidate_revision'] = self.head
+        packet['design-fidelity']['revision'] = self.head
+        self.packet.write_text(json.dumps(packet))
+        self.record_focused_canonical(source, owner, policy_path)
+        self.assert_focused_opening_refused(source, owner, comment_url, 'failed')
+
+    def focused_opening_comment(self, source, owner):
+        body = self.call_source(source, 'attestation-render', '--evidence', self.packet,
+                                '--stage', 'opening', env=owner).stdout
+        comment_url = self.url + '#issuecomment-4401'
+        self.remote['comments'] = {'4401': {
+            'id': 4401, 'html_url': comment_url,
+            'issue_url': 'https://api.fixture.invalid/repos/starfleet/guard/issues/901',
+            'body': body,
+        }}
+        self.remote_path.write_text(json.dumps(self.remote))
+        return comment_url
+
+    def focused_canonical_result(self):
+        log = self.base / 'canonical-verification.txt'
+        log.write_text('Synthetic canonical verification passed.\n')
+        readme = self.repo / 'README.md'
+        return {'revision': self.head, 'command': ['python3', 'verify.py'],
+                'command_source': {'path': str(readme), 'sha256': hashlib.sha256(readme.read_bytes()).hexdigest()},
+                'exit_code': 0, 'outcome': 'passed',
+                'evidence': {'path': str(log), 'sha256': hashlib.sha256(log.read_bytes()).hexdigest()},
+                'inputs': [], 'input_scope': 'Synthetic fixture has no external canonical inputs'}
+
+    def record_focused_canonical(self, source, owner, policy_path):
+        result = self.call_source(source, 'record', '--evidence', self.packet,
+                                  '--policy', policy_path, '--format', 'json', env=owner)
+        return next(item for item in json.loads(result.stdout)['items'] if item['id'] == 'local-verification')
+
+    def assert_focused_opening_refused(self, source, owner, comment_url, expected_state):
+        for command in (('attestation-render', '--format', 'json'),
+                        ('attestation-start-check', '--comment-url', comment_url, '--enable')):
+            refused = self.call_source(source, *command, '--evidence', self.packet,
+                                       '--stage', 'opening', env=owner, ok=False)
+            self.assertEqual(refused.returncode, 2, refused.stderr)
+            self.assertIn('current state is ' + expected_state, refused.stderr)
+        self.assertNotIn('attestation_required', lane_runtime.read(self.repo))
+
+    def test_focused_start_check_refuses_separate_pending_packet_over_recorded_failure(self):
+        source, owner, policy_path, _ = self.focused_opening_fixture('focused-start-packet-binding')
+        comment_url = self.focused_opening_comment(source, owner)
+        pending = self.base / 'pending-copy.json'
+        pending.write_bytes(self.packet.read_bytes())
+        packet = json.loads(self.packet.read_text())
+        packet['local-verification'] = {'revision': self.head, 'exit_code': 1, 'outcome': 'failed'}
+        self.packet.write_text(json.dumps(packet))
+        self.assertEqual(self.record_focused_canonical(source, owner, policy_path)['status'], 'missing')
+        before = lane_runtime.read(self.repo)
+        refused = self.call_source(source, 'attestation-start-check', '--evidence', pending,
+                                   '--stage', 'opening', '--comment-url', comment_url, '--enable',
+                                   env=owner, ok=False)
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertIn('exact recorded evidence packet', refused.stderr)
+        self.assertEqual(lane_runtime.read(self.repo), before)
+        self.assert_focused_opening_refused(source, owner, comment_url, 'failed')
+
+    def test_focused_historical_opening_preserves_current_canonical_reuse_and_new_candidate(self):
+        source, owner, policy_path, _ = self.focused_opening_fixture('focused-historical-opening')
+        comment_url = self.focused_opening_comment(source, owner)
+        opening = self.call_source(source, 'attestation-start-check', '--evidence', self.packet,
+                                   '--stage', 'opening', '--comment-url', comment_url, '--enable', env=owner)
+        publication = json.loads(opening.stdout)['publication']
+        packet = json.loads(self.packet.read_text())
+        opened_head = self.head
+        packet['local-verification'] = self.focused_canonical_result()
+        self.packet.write_text(json.dumps(packet))
+        self.assertEqual(self.record_focused_canonical(source, owner, policy_path)['status'], 'satisfied')
+
+        self.git('switch', 'main')
+        (self.repo / 'upstream.txt').write_text('Synthetic unrelated upstream change.\n')
+        self.git('add', 'upstream.txt')
+        self.git('commit', '-m', 'advance target for rebase')
+        target = self.git('rev-parse', 'HEAD').stdout.strip()
+        self.git('update-ref', 'refs/remotes/origin/main', target)
+        self.git('switch', 'feature/test')
+        self.git('rebase', 'main')
+        self.head = self.git('rev-parse', 'HEAD').stdout.strip()
+        self.assertNotEqual(self.head, opened_head)
+        self.remote['head']['sha'] = self.head
+        self.remote['base']['sha'] = target
+        self.remote_path.write_text(json.dumps(self.remote))
+        packet['design-fidelity']['revision'] = self.head
+        comparison = self.base / 'verification-comparison.txt'
+        comparison.write_text('The synthetic canonical dependencies did not change.\n')
+        packet['local-verification']['reuse'] = {
+            'candidate_revision': self.head, 'evidence_revision': opened_head,
+            'comparison': {'path': str(comparison), 'sha256': hashlib.sha256(comparison.read_bytes()).hexdigest()},
+            'dependency_scope': 'README.md and synthetic canonical inputs',
         }
         self.packet.write_text(json.dumps(packet))
-        refused = self.call_source(
-            source, 'attestation-render', '--evidence', self.packet,
-            '--stage', 'opening', '--format', 'json', env=owner, ok=False)
-        self.assertEqual(refused.returncode, 2)
-        self.assertIn('current state is failed', refused.stderr)
+        item = self.record_focused_canonical(source, owner, policy_path)
+        self.assertEqual(item['status'], 'satisfied', item['detail'])
+        self.assertEqual(item['verification_comparison']['mode'], 'reviewed-scope')
+        for action in ('ready', 'merge'):
+            allowed = self.invoke_owner(owner, 'pr', action, self.url, '--starfleet-probe')
+            self.assertEqual(allowed.returncode, 0, allowed.stderr)
+
+        self.git('commit', '--allow-empty', '-m', 'inspect stale proof publication')
+        self.head = self.git('rev-parse', 'HEAD').stdout.strip()
+        self.remote['head']['sha'] = self.head
+        self.remote_path.write_text(json.dumps(self.remote))
+        packet['design-fidelity']['revision'] = self.head
+        packet['local-verification'] = {'revision': self.head, 'outcome': 'pending'}
+        self.packet.write_text(json.dumps(packet))
+        self.record_focused_canonical(source, owner, policy_path)
+        for command in (('attestation-render', '--format', 'json'),
+                        ('attestation-start-check', '--comment-url', comment_url)):
+            refused = self.call_source(source, *command, '--evidence', self.packet,
+                                       '--stage', 'opening', env=owner, ok=False)
+            self.assertEqual(refused.returncode, 2, refused.stderr)
+            self.assertIn('exact clean current candidate', refused.stderr)
+        self.assertEqual(lane_runtime.read(self.repo)['guidance_attestation_ref'], publication)
+
+        (self.repo / 'product.txt').write_text('New reviewed candidate content.\n')
+        self.git('commit', '-am', 'new candidate after opening')
+        self.head = self.git('rev-parse', 'HEAD').stdout.strip()
+        self.remote['head']['sha'] = self.head
+        self.remote_path.write_text(json.dumps(self.remote))
+        packet['design-fidelity']['revision'] = self.head
+        packet['local-verification'] = self.focused_canonical_result()
+        self.packet.write_text(json.dumps(packet))
+        self.assertEqual(self.record_focused_canonical(source, owner, policy_path)['status'], 'satisfied')
+        for action in ('ready', 'merge'):
+            allowed = self.invoke_owner(owner, 'pr', action, self.url, '--starfleet-probe')
+            self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertEqual(lane_runtime.read(self.repo)['guidance_attestation_ref'], publication)
+
+        focused_log = Path(packet['guidance_attestation']['opening_verification']['evidence']['path'])
+        focused_log.write_text('Changed historical opening evidence.\n')
+        self.assertEqual(self.record_focused_canonical(source, owner, policy_path)['status'], 'satisfied')
+        for action in ('ready', 'merge'):
+            denied = self.invoke_owner(owner, 'pr', action, self.url, '--starfleet-probe')
+            self.assertEqual(denied.returncode, 2, denied.stderr)
+            self.assertIn('Evidence hash changed', denied.stderr)
+        self.assertFalse(self.forwarded.exists())
 
     def test_focused_opening_policy_is_exact_repository_scoped_and_rejects_malformed_selectors(self):
         source, owner, policy_path, _previous_head = self.focused_opening_fixture(
@@ -2247,6 +2422,23 @@ class LaneInstallTest(unittest.TestCase):
                                            env=owner, ok=False)
                 self.assertEqual(refused.returncode, 2)
                 self.assertIn('exact lowercase host/owner/repo selectors', refused.stderr)
+
+    def test_strict_opening_keeps_canonical_publication_and_delivery(self):
+        source, owner, _policy, _ = self.focused_opening_fixture('strict-opening-control')
+        packet = json.loads(self.packet.read_text())
+        packet['guidance_attestation'].pop('opening_verification')
+        packet['local-verification'] = self.focused_canonical_result()
+        self.packet.write_text(json.dumps(packet))
+        self.record_focused_canonical(source, owner, source / 'config/delivery-checklist.json')
+        comment_url = self.focused_opening_comment(source, owner)
+        self.assertNotIn('Focused opening verification', self.remote['comments']['4401']['body'])
+        start = self.call_source(source, 'attestation-start-check', '--evidence', self.packet,
+                                 '--stage', 'opening', '--comment-url', comment_url, '--enable', env=owner)
+        self.assertEqual(json.loads(start.stdout)['status'], 'published_attestation_current')
+        for action in ('ready', 'merge'):
+            passed = self.invoke_owner(owner, 'pr', action, self.url, '--starfleet-probe')
+            self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.assertFalse(self.forwarded.exists())
 
     def test_packet_successor_acceptance_uses_existing_record_without_publication(self):
         source, owner_a, publication, old_body = self.adopted_guidance_fixture('packet-successor')
