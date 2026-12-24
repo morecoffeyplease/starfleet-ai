@@ -347,6 +347,21 @@ class MonitorTests(unittest.TestCase):
         self.app.scan(send=True)
         self.assertEqual(len(self.host.sent), 2)
 
+    def test_held_direct_claude_reminder_keeps_coordinator_escalation_eligible(self):
+        self.lane["harness"] = "claude"
+        coordinator = target("coordinator")
+        self.config.update(targets=[self.lane, coordinator], coordinator=coordinator["session"])
+        self.save()
+        self.now = 1100
+        self.host.rows = [message(self.lane)]
+
+        attempts = self.app.scan(send=True)["targets"][0]["attempts"]
+
+        self.assertEqual([(a["kind"], a["outcome"]) for a in attempts],
+                         [("reminder", "held"), ("escalation", "submitted")])
+        self.assertEqual([destination["session"] for destination, _ in self.host.sent],
+                         [coordinator["session"]])
+
     def test_unrelated_outbound_old_and_monitor_messages_are_not_nudged(self):
         other = scanner_target()
         self.lane["cutoff"] = 90
