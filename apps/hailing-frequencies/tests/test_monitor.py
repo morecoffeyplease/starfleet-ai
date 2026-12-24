@@ -1492,6 +1492,35 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(pastes, [("paste", "--surface", self.t["surface"], "--submit", "--", "Monitor\nRead queue")])
         self.assertFalse(any("--force" in args for args in self.calls))
 
+    def direct_reminder_monitor(self):
+        app = hf.Monitor(self.temp.name, self.cmux, clock=lambda: 500)
+        config = dict(version=1, targets=[self.t], coordinator=None, remind_after=300,
+                      escalate_after=900, cooldown=600, interval=30)
+        hf.atomic_json(app.directory / "config.json", config)
+        return app
+
+    def test_direct_claude_reminders_hold_without_pasting_or_reserving(self):
+        app = self.direct_reminder_monitor()
+        for activity, age, send in (("working", 499, True), ("idle", 10, True), ("working", 499, False)):
+            with self.subTest(activity=activity, age=age, send=send):
+                self.current["items"][0]["agents"][0]["state"] = activity
+                row = message(self.t, at=500 - age)
+                self.cmux.messages = lambda _: [row]
+                attempts = app.scan(send=send)["targets"][0]["attempts"]
+                self.assertEqual([(a["outcome"], a["ids"]) for a in attempts], [("held", [row["id"]])])
+        self.assertFalse(any(args[0] == "paste" for args in self.calls))
+        with closing(app.database()) as db:
+            self.assertEqual(db.execute("SELECT * FROM attempts").fetchall(), [])
+            self.assertEqual(db.execute("SELECT * FROM batches").fetchall(), [])
+
+    def test_direct_claude_reminder_rechecks_unread_before_hold(self):
+        app = self.direct_reminder_monitor()
+        unread = message(self.t, at=1)
+        with patch.object(self.cmux, "messages", side_effect=[[unread], [dict(unread, read_at=499)]]):
+            attempts = app.scan(send=True)["targets"][0]["attempts"]
+        self.assertEqual([a["outcome"] for a in attempts], ["already_read"])
+        self.assertFalse(any(args[0] == "paste" for args in self.calls))
+
     def test_submit_callback_runs_only_after_fresh_binding(self):
         started = []
         self.cmux.submit(self.t, "nudge", on_transport_start=lambda: started.append(True))
