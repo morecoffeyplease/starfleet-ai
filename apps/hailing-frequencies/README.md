@@ -43,9 +43,12 @@ The prompt uses one safety line and an exact inbox reader command that carries t
 The monitor never copies message bodies into its database or logs.
 Recipients preserve each sender's request scope and existing holds, and address actionable requests at a safe checkpoint without canceling running work solely because a reminder arrived.
 
-An exact Codex or Claude session with confirmed idle activity and an empty composer can get its first reminder on the next scan.
+An exact Codex session or an opted-in Claude session with confirmed idle activity and an empty composer can get its first reminder on the next scan.
 The worker rechecks idle readiness immediately before reserving an early reminder, and preserves the selected transport, normal safety guards, per-recipient cooldown and durable attempt records.
-Working sessions and unknown idle states retain the 300-second guarded reminder threshold.
+The 300-second threshold still applies to eligible reminder routes when idle activity is absent or unknown.
+A direct Claude composer receives no Hailing inbox reminder through the default CMUX paste, whether it is idle, working or overdue, because CMUX cannot yet prove that a paste-and-submit is atomic.
+In send mode the scanner rechecks the inbox first, then reports a `held` attempt in its scan output, with no paste, attempt or batch recorded; observe mode reports the same `held` outcome.
+Use the [native queue](#opt-one-claude-session-into-queued-delivery) or the [finite inbox wake](#opt-one-claude-inbox-into-finite-native-wake-coverage) to receive Claude reminders.
 The default scan interval is 30 seconds, the per-recipient cooldown is 600 seconds per prompt kind, and escalation starts after 900 seconds.
 These are configurable initial defaults, not a claim that the operator has approved a fleet-wide timing policy.
 Changing a timing setting requires stopping the monitor and editing its private `config.json` before restarting.
@@ -63,7 +66,6 @@ See the [setup guide](guide.md#opt-one-claude-session-into-native-queued-attenti
 
 ## Opt one Claude inbox into finite native wake coverage
 
-The default Claude reminder route remains a guarded CMUX prompt.
 From the exact enrolled Claude session, `hailing-frequencies inbox-wake enable --session CLAUDE_SESSION_UUID --project-dir /absolute/project` opts only that session's Hailing inbox reminders into its native Stop and StopFailure hook.
 The command writes marked hooks to that project's `.claude/settings.local.json` and stores the exact Claude session, CMUX surface and workspace, and process birth tuple in Hailing's private config.
 It does not change Claude permissions, a global Claude setting, Codex delivery, timers, Discord Watch, Pattern Buffer, or escalation routing.
@@ -183,7 +185,7 @@ Re-enrollment of an unchanged identity preserves its original cutoff and receipt
 
 ### Opt one Codex session into native queued attention
 
-The default delivery path remains CMUX paste for every enrolled session.
+The default Codex delivery path remains CMUX paste for enrolled Codex sessions.
 From the exact enrolled Codex session, opt that one target into the installed Codex CLI's native queue:
 
 ```sh
@@ -260,6 +262,7 @@ hailing-frequencies serve
 ```
 
 Both commands are observe-only unless `--send` is present.
+A direct Claude reminder that would otherwise paste appears as `held` with the deferral detail rather than `would_submit`.
 Review `would_submit`, holds, source IDs, and recipient identities before enabling sends:
 
 ```sh
@@ -339,6 +342,7 @@ Each submit rechecks the current session, workspace, start generation, native me
 Only an explicitly empty agent terminal with no human-input obligation is eligible.
 Unknown state, incomplete projections, closed sessions, waiting-for-input sessions, drafts, and permission dialogs hold delivery.
 The actual transport is one guarded `cmux --json paste --surface UUID --submit -- TEXT` operation with a multiline attention prompt.
+Hailing inbox reminders for a direct Claude composer never reach this transport, because the scanner holds them first.
 CMUX chooses the agent-aware submit key; the app never uses `--force`, Escape, Ctrl-C, a separate Enter, or model/session launch commands.
 Native CMUX input guards remain enabled.
 The host still owns concurrent keyboard/input handling; this is not a transaction that freezes a human's keyboard or atomically binds a prompt to a harness session across a restart.

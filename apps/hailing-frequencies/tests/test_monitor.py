@@ -30,6 +30,11 @@ def target(label="lane"):
                 started_at=1, cutoff=1)
 
 
+def scanner_target(label="lane"):
+    """Use the available direct reminder route for shared scanner tests."""
+    return dict(target(label), harness="codex")
+
+
 def message(recipient, at=100, **changes):
     row = dict(id=uid(), recipient_surface_id=recipient["surface"], recipient_workspace_id=recipient["workspace"],
                sender_surface_id=uid(), sender_workspace_id=uid(), sender_name="peer", created_at=at,
@@ -103,7 +108,7 @@ class MonitorTests(unittest.TestCase):
         self.host = Host()
         self.now = 500
         self.app = hf.Monitor(self.directory, self.host, clock=lambda: self.now)
-        self.lane = target()
+        self.lane = scanner_target()
         self.config = dict(version=1, targets=[self.lane], coordinator=None, remind_after=300,
                            escalate_after=900, cooldown=600, interval=30)
         self.save()
@@ -113,7 +118,7 @@ class MonitorTests(unittest.TestCase):
 
     def test_busy_codex_turn_defers_escalation_until_ceiling_or_turn_end(self):
         self.lane.update(harness="codex", delivery_transport="codex_queue")
-        coord = target("coordinator")
+        coord = scanner_target("coordinator")
         self.config.update(targets=[self.lane, coord], coordinator=coord["session"],
                            escalate_after=300, busy_escalation_after=30)
         self.save()
@@ -176,7 +181,7 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(len(prompt.splitlines()), 2)
 
     def test_claude_native_reminder_uses_receipt_for_delivered_source_and_ignores_service_message(self):
-        self.lane["delivery_transport"] = hf.CLAUDE_QUEUE_TRANSPORT
+        self.lane.update(harness="claude", delivery_transport=hf.CLAUDE_QUEUE_TRANSPORT)
         self.save()
         delivered = message(self.lane, state="delivered", delivered_via="claude.wake", delivered_at=101)
         unread = message(self.lane)
@@ -202,7 +207,7 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual(prompt.count(source["id"]), 1)
 
     def test_canary_scope_keeps_other_enrolled_sessions_observe_only(self):
-        other = target("other")
+        other = scanner_target("other")
         self.config["targets"].append(other)
         self.config["coordinator"] = other["session"]
         self.save()
@@ -261,14 +266,12 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(result["overdue"], 0)
         self.assertFalse(self.host.sent)
 
-    def test_idle_claude_and_codex_get_an_early_reminder_without_replay(self):
-        for harness in ("claude", "codex"):
-            with self.subTest(harness=harness):
-                self.lane = target()
-                self.lane["harness"] = harness
-                self.config["targets"] = [self.lane]
+    def test_idle_codex_and_opted_in_claude_get_an_early_reminder_without_replay(self):
+        for lane in (scanner_target(), dict(target(), delivery_transport=hf.CLAUDE_QUEUE_TRANSPORT)):
+            with self.subTest(harness=lane["harness"]):
+                self.config["targets"] = [lane]
                 self.save()
-                self.host.rows = [message(self.lane, at=self.now - 1)]
+                self.host.rows = [message(lane, at=self.now - 1)]
                 self.host.idle = True
                 before = len(self.host.sent)
                 result = self.app.scan(send=True)["targets"][0]
@@ -345,7 +348,7 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(len(self.host.sent), 2)
 
     def test_unrelated_outbound_old_and_monitor_messages_are_not_nudged(self):
-        other = target()
+        other = scanner_target()
         self.lane["cutoff"] = 90
         self.save()
         self.host.rows = [message(other), message(self.lane, at=80), message(self.lane, at=0), message(self.lane)]
@@ -354,7 +357,7 @@ class MonitorTests(unittest.TestCase):
         self.assertFalse(self.host.sent)
 
     def test_saturation_holds_only_the_affected_target(self):
-        healthy = target("healthy")
+        healthy = scanner_target("healthy")
         self.config["targets"] = [self.lane, healthy]
         self.save()
         self.now = 1100
@@ -387,7 +390,7 @@ class MonitorTests(unittest.TestCase):
         self.assertIn("saturated", report["target_errors"][0]["error"])
 
     def test_saturation_during_delivery_recheck_holds_only_that_target(self):
-        healthy = target("healthy")
+        healthy = scanner_target("healthy")
         self.config["targets"] = [self.lane, healthy]
         self.save()
         self.now = 1100
@@ -404,8 +407,8 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual([target["session"] for target, _ in self.host.sent], [healthy["session"]])
 
     def test_missing_first_target_keeps_healthy_delivery_and_recovers_health(self):
-        missing = target("missing-first")
-        healthy = target("healthy")
+        missing = scanner_target("missing-first")
+        healthy = scanner_target("healthy")
         self.config["targets"] = [missing, healthy]
         self.save()
         self.now = 1100
@@ -444,8 +447,8 @@ class MonitorTests(unittest.TestCase):
         self.assertTrue(service.health(self.directory, self.now)["healthy"])
 
     def test_missing_later_target_does_not_abort_healthy_target(self):
-        healthy = target("healthy-first")
-        missing = target("missing-later")
+        healthy = scanner_target("healthy-first")
+        missing = scanner_target("missing-later")
         self.config["targets"] = [healthy, missing]
         self.save()
         self.now = 1100
@@ -459,8 +462,8 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual([target["session"] for target, _ in self.host.sent], [healthy["session"]])
 
     def test_delivery_recheck_failure_does_not_abort_later_target(self):
-        disappearing = target("disappearing")
-        healthy = target("healthy-later")
+        disappearing = scanner_target("disappearing")
+        healthy = scanner_target("healthy-later")
         self.config["targets"] = [disappearing, healthy]
         self.save()
         self.now = 1100
@@ -556,7 +559,7 @@ class MonitorTests(unittest.TestCase):
         self.assertFalse(self.host.sent)
 
     def test_inbox_validates_all_recipients_and_generations_before_output(self):
-        other = target("coordinator")
+        other = scanner_target("coordinator")
         self.config["targets"].append(other)
         self.config["coordinator"] = other["session"]
         self.save()
@@ -947,7 +950,7 @@ class MonitorTests(unittest.TestCase):
                 self.app.acknowledge(self.lane["session"], source["id"], self.lane["surface"])
 
     def test_coordinator_surface_cannot_ack_another_recipients_message(self):
-        coordinator = target("coordinator")
+        coordinator = scanner_target("coordinator")
         self.config["targets"].append(coordinator)
         self.config["coordinator"] = coordinator["session"]
         self.save()

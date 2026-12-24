@@ -39,7 +39,10 @@ Run `temporal-beacon doctor` before relying on delivery and read [the timer guid
 
 ## Claude inbox wakes with finite native coverage
 
-The default Hailing reminder route remains a guarded CMUX prompt.
+The default direct Claude route holds Hailing inbox reminders because CMUX cannot guarantee an idle submit.
+A hold leaves the inbox message eligible and records no attempt.
+The finite inbox wake opt-in below covers only inbox reminders.
+The [native queue](#opt-one-claude-session-into-native-queued-attention) also covers other attention prompts for that session.
 From the exact enrolled Claude session, explicitly opt that inbox into project-local Stop and StopFailure hooks:
 
 ```sh
@@ -156,7 +159,7 @@ Eligibility describes the captured state and requires no writes, sends, or conse
 
 ## Opt one Codex session into native queued attention
 
-The default delivery path remains CMUX paste.
+The default Codex delivery path remains CMUX paste.
 From the exact enrolled Codex session, use the observed `CODEX_THREAD_ID` to opt in that one target:
 
 ```sh
@@ -200,7 +203,7 @@ This opt-in covers timers, managed Discord reply wakes, Hailing reminders and es
 An existing Claude inbox wake opt-in still handles that session's inbox reminders through its existing hook.
 After a route change, recover each managed Discord thread from its exact owner and verify the saved route.
 Restore CMUX paste from the same owner with `hailing-frequencies transport --session CLAUDE_SESSION_UUID --use cmux`, then recover and verify the threads again.
-Pending events and receipts are preserved.
+Pending events and receipts are preserved, and restoring paste does not re-enable held Claude inbox reminders.
 
 ### Replace an ended session on your pane
 

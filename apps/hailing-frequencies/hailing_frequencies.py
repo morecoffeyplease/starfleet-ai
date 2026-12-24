@@ -39,6 +39,9 @@ CODEX_QUEUE_TRANSPORT = "codex_queue"
 DEFAULT_BUSY_ESCALATION_AFTER = 3 * 60 * 60
 CLAUDE_QUEUE_TRANSPORT = "claude_cmux_queue"
 CLAUDE_QUEUE_SENDER = "hailing-frequencies"
+CLAUDE_DIRECT_REMINDER_DEFERRED = ("Deferred: reminders for the direct Claude composer are held because CMUX cannot "
+                                   "yet prove an atomic submit; no paste or attempt is recorded. "
+                                   "Use claude_cmux_queue or the inbox-wake opt-in instead.")
 SUPPORTED_DELIVERY_TRANSPORTS = frozenset(("cmux", CODEX_QUEUE_TRANSPORT, CLAUDE_QUEUE_TRANSPORT))
 INSTALL_MARKER = "# starfleet-hailing-frequencies:v1"
 INSTALLED_LAUNCHER_ENV = "STARFLEET_HAILING_LAUNCHER"
@@ -331,6 +334,13 @@ def atomic_json(path, value):
 
 def recognized_empty_composer(guard):
     return guard.get("state") == "empty" and guard.get("draft_length") in (None, 0)
+
+
+def claude_direct_reminder_deferred(target, kind):
+    # CMUX can transition to an active Claude turn between paste and the Send Now key.
+    return (kind == "reminder" and target.get("harness") == "claude"
+            and target.get("delivery_transport", "cmux") == "cmux"
+            and not target.get("claude_inbox_wake"))
 
 
 def verify_unique_projection(cmux, target):
@@ -1835,6 +1845,9 @@ class Monitor:
         if not messages:
             outcome = "already_acknowledged" if planned_ids & acknowledged else "already_read"
             return {"kind": kind, "outcome": outcome, "ids": [], "_snapshot": snapshot}
+        if claude_direct_reminder_deferred(target, kind):
+            return {"kind": kind, "outcome": "held", "detail": CLAUDE_DIRECT_REMINDER_DEFERRED,
+                    "ids": [m["id"] for m in messages], "_snapshot": snapshot}
         if (kind == "reminder" and any(now - m["created_at"] < remind_after for m in messages)
                 and not self.idle_reminder_ready(target)):
             messages = [m for m in messages if now - m["created_at"] >= remind_after]
@@ -2036,6 +2049,10 @@ class Monitor:
                                        ("native_unread", "acknowledged", "overdue", "oldest_seconds")})
                         overdue = fresh["overdue_messages"]
                         result["attempts"].append(attempt)
+                    elif claude_direct_reminder_deferred(target, kind):
+                        result["attempts"].append({"kind": kind, "outcome": "held",
+                                                   "detail": CLAUDE_DIRECT_REMINDER_DEFERRED,
+                                                   "ids": [m["id"] for m in eligible]})
                     else:
                         result["attempts"].append({"kind": kind, "outcome": "would_submit", "ids": [m["id"] for m in eligible]})
         report = {"at": now, "completed_at": self.clock(), "mode": "send" if send else "observe",
