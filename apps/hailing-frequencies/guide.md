@@ -28,6 +28,7 @@ If an operator approves adoption of specific retained Discord Watch threads or T
 Use its exact preview, prepare, accept and apply commands from the owning session.
 The plan preserves the original Hailing cutoff and receipt history and identifies the selected obligations.
 Wait for the completed adoption receipt, then verify actual delivery by receiving an exact message or timer from that session.
+If Hailing already matches the live Claude generation and only one Discord thread is stale on the same binding, follow [thread-only adoption](../discord-watch/guide.md#adopt-one-stale-claude-thread-when-hailing-is-already-current).
 
 ## Idle continuation timers
 

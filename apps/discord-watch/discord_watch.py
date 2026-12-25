@@ -3222,6 +3222,8 @@ def parser():
         child.add_argument("--operation-id", required=True)
         child.add_argument("--thread", action="append", default=[])
         child.add_argument("--timer-id", action="append", default=[])
+        child.add_argument("--thread-only", action="store_true",
+                           help="Adopt one stale Claude thread whose Hailing enrollment is already current")
         child.add_argument("--from-surface", help="Review the exact retired pane in the caller's workspace")
         child.add_argument("--from-workspace", help="Review the exact previous workspace attachment")
         child.add_argument("--approval-reference", required=True,

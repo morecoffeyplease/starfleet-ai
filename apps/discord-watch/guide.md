@@ -196,6 +196,27 @@ The ordinary enrollment, transfer, receive, and binding guards remain strict.
 For an adopted Claude owner with an existing inbox-wake opt-in and a replaced native process, follow the [Hailing inbox-wake refresh](../hailing-frequencies/guide.md#claude-inbox-wakes-with-finite-native-coverage) instructions with the completed operation ID and plan digest.
 This command does not authorize production adoption or a legacy-listener shutdown.
 
+### Adopt one stale Claude thread when Hailing is already current
+
+Use `--thread-only` when the selected open Discord Watch thread still records an older hook start for the same exact Claude session, CMUX pane, workspace, and delivery transport.
+Hailing Frequencies must already match the verified live Claude hook generation, and CMUX must show one current location for that owner.
+Run both commands from that exact native Claude owner with an approval reference for the single thread.
+
+```sh
+discord-watch custody-adoption preview --thread-only --operation-id OPERATION_UUID \
+  --approval-reference APPROVAL_REFERENCE --thread THREAD_ID
+discord-watch custody-adoption prepare --thread-only --operation-id OPERATION_UUID \
+  --approval-reference APPROVAL_REFERENCE --plan-digest PREVIEW_DIGEST --thread THREAD_ID
+```
+
+Use exactly one `--thread` and omit timer and move flags.
+Review the digest and then use the same `accept`, `apply`, and `status` commands with the operation ID and digest shown above.
+The full current Hailing registration is a read-only precondition that the owner checks again under the existing locks before apply or retry.
+Apply records only the selected Discord thread adoption in the operation journal and preserves its cursor, receipt history, frozen groups, attempt identity, and uncertain submissions.
+An interruption holds only the selected thread, so Hailing reminders, Hailing inbox receipts, and timers can continue after the locks are released.
+Retry the same operation ID and digest after an interruption, and stop if the registration or substantive thread state changed.
+After completion, use the exact `receive --thread THREAD_ID --group GROUP_ID` command for an unread frozen group when the ordinary receipt guards permit it.
+
 ## Observe, pilot, and supervise
 
 The scanner is observe-only unless `--send` is supplied.
