@@ -914,9 +914,18 @@ class ClaudeThreadOnlyAdoptionTests(ClaudeCustodyFixture):
                 wake = app._wake_one(db, app._thread(db, THREAD), self.fixture.now)
             self.assertEqual((wake["state"], wake["would_wake"]), ("uncertain", False))
             submit.assert_not_called()
-        # Simulate catch-up finishing after verifying adoption preserved its boundary.
-        with contextlib.closing(app.database(create=False)) as db, db:
-            db.execute("UPDATE threads SET catchup_before=NULL,catchup_max=NULL WHERE thread_id=?", (THREAD,))
+        self.fixture.now += 10
+        api = mock.create_autospec(dw.Discord, instance=True)
+        api.deferred_until.return_value = 0
+        api.get.side_effect = lambda path, query=None: [] if query else {"id": THREAD, "type": 11}
+        with (mock.patch.object(dw, "Watch", return_value=app),
+              mock.patch.object(app, "read_credentials",
+                                return_value=({"closed_tag": None, "user_id": "500"}, api)),
+              contextlib.redirect_stdout(io.StringIO()) as scan_output):
+            self.assertEqual(dw.main([*self.cli, "scan", "--only-thread", THREAD]), 0)
+        result, = json.loads(scan_output.getvalue())["threads"]
+        self.assertEqual(result["status"], "polled")
+        self.assertFalse(result["catchup_pending"])
         with contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(dw.main([*self.cli, "receive", "--thread", THREAD, "--group", "1"]), 0)
         self.assertIn("uncertain fixture body", output.getvalue())
@@ -985,7 +994,25 @@ class ClaudeThreadOnlyAdoptionTests(ClaudeCustodyFixture):
         with self.assertRaisesRegex(ValueError, "Hailing Frequencies.*live Claude generation"):
             self.preview()
 
+    def test_thread_only_retry_after_gateway_reconnect_before_discord_commit(self):
+        app = self.fixture.app
+        app.begin_gateway_recovery("initial recovery")
+        digest = self.accept(self.preview())
+        with mock.patch.object(adoption, "_apply_discord", side_effect=RuntimeError("interrupted")):
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                self.adopt("apply", *digest)
+        interrupted = self.snapshot()
+        self.assertEqual(interrupted["thread"]["owner_generation"], 1)
+        self.assertEqual(self.adopt("status", *digest)["state"], "applying")
+        app.begin_gateway_recovery("reconnect")
+        recovered = self.snapshot()["gateway_recovery"]
+        self.assertNotEqual(recovered, interrupted["gateway_recovery"])
+        self.assertEqual(self.adopt("apply", *digest)["state"], "complete")
+        self.assertEqual(self.snapshot()["gateway_recovery"], recovered)
+
     def test_thread_only_partial_retry_rechecks_hailing_without_holding_it(self):
+        app = self.fixture.app
+        app.begin_gateway_recovery("initial recovery")
         digest = self.accept(self.preview())
         with mock.patch.object(adoption, "_record_journal_event", side_effect=RuntimeError("interrupted")):
             with self.assertRaisesRegex(RuntimeError, "interrupted"):
@@ -1004,13 +1031,22 @@ class ClaudeThreadOnlyAdoptionTests(ClaudeCustodyFixture):
             self.adopt("apply", *digest)
         self.assertEqual(self.snapshot(), after_discord_commit)
         hf.atomic_json(self.config_path, self.config)
+        api = mock.create_autospec(dw.Discord, instance=True)
+        api.deferred_until.return_value = 0
+        api.get.side_effect = AssertionError("held thread must not poll")
+        with mock.patch.object(app, "read_credentials",
+                               return_value=({"closed_tag": None, "user_id": "500"}, api)):
+            app._rest_recovery_turn(only_thread=THREAD)
+        after_worker = self.snapshot()
+        self.assertNotEqual(after_worker["gateway_recovery"], after_discord_commit["gateway_recovery"])
         with contextlib.closing(self.monitor.database()) as db, db:
             db.execute("INSERT INTO attempts VALUES(?,?,?,?,?)",
                        (SESSION, "new-fixture-message", "prompt", self.fixture.now, "submitted"))
         history = self.hailing_history()
         self.assertEqual(self.adopt("apply", *digest)["state"], "complete")
+        hf.atomic_json(self.config_path, changed)
         self.assertTrue(self.adopt("apply", *digest)["idempotent"])
-        self.assertEqual(self.snapshot(), after_discord_commit)
+        self.assertEqual(self.snapshot(), after_worker)
         self.assertEqual(self.hailing_history(), history)
         with contextlib.closing(adoption._ro(self.paths[1])) as db:
             self.assertEqual(db.execute("SELECT resource_kind,resource_id FROM custody_adoption_events "

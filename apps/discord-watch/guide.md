@@ -201,6 +201,8 @@ This command does not authorize production adoption or a legacy-listener shutdow
 Use `--thread-only` when the selected open Discord Watch thread still records an older hook start for the same exact Claude session, CMUX pane, workspace, and delivery transport.
 Hailing Frequencies must already match the verified live Claude hook generation, and CMUX must show one current location for that owner.
 Run both commands from that exact native Claude owner with an approval reference for the single thread.
+Before preview, run `discord-watch scan --only-thread THREAD_ID` to reconcile that thread without sending a wake.
+Confirm that the scan reports `polled`, catch-up is complete, and the cursor covers the expected replies.
 
 ```sh
 discord-watch custody-adoption preview --thread-only --operation-id OPERATION_UUID \
@@ -215,7 +217,9 @@ The full current Hailing registration is a read-only precondition that the owner
 Apply records only the selected Discord thread adoption in the operation journal and preserves its cursor, receipt history, frozen groups, attempt identity, and uncertain submissions.
 An interruption holds only the selected thread, so Hailing reminders, Hailing inbox receipts, and timers can continue after the locks are released.
 Retry the same operation ID and digest after an interruption, and stop if the registration or substantive thread state changed.
-After completion, use the exact `receive --thread THREAD_ID --group GROUP_ID` command for an unread frozen group when the ordinary receipt guards permit it.
+After apply completes, run the same scoped scan to reconcile replies and record recovery coverage for the new generation.
+Confirm that catch-up is complete and the cursor covers any replies that arrived during adoption.
+Use the exact `receive --thread THREAD_ID --group GROUP_ID` command for an unread frozen group when the ordinary receipt guards permit it.
 
 ## Observe, pilot, and supervise
 

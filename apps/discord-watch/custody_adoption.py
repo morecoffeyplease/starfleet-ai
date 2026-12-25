@@ -148,7 +148,8 @@ def _hook_current(app, old_target, from_surface=None, from_workspace=None, *, th
                 "Hailing Frequencies must already match the live Claude generation")
     else:
         require(from_workspace is not None or started_at != old_target["started_at"],
-                "Current owner still matches the enrolled generation; use the ordinary exact-owner path")
+                "Current owner still matches the enrolled generation; use the ordinary exact-owner path. "
+                "For one stale Discord thread on a current Claude binding, see --thread-only.")
     cwd = record.get("cwd") or record.get("workingDirectory")
     require(isinstance(cwd, str) and cwd, "Current canonical worktree is unavailable")
     try:
@@ -238,7 +239,7 @@ def _counts(rows, key):
     return result
 
 
-def _dw_snapshot(db, thread_id, schema_version):
+def _dw_snapshot(db, thread_id, schema_version, *, include_gateway_recovery=True):
     thread_rows = _rows(db, "threads", "thread_id=?", (thread_id,))
     require(len(thread_rows) == 1, f"Discord Watch thread {thread_id} is not registered")
     group_ids = [row["id"] for row in _rows(db, "delivery_groups", "thread_id=?", (thread_id,))]
@@ -250,7 +251,9 @@ def _dw_snapshot(db, thread_id, schema_version):
     attempt_rows = (_rows(db, "delivery_group_attempts", groups_sql, tuple(group_ids), "id")
                     if group_ids else [])
     event_rows = _rows(db, "ownership_events", "thread_id=?", (thread_id,), "owner_generation,id")
-    recovery_rows = _rows(db, "gateway_recovery_work", "thread_id=?", (thread_id,), "epoch,owner_generation")
+    # The running worker can update recovery coverage even while a thread is held.
+    recovery_rows = (_rows(db, "gateway_recovery_work", "thread_id=?", (thread_id,), "epoch,owner_generation")
+                     if include_gateway_recovery else [])
     thread = thread_rows[0]
     if schema_version == 2:
         # Successful empty polls refresh these clocks without changing custody state.
@@ -395,7 +398,8 @@ def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, fr
                 watch_db.execute("BEGIN")
             require(required.issubset(_tables(watch_db)), "Discord Watch state schema is incomplete")
             for thread_id in thread_ids:
-                snapshot = _dw_snapshot(watch_db, thread_id, schema_version)
+                snapshot = _dw_snapshot(watch_db, thread_id, schema_version,
+                                        include_gateway_recovery=not thread_only)
                 thread = snapshot["thread"]
                 stored_owner = json.loads(thread["owner_json"])
                 if thread_only:
@@ -820,7 +824,9 @@ def _apply_discord(app, plan, digest, resource, accepted_owner):
                               "before_digest,after_preserved_digest,event_type FROM ownership_events "
                               "WHERE operation_id=? AND thread_id=?",
                               (plan["operation_id"], resource["thread_id"])).fetchone()
-        current = _dw_snapshot(db, resource["thread_id"], plan["schema_version"])
+        include_gateway_recovery = plan["operation"] != THREAD_ONLY_OPERATION
+        current = _dw_snapshot(db, resource["thread_id"], plan["schema_version"],
+                               include_gateway_recovery=include_gateway_recovery)
         thread = current["thread"]
         expected_new_generation = resource["old_generation"] + 1
         if existing:
@@ -859,7 +865,8 @@ def _apply_discord(app, plan, digest, resource, accepted_owner):
                         resource["before_digest"], resource["after_preserved_digest"],
                         plan["old_owner_tuple"]["worktree"], plan["current_owner_tuple"]["worktree"],
                         "not_established"))
-            after = _dw_snapshot(db, resource["thread_id"], plan["schema_version"])
+            after = _dw_snapshot(db, resource["thread_id"], plan["schema_version"],
+                                 include_gateway_recovery=include_gateway_recovery)
             require(_dw_preserved_digest(after, plan["operation_id"]) == resource["after_preserved_digest"],
                     "Discord Watch adoption changed preserved messages, cursors, groups or attempts")
             db.commit()
@@ -918,7 +925,7 @@ def _apply_operation(app, operation_id, plan_digest):
     thread_only = plan["operation"] == THREAD_ONLY_OPERATION
     completed = {"operation_id": operation_id, "plan_digest": digest,
                  "state": "complete", "idempotent": True, "continuity": "not_established"}
-    if state == "complete" and not thread_only:
+    if state == "complete":
         return completed
     require(accepted_raw, "Current-owner acceptance record is missing")
     accepted_owner = json.loads(accepted_raw)
@@ -933,7 +940,6 @@ def _apply_operation(app, operation_id, plan_digest):
         require(_digest(candidate) == digest, message)
 
     with _operation_locks(app, plan):
-        _assert_accepted_owner(app, plan, accepted_owner)
         if thread_only:
             _, current_digest, _, state, current_acceptance = _read_operation(app, operation_id)
             require(current_digest == digest and current_acceptance == accepted_raw and
@@ -941,6 +947,7 @@ def _apply_operation(app, operation_id, plan_digest):
                     "Operation changed before acquiring custody locks")
             if state == "complete":
                 return completed
+        _assert_accepted_owner(app, plan, accepted_owner)
         if state == "accepted":
             require_unchanged_plan("Selected state changed after acceptance; adoption was not started")
         _ensure_operation_holds(app, plan, digest)

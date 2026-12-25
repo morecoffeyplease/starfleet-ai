@@ -1196,7 +1196,8 @@ class Watch:
                     require(owner["harness"] == current["harness"] and owner["session"] == current["session"],
                             "Only this thread's exact native session can recover its binding")
                     require(owner["started_at"] == current["started_at"],
-                            "Session generation changed; reconcile its ownership before recovery")
+                            "Session generation changed; reconcile its ownership before recovery. "
+                            "For one stale Discord thread on a current Claude binding, see custody-adoption --thread-only.")
                     if owner == current:
                         return False
                     old_session = owner["session"]
