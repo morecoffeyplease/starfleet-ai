@@ -51,7 +51,7 @@ class FixtureCmux:
 
 
 class CustodyAdoptionTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self, *, discord_owner=None):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name)
@@ -83,7 +83,7 @@ class CustodyAdoptionTests(unittest.TestCase):
         self.app = dw.Watch(self.watch_state, self.hailing, root / "notify", "fixture-cmux",
                             clock=lambda: self.now, cmux_factory=lambda: self.cmux)
         self._seed_hailing()
-        self._seed_watch()
+        self._seed_watch({**self.old, **(discord_owner or {})})
         self.due_timer, self.uncertain_timer = self._seed_timers()
         self.env = {"CMUX_AGENT_LAUNCH_KIND": "codex", "CODEX_THREAD_ID": SESSION,
                     "CMUX_SURFACE_ID": SURFACE, "CMUX_WORKSPACE_ID": WORKSPACE}
@@ -103,9 +103,9 @@ class CustodyAdoptionTests(unittest.TestCase):
                         self.now - 5, "synthetic uncertain attempt"))
             db.commit()
 
-    def _seed_watch(self):
+    def _seed_watch(self, owner):
         with contextlib.closing(self.app.database()) as db:
-            owner_json = json.dumps(self.app.binding_snapshot(self.old), separators=(",", ":"))
+            owner_json = json.dumps(self.app.binding_snapshot(owner), separators=(",", ":"))
             db.execute("INSERT INTO threads(thread_id,owner_json,cursor,initial_cutoff,is_open,registered_at,"
                        "updated_at,last_poll_at,next_poll_at,catchup_before,catchup_max,last_error_json,"
                        "remote_json,owner_generation,subscription_state,last_activity_at,remote_closed) "
@@ -167,7 +167,7 @@ class CustodyAdoptionTests(unittest.TestCase):
         defaults = {"adoption_action": action, "operation_id": OPERATION,
                     "thread": [THREAD], "timer_id": [self.due_timer, self.uncertain_timer],
                     "approval_reference": "private-fixture-approval-reference",
-                    "plan_digest": None, "from_surface": None, "from_workspace": None}
+                    "plan_digest": None, "from_surface": None, "from_workspace": None, "thread_only": False}
         defaults.update(values)
         return type("Args", (), defaults)()
 
@@ -574,7 +574,7 @@ class CustodyAdoptionTests(unittest.TestCase):
             self.assertEqual(hailing_target["cutoff"], 80.0)
 
 
-class ClaudeCustodyRefreshFixture(unittest.TestCase):
+class ClaudeCustodyFixture(unittest.TestCase):
     from_surface = None
 
     def setUp(self):
@@ -582,7 +582,8 @@ class ClaudeCustodyRefreshFixture(unittest.TestCase):
 
         fixture = self.fixture = CustodyAdoptionTests()
         self.addCleanup(fixture.doCleanups)
-        fixture.setUp()
+        fixture.setUp(discord_owner={"harness": "claude", "delivery_transport": "claude_cmux_queue",
+                                     "surface": self.from_surface or SURFACE})
         fixture.cmux = hf.Cmux("fixture-cmux", hook_directory=fixture.hailing)
         self.inventory = {
             "truncated": False, "owner_availability": {"agent_sessions": "available"},
@@ -621,10 +622,6 @@ class ClaudeCustodyRefreshFixture(unittest.TestCase):
         config["targets"].append({**fixture.current, "session": str(uuid.uuid4()).upper(),
                                   "surface": str(uuid.uuid4()).upper()})
         hf.atomic_json(self.config_path, config)
-        with contextlib.closing(fixture.app.database()) as db:
-            db.execute("UPDATE threads SET owner_json=? WHERE thread_id=?",
-                       (json.dumps(fixture.app.binding_snapshot(fixture.old)), THREAD))
-            db.commit()
         self.store = {"sessions": {SESSION: {"surfaceId": SURFACE, "workspaceId": WORKSPACE,
                                               "startedAt": 200.0, "cwd": str(fixture.worktree),
                                               **self.new_pin}},
@@ -640,6 +637,12 @@ class ClaudeCustodyRefreshFixture(unittest.TestCase):
                         mock.patch.object(wake.os, "kill", side_effect=ProcessLookupError)):
             patcher.start()
             self.addCleanup(patcher.stop)
+
+
+class ClaudeCustodyRefreshFixture(ClaudeCustodyFixture):
+    def setUp(self):
+        super().setUp()
+        fixture = self.fixture
         with contextlib.closing(self.monitor.database()) as db:
             historical = {**fixture.old, "started_at": 50, "surface": NEW_SURFACE,
                           "claude_inbox_wake": {"pid": 3210, "pid_start_seconds": 50,
@@ -830,6 +833,227 @@ class ClaudeCustodyRefreshTests(ClaudeCustodyRefreshFixture):
                         db.execute("DELETE FROM claude_inbox_wake_events WHERE token='blocking'")
                         db.commit()
         self.assertTrue(self.command()["changed"])
+
+
+class ClaudeThreadOnlyAdoptionTests(ClaudeCustodyFixture):
+    scope = ["--thread-only", "--thread", THREAD]
+
+    def setUp(self):
+        super().setUp()
+        fixture = self.fixture
+        self.config = self.monitor.config()
+        self.config["targets"][0]["started_at"] = 200.0
+        hf.atomic_json(self.config_path, self.config)
+        with contextlib.closing(fixture.app.database(create=False)) as db, db:
+            db.execute("INSERT INTO messages(thread_id,message_id,author_id,author_name,body,attachments_json,"
+                       "created_at,state,received_at,ingested_at,owner_generation) VALUES(?,?,?,?,?,?,?,'received',?,?,1)",
+                       (THREAD, "150", "500", "Fixture", "earlier receipt", "[]",
+                        "2026-11-13T11:59:00Z", fixture.now - 10, fixture.now - 20))
+        self.paths = [self.config_path, fixture.hailing / "receipts.sqlite3",
+                      fixture.watch_state / "discord-watch.sqlite3"]
+        self.cli = ["--state-dir", str(fixture.watch_state), "--hailing-state", str(fixture.hailing),
+                    "--notify-home", str(fixture.app.notify_home), "--cmux", "fixture-cmux"]
+
+    def adopt(self, action, *args):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(dw.main([*self.cli, "custody-adoption", action,
+                                      "--operation-id", OPERATION, *args]), 0)
+        return json.loads(output.getvalue())
+
+    def preview(self, scope=None):
+        return self.adopt("preview", "--approval-reference", "fixture approval",
+                          *(self.scope if scope is None else scope))
+
+    def accept(self, preview):
+        digest = ["--plan-digest", preview["plan_digest"]]
+        self.adopt("prepare", "--approval-reference", "fixture approval", *self.scope, *digest)
+        with self.assertRaisesRegex(ValueError, "Current-owner acceptance is required"):
+            self.adopt("apply", *digest)
+        self.adopt("accept", *digest)
+        return digest
+
+    def snapshot(self):
+        with contextlib.closing(adoption._ro(self.paths[2])) as db:
+            return adoption._dw_snapshot(db, THREAD, 2)
+
+    def hailing_history(self):
+        with contextlib.closing(adoption._ro(self.paths[1])) as db:
+            return {table: adoption._rows(db, table, "1", ()) for table in adoption._tables(db)
+                    if not table.startswith("custody_adoption_")}
+
+    def test_thread_only_preview_and_exact_frozen_group_receipt(self):
+        original = [path.read_bytes() for path in self.paths]
+        directories = [set(path.parent.iterdir()) for path in self.paths]
+        with self.assertRaisesRegex(ValueError, "Current owner still matches the enrolled generation"):
+            self.preview(["--thread", THREAD])
+        preview = self.preview()
+        self.assertEqual(preview["old_owner_tuple"]["started_at"], 100.0)
+        self.assertEqual(preview["current_owner_tuple"]["started_at"], 200.0)
+        self.assertEqual([path.read_bytes() for path in self.paths], original)
+        self.assertEqual([set(path.parent.iterdir()) for path in self.paths], directories)
+        self.assertNotIn("uncertain fixture body", json.dumps(preview))
+        history = self.hailing_history()
+        before = self.snapshot()
+        with self.assertRaisesRegex(ValueError, "Exact custody adoption plan digest is required"):
+            self.adopt("prepare", "--approval-reference", "different approval", *self.scope,
+                       "--plan-digest", preview["plan_digest"])
+        digest = self.accept(preview)
+        self.assertEqual(self.adopt("apply", *digest)["state"], "complete")
+        after = self.snapshot()
+        self.assertEqual(after["thread"]["owner_generation"], 2)
+        self.assertEqual(after["messages"][0], before["messages"][0])
+        self.assertEqual(after["messages"][1]["owner_generation"], 2)
+        self.assertEqual(after["messages"][2], before["messages"][2])
+        self.assertEqual(adoption._dw_preserved_digest(after, OPERATION),
+                         adoption._dw_preserved_digest(before))
+        self.assertEqual(self.hailing_history(), history)
+        self.assertEqual(self.config_path.read_bytes(), original[0])
+        app = self.fixture.app
+        with mock.patch.object(self.fixture.cmux, "submit") as submit:
+            with contextlib.closing(app.database(create=False)) as db:
+                wake = app._wake_one(db, app._thread(db, THREAD), self.fixture.now)
+            self.assertEqual((wake["state"], wake["would_wake"]), ("uncertain", False))
+            submit.assert_not_called()
+        self.fixture.now += 10
+        api = mock.create_autospec(dw.Discord, instance=True)
+        api.deferred_until.return_value = 0
+        api.get.side_effect = lambda path, query=None: [] if query else {"id": THREAD, "type": 11}
+        with (mock.patch.object(dw, "Watch", return_value=app),
+              mock.patch.object(app, "read_credentials",
+                                return_value=({"closed_tag": None, "user_id": "500"}, api)),
+              contextlib.redirect_stdout(io.StringIO()) as scan_output):
+            self.assertEqual(dw.main([*self.cli, "scan", "--only-thread", THREAD]), 0)
+        result, = json.loads(scan_output.getvalue())["threads"]
+        self.assertEqual(result["status"], "polled")
+        self.assertFalse(result["catchup_pending"])
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(dw.main([*self.cli, "receive", "--thread", THREAD, "--group", "1"]), 0)
+        self.assertIn("uncertain fixture body", output.getvalue())
+        self.assertNotIn("pending fixture body", output.getvalue())
+        self.assertEqual([row["state"] for row in self.snapshot()["messages"]],
+                         ["received", "pending", "received"])
+
+    def test_thread_only_refuses_stale_hailing_and_discord_before_first_write(self):
+        digest = self.accept(self.preview())
+        owner = self.snapshot()["thread"]["owner_json"]
+        changed = self.monitor.config()
+        changed["targets"][0]["label"] = "changed after acceptance"
+        hf.atomic_json(self.config_path, changed)
+        with self.assertRaisesRegex(ValueError, "Hailing Frequencies.*changed"):
+            self.adopt("apply", *digest)
+        self.assertEqual(self.snapshot()["thread"]["owner_json"], owner)
+        hf.atomic_json(self.config_path, self.config)
+        with contextlib.closing(self.fixture.app.database(create=False)) as db, db:
+            db.execute("UPDATE threads SET cursor='141' WHERE thread_id=?", (THREAD,))
+        with self.assertRaisesRegex(ValueError, "Selected state changed"):
+            self.adopt("apply", *digest)
+        self.assertEqual(self.snapshot()["thread"]["owner_json"], owner)
+        self.assertEqual(self.adopt("status", *digest)["state"], "accepted")
+
+    def test_thread_only_rejects_scope_and_owner_mismatches(self):
+        for scope in (["--thread-only"], [*self.scope, "--thread", "101"],
+                      [*self.scope, "--timer-id", self.fixture.due_timer],
+                      [*self.scope, "--from-surface", NEW_SURFACE],
+                      [*self.scope, "--from-workspace", NEW_SURFACE]):
+            with self.subTest(scope=scope), self.assertRaisesRegex(ValueError, "exactly one Discord"):
+                self.preview(scope)
+        before = self.snapshot()["thread"]
+        owner = json.loads(before["owner_json"])
+        with contextlib.closing(self.fixture.app.database(create=False)) as db:
+            for changes, reason in (({"session": NEW_SURFACE}, "exact current Claude binding"),
+                                    ({"surface": NEW_SURFACE}, "exact current Claude binding"),
+                                    ({"workspace": NEW_SURFACE}, "exact current Claude binding"),
+                                    ({"delivery_transport": "cmux"}, "exact current Claude binding"),
+                                    ({"started_at": 200.0}, "strictly older"),
+                                    ({"started_at": 300.0}, "strictly older")):
+                with self.subTest(changes=changes):
+                    with db:
+                        db.execute("UPDATE threads SET owner_json=?", (json.dumps({**owner, **changes}),))
+                    with self.assertRaisesRegex(ValueError, reason):
+                        self.preview()
+            for closed in ("is_open=0,remote_closed=0", "is_open=1,remote_closed=1"):
+                with db:
+                    db.execute(f"UPDATE threads SET owner_json=?,{closed}", (before["owner_json"],))
+                with self.assertRaisesRegex(ValueError, "open Discord Watch thread"):
+                    self.preview()
+            with db:
+                db.execute("UPDATE threads SET remote_closed=0")
+                db.execute("UPDATE messages SET state='uncertain' WHERE message_id='151'")
+            with self.assertRaisesRegex(ValueError, "legacy delivery evidence"):
+                self.preview()
+            with db:
+                db.execute("UPDATE messages SET state='pending' WHERE message_id='151'")
+        self.inventory["items"].append({**self.inventory["items"][0], "projections": [
+            {"panel_id": NEW_SURFACE, "workspace_id": WORKSPACE}]})
+        with self.assertRaisesRegex(ValueError, "competing live owner"):
+            self.preview()
+        self.inventory["items"].pop()
+        changed = self.monitor.config()
+        changed["targets"][0]["started_at"] = 100.0
+        hf.atomic_json(self.config_path, changed)
+        with self.assertRaisesRegex(ValueError, "Hailing Frequencies.*live Claude generation"):
+            self.preview()
+
+    def test_thread_only_retry_after_gateway_reconnect_before_discord_commit(self):
+        app = self.fixture.app
+        app.begin_gateway_recovery("initial recovery")
+        digest = self.accept(self.preview())
+        with mock.patch.object(adoption, "_apply_discord", side_effect=RuntimeError("interrupted")):
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                self.adopt("apply", *digest)
+        interrupted = self.snapshot()
+        self.assertEqual(interrupted["thread"]["owner_generation"], 1)
+        self.assertEqual(self.adopt("status", *digest)["state"], "applying")
+        app.begin_gateway_recovery("reconnect")
+        recovered = self.snapshot()["gateway_recovery"]
+        self.assertNotEqual(recovered, interrupted["gateway_recovery"])
+        self.assertEqual(self.adopt("apply", *digest)["state"], "complete")
+        self.assertEqual(self.snapshot()["gateway_recovery"], recovered)
+
+    def test_thread_only_partial_retry_rechecks_hailing_without_holding_it(self):
+        app = self.fixture.app
+        app.begin_gateway_recovery("initial recovery")
+        digest = self.accept(self.preview())
+        with mock.patch.object(adoption, "_record_journal_event", side_effect=RuntimeError("interrupted")):
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                self.adopt("apply", *digest)
+        after_discord_commit = self.snapshot()
+        self.assertEqual(len(after_discord_commit["ownership_events"]), 1)
+        self.assertEqual(self.adopt("status", *digest)["state"], "applying")
+        self.assertIsNone(self.monitor.custody_adoption_hold("hailing_session", SESSION))
+        self.assertIsNone(self.monitor.custody_adoption_hold("temporal_timer", self.fixture.due_timer))
+        with contextlib.closing(self.fixture.app.database(create=False)) as db:
+            self.assertEqual(self.fixture.app._custody_adoption_hold(db, THREAD)["state"], "applying")
+        changed = self.monitor.config()
+        changed["targets"][0]["enrollment_process"] = self.new_pin
+        hf.atomic_json(self.config_path, changed)
+        with self.assertRaisesRegex(ValueError, "Hailing Frequencies.*changed"):
+            self.adopt("apply", *digest)
+        self.assertEqual(self.snapshot(), after_discord_commit)
+        hf.atomic_json(self.config_path, self.config)
+        api = mock.create_autospec(dw.Discord, instance=True)
+        api.deferred_until.return_value = 0
+        api.get.side_effect = AssertionError("held thread must not poll")
+        with mock.patch.object(app, "read_credentials",
+                               return_value=({"closed_tag": None, "user_id": "500"}, api)):
+            app._rest_recovery_turn(only_thread=THREAD)
+        after_worker = self.snapshot()
+        self.assertNotEqual(after_worker["gateway_recovery"], after_discord_commit["gateway_recovery"])
+        with contextlib.closing(self.monitor.database()) as db, db:
+            db.execute("INSERT INTO attempts VALUES(?,?,?,?,?)",
+                       (SESSION, "new-fixture-message", "prompt", self.fixture.now, "submitted"))
+        history = self.hailing_history()
+        self.assertEqual(self.adopt("apply", *digest)["state"], "complete")
+        hf.atomic_json(self.config_path, changed)
+        self.assertTrue(self.adopt("apply", *digest)["idempotent"])
+        self.assertEqual(self.snapshot(), after_worker)
+        self.assertEqual(self.hailing_history(), history)
+        with contextlib.closing(adoption._ro(self.paths[1])) as db:
+            self.assertEqual(db.execute("SELECT resource_kind,resource_id FROM custody_adoption_events "
+                                        "WHERE operation_id=?", (OPERATION,)).fetchall(),
+                             [("discord_thread", THREAD)])
+        with contextlib.closing(self.fixture.app.database(create=False)) as db:
+            self.assertIsNone(self.fixture.app._custody_adoption_hold(db, THREAD))
 
 
 class ClaudeMovedCustodyRefreshTests(ClaudeCustodyRefreshFixture):

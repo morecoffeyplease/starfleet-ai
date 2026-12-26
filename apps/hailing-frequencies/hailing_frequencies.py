@@ -953,11 +953,15 @@ class Monitor:
         require(value.get("coordinator") is None or value["coordinator"] in sessions, "Coordinator is not enrolled")
         return value
 
-    def database(self):
+    def _open_receipt_database(self):
         path = self.directory / "receipts.sqlite3"
         require(not path.is_symlink(), "Refusing symlink database")
         db = sqlite3.connect(path)
         db.execute("PRAGMA synchronous=FULL")
+        return db
+
+    def database(self):
+        db = self._open_receipt_database()
         db.execute("CREATE TABLE IF NOT EXISTS attempts (session TEXT, message TEXT, kind TEXT, at REAL, outcome TEXT, PRIMARY KEY(session,message,kind))")
         db.execute("CREATE TABLE IF NOT EXISTS batches (token TEXT PRIMARY KEY, session TEXT, at REAL, outcome TEXT, detail TEXT)")
         db.execute("""CREATE TABLE IF NOT EXISTS codex_busy_turns (
@@ -965,6 +969,19 @@ class Monitor:
             started_at REAL NOT NULL, turn TEXT NOT NULL, first_seen REAL NOT NULL)""")
         db.execute("CREATE TABLE IF NOT EXISTS acknowledgements (session TEXT, message TEXT, at REAL, evidence TEXT, PRIMARY KEY(session,message))")
         db.execute("CREATE TABLE IF NOT EXISTS attention_intents (session TEXT, started_at REAL, event_key TEXT, body_sha256 TEXT, outcome TEXT, attempted INTEGER, at REAL, detail TEXT, PRIMARY KEY(session,started_at,event_key))")
+        self._init_custody_adoption_journal(db)
+        db.commit()
+        return db
+
+    def custody_adoption_database(self):
+        """Open the central journal without initializing Hailing receipt tables."""
+        db = self._open_receipt_database()
+        self._init_custody_adoption_journal(db)
+        db.commit()
+        return db
+
+    @staticmethod
+    def _init_custody_adoption_journal(db):
         db.execute("CREATE TABLE IF NOT EXISTS custody_adoption_operations (operation_id TEXT PRIMARY KEY, plan_json TEXT NOT NULL, plan_digest TEXT NOT NULL, approval_reference TEXT NOT NULL, state TEXT NOT NULL, accepted_owner_json TEXT, accepted_at REAL, apply_started_at REAL, last_error TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS custody_adoption_holds (operation_id TEXT NOT NULL, resource_kind TEXT NOT NULL, resource_id TEXT NOT NULL, plan_digest TEXT NOT NULL, PRIMARY KEY(operation_id,resource_kind,resource_id))")
         db.execute("CREATE TABLE IF NOT EXISTS custody_adoption_events (operation_id TEXT NOT NULL, resource_kind TEXT NOT NULL, resource_id TEXT NOT NULL, plan_digest TEXT NOT NULL, old_owner_digest TEXT NOT NULL, new_owner_digest TEXT NOT NULL, before_digest TEXT NOT NULL, after_preserved_digest TEXT NOT NULL, committed_at REAL NOT NULL, PRIMARY KEY(operation_id,resource_kind,resource_id))")
@@ -972,8 +989,6 @@ class Monitor:
                    "session TEXT NOT NULL, message_id TEXT NOT NULL, payload_json TEXT NOT NULL, "
                    "PRIMARY KEY(operation_id,message_id))")
         db.execute("CREATE INDEX IF NOT EXISTS custody_adoption_inbox_session ON custody_adoption_inbox(session)")
-        db.commit()
-        return db
 
     def custody_adoption_hold(self, resource_kind, resource_id):
         """Return an active explicit-adoption hold without creating local state."""

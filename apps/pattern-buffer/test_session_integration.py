@@ -214,12 +214,41 @@ print(json.dumps({"event_key":sys.argv[-1],"outcome":"submitted","attempted":Tru
 ''')
         launcher.chmod(0o700)
         path.unlink()
+
+        fixture_cli = """
+import sys
+from pathlib import Path
+
+script_dir = sys.argv.pop(1)
+sys.path.insert(0, script_dir)
+sys.argv[0] = str(Path(script_dir) / "pattern_buffer.py")
+import pattern_buffer
+
+checkpoint_module = pattern_buffer.checkpoints()
+checkpoint_module.ATTENTION_TIMEOUT_SECONDS = 60
+pattern_buffer.checkpoints = lambda: checkpoint_module
+pattern_buffer.main()
+"""
+
+        def alarm_hook(event):
+            result = subprocess.run(
+                [sys.executable, "-c", fixture_cli, str(SCRIPT.parent), "--cwd", str(self.root),
+                 "hook", "--harness", "codex"],
+                env=self.env, capture_output=True, text=True,
+                input=json.dumps({"hook_event_name": event, "source": "compact", "cwd": str(self.root),
+                                  "session_id": self.session}),
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+
         for event in ("SessionStart", "PostToolUse", "UserPromptSubmit"):
-            alarm = self.hook(event=event)
+            alarm = alarm_hook(event)
             self.assertIn("STOP:", alarm)
             self.assertIn(str(path), alarm)
             self.assertNotIn("DEFAULT_MISSION", alarm)
-        self.assertEqual(len((self.home / "attention.jsonl").read_text().splitlines()), 1)
+        capture = self.home / "attention.jsonl"
+        self.assertTrue(capture.is_file(), "Hailing fixture did not write its capture before the bounded hook deadline")
+        self.assertEqual(len(capture.read_text().splitlines()), 1)
         path.write_text(text)
         self.assertIn("ALPHA_MISSION", self.hook())
         report = json.loads(self.cli("reliability", "--since", "7d", "--json").stdout)

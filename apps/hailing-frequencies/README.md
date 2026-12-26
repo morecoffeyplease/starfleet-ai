@@ -232,7 +232,8 @@ The adopted enrollment retains its cutoff and uses only the verified current pan
 It records an old-to-current assignment without claiming historical process continuity, and keeps the original cutoff and private receipt history.
 The current native owner must accept the exact immutable plan through the existing exact CMUX binding.
 Its approval reference is a cooperative audit note, not authenticated proof.
-While an adoption is partial, Hailing Frequencies holds the selected session's prompts, inbox acknowledgment, enrollment changes, and timer mutations until that same operation completes.
+While an adoption of a Hailing registration is partial, Hailing Frequencies holds the selected session's prompts, inbox acknowledgment, enrollment changes, and timer mutations until that same operation completes.
+Discord Watch's [thread-only mode](../discord-watch/guide.md#adopt-one-stale-claude-thread-when-hailing-is-already-current) uses an already current Claude registration as a read-only precondition and holds only the selected Discord thread during a partial apply.
 Ordinary enrollment remains strict and does not become an adoption path.
 See the [Discord Watch adoption guide](../discord-watch/guide.md#explicit-current-generation-custody-adoption) for the bounded workflow and its limits.
 

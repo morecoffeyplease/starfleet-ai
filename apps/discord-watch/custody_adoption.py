@@ -21,6 +21,7 @@ except ModuleNotFoundError:
 import temporal_beacon
 
 MAX_ADOPTION_RESOURCES = 24
+THREAD_ONLY_OPERATION = "discord_thread_only_custody_adoption"
 
 
 def require(condition, message):
@@ -92,7 +93,7 @@ def _verify_unique_projection(cmux, target):
     hf.verify_unique_projection(cmux, target)
 
 
-def _hook_current(app, old_target, from_surface=None, from_workspace=None):
+def _hook_current(app, old_target, from_surface=None, from_workspace=None, *, thread_only=False):
     harness = app._launch_kind()
     require(harness == old_target["harness"], "Current harness differs from the registered owner")
     env_key = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID",
@@ -120,8 +121,11 @@ def _hook_current(app, old_target, from_surface=None, from_workspace=None):
         raise ValueError("Current native hook store is invalid") from None
     records = store.get("sessions") if isinstance(store, dict) else None
     require(isinstance(records, dict), "Current native hook session records are unavailable")
-    record = next((value for key, value in records.items()
-                   if (key == session if harness == "opencode" else str(key).upper() == session)), None)
+    matching_records = [value for key, value in records.items()
+                        if (key == session if harness == "opencode" else key.upper() == session)]
+    if thread_only:
+        require(len(matching_records) == 1, "Exact Claude native hook session is absent or ambiguous")
+    record = next(iter(matching_records), None)
     require(isinstance(record, dict), "Exact current native session is absent from its hook store")
     hook_surface = record.get("surfaceId")
     hook_workspace = record.get("workspaceId")
@@ -139,8 +143,13 @@ def _hook_current(app, old_target, from_surface=None, from_workspace=None):
     started_at = record.get("startedAt")
     require(type(started_at) in (int, float) and math.isfinite(started_at) and started_at >= 0,
             "Current native generation is unavailable")
-    require(from_workspace is not None or started_at != old_target["started_at"],
-            "Current owner still matches the enrolled generation; use the ordinary exact-owner path")
+    if thread_only:
+        require(started_at == old_target["started_at"],
+                "Hailing Frequencies must already match the live Claude generation")
+    else:
+        require(from_workspace is not None or started_at != old_target["started_at"],
+                "Current owner still matches the enrolled generation; use the ordinary exact-owner path. "
+                "For one stale Discord thread on a current Claude binding, see --thread-only.")
     cwd = record.get("cwd") or record.get("workingDirectory")
     require(isinstance(cwd, str) and cwd, "Current canonical worktree is unavailable")
     try:
@@ -158,20 +167,20 @@ def _hook_current(app, old_target, from_surface=None, from_workspace=None):
         cmux.binding(target, require_codex_caller=True)
     else:
         cmux.binding(target)
-        if from_workspace is not None:
+        if from_workspace is not None or thread_only:
             from claude_inbox_wake import _require_native_caller
 
             _require_native_caller(record, records)
     if from_surface is not None:
         _require_missing_pane(cmux, from_surface)
-    if from_surface is not None or from_workspace is not None:
+    if from_surface is not None or from_workspace is not None or thread_only:
         _verify_unique_projection(cmux, target)
     temporal_beacon.TemporalBeacon(hf.Monitor(app.hailing_state, cmux=cmux))._verify_expected_worktree(
         target, worktree)
     return target, worktree
 
 
-def _find_target(app, from_surface=None, from_workspace=None):
+def _find_target(app, from_surface=None, from_workspace=None, *, thread_only=False):
     config_path = app.hailing_state / "config.json"
     _private_file(config_path, "Hailing Frequencies config")
     try:
@@ -182,6 +191,7 @@ def _find_target(app, from_surface=None, from_workspace=None):
     monitor = hf.Monitor(app.hailing_state, cmux=app.cmux_factory())
     monitor.config(config)
     harness = app._launch_kind()
+    require(not thread_only or harness == "claude", "Thread-only adoption requires the exact native Claude owner")
     env_key = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID",
                "opencode": "OPENCODE_SESSION_ID"}[harness]
     raw_session = os.environ.get(env_key)
@@ -199,7 +209,7 @@ def _find_target(app, from_surface=None, from_workspace=None):
                         for target in config["targets"]),
                 "The receiving pane already has a different Hailing Frequencies registration")
     old_target = app.binding_snapshot(hailing_target)
-    current_target, worktree = _hook_current(app, old_target, from_surface, from_workspace)
+    current_target, worktree = _hook_current(app, old_target, from_surface, from_workspace, thread_only=thread_only)
     return config_path, config_bytes, config, hailing_target, old_target, current_target, worktree
 
 
@@ -229,7 +239,7 @@ def _counts(rows, key):
     return result
 
 
-def _dw_snapshot(db, thread_id, schema_version):
+def _dw_snapshot(db, thread_id, schema_version, *, include_gateway_recovery=True):
     thread_rows = _rows(db, "threads", "thread_id=?", (thread_id,))
     require(len(thread_rows) == 1, f"Discord Watch thread {thread_id} is not registered")
     group_ids = [row["id"] for row in _rows(db, "delivery_groups", "thread_id=?", (thread_id,))]
@@ -241,7 +251,9 @@ def _dw_snapshot(db, thread_id, schema_version):
     attempt_rows = (_rows(db, "delivery_group_attempts", groups_sql, tuple(group_ids), "id")
                     if group_ids else [])
     event_rows = _rows(db, "ownership_events", "thread_id=?", (thread_id,), "owner_generation,id")
-    recovery_rows = _rows(db, "gateway_recovery_work", "thread_id=?", (thread_id,), "epoch,owner_generation")
+    # The running worker can update recovery coverage even while a thread is held.
+    recovery_rows = (_rows(db, "gateway_recovery_work", "thread_id=?", (thread_id,), "epoch,owner_generation")
+                     if include_gateway_recovery else [])
     thread = thread_rows[0]
     if schema_version == 2:
         # Successful empty polls refresh these clocks without changing custody state.
@@ -294,14 +306,9 @@ def _recovered_inbox_messages(monitor, previous, current):
     return monitor.source_messages(previous, visible)
 
 
-def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, from_surface=None,
-                from_workspace=None, inbox_payloads=None, *, schema_version=None):
-    if schema_version is None:
-        schema_version = 2 if thread_ids else 1
-    config_path, config_bytes, config, hailing_target, old_target, current_target, worktree = _find_target(
-        app, from_surface, from_workspace)
+def _build_hailing_plan(app, config_bytes, config, hailing_target, old_target, current_target,
+                        from_workspace, inbox_payloads):
     hailing_db_path = app.hailing_state / "receipts.sqlite3"
-    watch_db_path = app.directory / "discord-watch.sqlite3"
     require(hailing_db_path.is_file() and not hailing_db_path.is_symlink(),
             "Hailing Frequencies state database is unavailable")
     with contextlib.closing(_ro(hailing_db_path)) as hailing_db:
@@ -346,6 +353,39 @@ def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, fr
         hailing_summary["recoverable_inbox_messages"] = len(hailing["recovered_inbox_sources"])
         if inbox_payloads is not None:
             inbox_payloads.extend(carried)
+    return hailing
+
+
+def _thread_only_old_owner(snapshot, stored_owner, current_target):
+    thread = snapshot["thread"]
+    require(thread["is_open"] == 1 and thread["remote_closed"] == 0,
+            "Thread-only adoption requires an open Discord Watch thread")
+    require(isinstance(stored_owner, dict) and
+            {**stored_owner, "started_at": current_target["started_at"]} == current_target,
+            "Discord Watch thread is outside the exact current Claude binding and transport")
+    started_at = stored_owner.get("started_at")
+    require(type(started_at) in (int, float) and 0 <= started_at < current_target["started_at"],
+            "Discord Watch hook start must be strictly older than the live Claude generation")
+    require(not any(row["group_id"] is None and row["state"] != "received" and
+                    (row["groupable"] != 1 or row["state"] != "pending" or row["wake_attempts"] != 0)
+                    for row in snapshot["messages"]),
+            "Discord Watch thread has legacy delivery evidence that must be reconciled before adoption")
+    return stored_owner
+
+
+def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, from_surface=None,
+                from_workspace=None, inbox_payloads=None, *, schema_version=None, thread_only=False):
+    if thread_only:
+        require(len(thread_ids) == 1 and not timer_ids and from_surface is None and from_workspace is None,
+                "Thread-only adoption requires exactly one Discord thread and excludes timer and move flags")
+    if schema_version is None:
+        schema_version = 2 if thread_ids else 1
+    _, config_bytes, config, hailing_target, old_target, current_target, worktree = _find_target(
+        app, from_surface, from_workspace, thread_only=thread_only)
+    if not thread_only:
+        hailing = _build_hailing_plan(app, config_bytes, config, hailing_target, old_target, current_target,
+                                      from_workspace, inbox_payloads)
+    watch_db_path = app.directory / "discord-watch.sqlite3"
     threads = []
     if thread_ids:
         require(watch_db_path.is_file() and not watch_db_path.is_symlink(),
@@ -353,13 +393,20 @@ def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, fr
         with contextlib.closing(_ro(watch_db_path)) as watch_db:
             required = {"threads", "messages", "delivery_groups", "delivery_group_members",
                         "delivery_group_attempts", "ownership_events", "gateway_recovery_work"}
+            if thread_only:
+                required.add("custody_adoption_holds")
+                watch_db.execute("BEGIN")
             require(required.issubset(_tables(watch_db)), "Discord Watch state schema is incomplete")
             for thread_id in thread_ids:
-                snapshot = _dw_snapshot(watch_db, thread_id, schema_version)
+                snapshot = _dw_snapshot(watch_db, thread_id, schema_version,
+                                        include_gateway_recovery=not thread_only)
                 thread = snapshot["thread"]
                 stored_owner = json.loads(thread["owner_json"])
-                require(stored_owner == old_target,
-                        f"Discord Watch thread {thread_id} is not owned by the exact old generation")
+                if thread_only:
+                    old_target = _thread_only_old_owner(snapshot, stored_owner, current_target)
+                else:
+                    require(stored_owner == old_target,
+                            f"Discord Watch thread {thread_id} is not owned by the exact old generation")
                 threads.append({"thread_id": thread_id, "before_digest": _digest(snapshot),
                                 "after_preserved_digest": _dw_preserved_digest(snapshot),
                                 "old_generation": thread["owner_generation"],
@@ -378,7 +425,7 @@ def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, fr
                                                                     for row in snapshot["groups"])}})
     timers = []
     if timer_ids:
-        with contextlib.closing(_ro(hailing_db_path)) as timer_db:
+        with contextlib.closing(_ro(app.hailing_state / "receipts.sqlite3")) as timer_db:
             require({"timers", "timer_occurrences"}.issubset(_tables(timer_db)),
                     "Temporal Beacon state schema is incomplete")
             for timer_id in timer_ids:
@@ -420,8 +467,16 @@ def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, fr
             old_worktree = str(Path(old_target["worktree_directory"]).expanduser().resolve(strict=True))
         except (OSError, RuntimeError):
             raise ValueError("Stored OpenCode owner worktree is unavailable") from None
+    discord_preserved = "Discord messages, attachments, cursors, catch-up, groups and attempts"
+    if thread_only:
+        preserved = [discord_preserved]
+        hailing_plan = {"hailing_precondition_digest": _digest(hailing_target)}
+    else:
+        preserved = ["original Hailing Frequencies cutoff and receipt history", discord_preserved,
+                     "Temporal timer and occurrence identifiers, cadence, continuation, deadlines and status"]
+        hailing_plan = {"hailing": hailing}
     return {"schema_version": schema_version, "operation_id": operation_id,
-            "operation": "explicit_current_generation_custody_adoption",
+            "operation": THREAD_ONLY_OPERATION if thread_only else "explicit_current_generation_custody_adoption",
             "continuity": "not_established",
             "approval_reference": approval_reference,
             **({"from_surface": from_surface} if from_surface is not None else {}),
@@ -429,10 +484,8 @@ def _build_plan(app, operation_id, thread_ids, timer_ids, approval_reference, fr
             "old_owner": old_target, "current_owner": current_target,
             "old_owner_tuple": _target_tuple(old_target, old_worktree),
             "current_owner_tuple": _target_tuple(current_target, worktree),
-            "hailing": hailing, "discord_threads": threads, "temporal_timers": timers,
-            "preserved": ["original Hailing Frequencies cutoff and receipt history",
-                          "Discord messages, attachments, cursors, catch-up, groups and attempts",
-                          "Temporal timer and occurrence identifiers, cadence, continuation, deadlines and status"],
+            **hailing_plan, "discord_threads": threads, "temporal_timers": timers,
+            "preserved": preserved,
             "limitations": [("old and current attachments are distinct custody bindings" if from_workspace
                              else "old and current generations are distinct custody identities"),
                             "historical process continuity is unavailable and is not claimed",
@@ -484,8 +537,13 @@ def _check_digest(expected, supplied):
 
 
 def _owner_acceptance(app, plan):
-    current_target, worktree = _hook_current(app, plan["old_owner"], plan.get("from_surface"),
-                                            plan.get("from_workspace"))
+    if plan["operation"] == THREAD_ONLY_OPERATION:
+        _, _, _, hailing_target, _, current_target, worktree = _find_target(app, thread_only=True)
+        require(_digest(hailing_target) == plan["hailing_precondition_digest"],
+                "Hailing Frequencies registration changed after the thread-only adoption plan")
+    else:
+        current_target, worktree = _hook_current(app, plan["old_owner"], plan.get("from_surface"),
+                                                plan.get("from_workspace"))
     require(current_target == plan["current_owner"] and worktree == plan["current_owner_tuple"]["worktree"],
             "Current receiving owner differs from the immutable adoption plan")
     return {"owner": current_target, "worktree": worktree,
@@ -499,8 +557,7 @@ def _assert_accepted_owner(app, plan, accepted_owner):
 
 
 def _record_operation(app, plan, plan_digest, approval_reference, inbox_payloads):
-    monitor = hf.Monitor(app.hailing_state)
-    with contextlib.closing(monitor.database()) as db:
+    with contextlib.closing(_operation_db(app, plan)) as db:
         db.execute("BEGIN IMMEDIATE")
         existing = db.execute("SELECT plan_json,plan_digest,approval_reference,state "
                               "FROM custody_adoption_operations WHERE operation_id=?",
@@ -515,10 +572,11 @@ def _record_operation(app, plan, plan_digest, approval_reference, inbox_payloads
                        "approval_reference,state,created_at,updated_at) VALUES(?,?,?,?,'prepared',?,?)",
                        (plan["operation_id"], _canonical(plan), plan_digest,
                         approval_reference, now, now))
-        db.executemany("INSERT OR IGNORE INTO custody_adoption_inbox(operation_id,session,message_id,payload_json) "
-                       "VALUES (?,?,?,?)", [(plan["operation_id"], plan["old_owner"]["session"],
-                                             hf.identity(message["id"]), _canonical(message))
-                                            for message in inbox_payloads])
+        if inbox_payloads:
+            db.executemany("INSERT OR IGNORE INTO custody_adoption_inbox(operation_id,session,message_id,payload_json) "
+                           "VALUES (?,?,?,?)", [(plan["operation_id"], plan["old_owner"]["session"],
+                                                 hf.identity(message["id"]), _canonical(message))
+                                                for message in inbox_payloads])
         db.commit()
 
 
@@ -535,7 +593,7 @@ def _accept_operation(app, operation_id, plan_digest):
                 "state": "accepted", "idempotent": True,
                 "continuity": "not_established"}
     now = time.time()
-    with contextlib.closing(hf.Monitor(app.hailing_state).database()) as db:
+    with contextlib.closing(_operation_db(app, plan)) as db:
         db.execute("BEGIN IMMEDIATE")
         updated = db.execute("UPDATE custody_adoption_operations SET state='accepted',"
                              "accepted_owner_json=?,accepted_at=?,updated_at=? WHERE operation_id=? "
@@ -576,8 +634,30 @@ def _operation_locks(app, plan):
             stream.close()
 
 
-def _operation_db(app):
-    return hf.Monitor(app.hailing_state).database()
+def _operation_db(app, plan):
+    monitor = hf.Monitor(app.hailing_state)
+    if plan["operation"] == THREAD_ONLY_OPERATION:
+        return monitor.custody_adoption_database()
+    return monitor.database()
+
+
+def _discord_operation_db(app, plan):
+    if plan["operation"] != THREAD_ONLY_OPERATION:
+        return app.database(create=False)
+    # Limit the write connection to the planned rows. Normal opens can migrate other threads.
+    path = _private_file(app.directory / "discord-watch.sqlite3", "Discord Watch database")
+    db = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=10)
+    db.execute("PRAGMA synchronous=FULL")
+    db.execute("PRAGMA foreign_keys=ON")
+    return db
+
+
+def _operation_resources(plan):
+    resources = [("discord_thread", item["thread_id"]) for item in plan["discord_threads"]]
+    resources.extend(("temporal_timer", item["timer_id"]) for item in plan["temporal_timers"])
+    if plan["operation"] != THREAD_ONLY_OPERATION:
+        resources.insert(0, ("hailing_session", plan["old_owner"]["session"]))
+    return resources
 
 
 def _central_hold_conflicts(journal, kind, resource_id, operation_id, digest):
@@ -592,23 +672,24 @@ def _central_hold_conflicts(journal, kind, resource_id, operation_id, digest):
 
 def _ensure_operation_holds(app, plan, digest):
     with contextlib.ExitStack() as stack:
-        journal = stack.enter_context(contextlib.closing(_operation_db(app)))
+        journal = stack.enter_context(contextlib.closing(_operation_db(app, plan)))
         journal.execute("BEGIN IMMEDIATE")
         row = journal.execute("SELECT plan_digest,state FROM custody_adoption_operations "
                               "WHERE operation_id=?", (plan["operation_id"],)).fetchone()
         require(row == (digest, "accepted") or row == (digest, "applying"),
                 "Operation is not accepted for apply")
-        resources = [("hailing_session", plan["old_owner"]["session"])]
-        resources.extend(("discord_thread", item["thread_id"]) for item in plan["discord_threads"])
-        resources.extend(("temporal_timer", item["timer_id"]) for item in plan["temporal_timers"])
-        for kind, resource_id in resources:
+        resources = _operation_resources(plan)
+        checked_resources = resources
+        if plan["operation"] == THREAD_ONLY_OPERATION:
+            checked_resources = [("hailing_session", plan["current_owner"]["session"]), *resources]
+        for kind, resource_id in checked_resources:
             require(not _central_hold_conflicts(journal, kind, resource_id,
                                                 plan["operation_id"], digest),
                     f"A {kind} resource has a competing custody hold")
         dw = None
         stale_local_holds = []
         if plan["discord_threads"]:
-            dw = stack.enter_context(contextlib.closing(app.database(create=False)))
+            dw = stack.enter_context(contextlib.closing(_discord_operation_db(app, plan)))
             dw.execute("BEGIN IMMEDIATE")
             for thread in plan["discord_threads"]:
                 existing = dw.execute("SELECT operation_id,plan_digest FROM custody_adoption_holds "
@@ -648,7 +729,7 @@ def _event_matches(row, plan, resource, kind):
 
 
 def _record_journal_event(app, plan, digest, kind, resource_id, resource):
-    with contextlib.closing(_operation_db(app)) as journal:
+    with contextlib.closing(_operation_db(app, plan)) as journal:
         journal.execute("BEGIN IMMEDIATE")
         existing = journal.execute("SELECT operation_id,plan_digest,old_owner_digest,new_owner_digest,"
                                     "before_digest,after_preserved_digest FROM custody_adoption_events "
@@ -706,7 +787,7 @@ def _apply_hailing(app, plan, digest, accepted_owner):
     after_digest = _hailing_projection(app.binding_snapshot(current_target), history)
     require(after_digest == plan["hailing"]["after_preserved_digest"],
             "Hailing Frequencies preserved-state digest differs from the plan")
-    with contextlib.closing(_operation_db(app)) as journal:
+    with contextlib.closing(_operation_db(app, plan)) as journal:
         journal.execute("BEGIN IMMEDIATE")
         existing = journal.execute("SELECT operation_id,plan_digest,old_owner_digest,new_owner_digest,"
                                     "before_digest,after_preserved_digest FROM custody_adoption_events "
@@ -731,7 +812,7 @@ def _apply_hailing(app, plan, digest, accepted_owner):
 
 def _apply_discord(app, plan, digest, resource, accepted_owner):
     _assert_accepted_owner(app, plan, accepted_owner)
-    with contextlib.closing(app.database(create=False)) as db:
+    with contextlib.closing(_discord_operation_db(app, plan)) as db:
         db.execute("BEGIN IMMEDIATE")
         if "from_workspace" in plan:
             event_type = "custody_adoption_cross_workspace"
@@ -743,7 +824,9 @@ def _apply_discord(app, plan, digest, resource, accepted_owner):
                               "before_digest,after_preserved_digest,event_type FROM ownership_events "
                               "WHERE operation_id=? AND thread_id=?",
                               (plan["operation_id"], resource["thread_id"])).fetchone()
-        current = _dw_snapshot(db, resource["thread_id"], plan["schema_version"])
+        include_gateway_recovery = plan["operation"] != THREAD_ONLY_OPERATION
+        current = _dw_snapshot(db, resource["thread_id"], plan["schema_version"],
+                               include_gateway_recovery=include_gateway_recovery)
         thread = current["thread"]
         expected_new_generation = resource["old_generation"] + 1
         if existing:
@@ -782,7 +865,8 @@ def _apply_discord(app, plan, digest, resource, accepted_owner):
                         resource["before_digest"], resource["after_preserved_digest"],
                         plan["old_owner_tuple"]["worktree"], plan["current_owner_tuple"]["worktree"],
                         "not_established"))
-            after = _dw_snapshot(db, resource["thread_id"], plan["schema_version"])
+            after = _dw_snapshot(db, resource["thread_id"], plan["schema_version"],
+                                 include_gateway_recovery=include_gateway_recovery)
             require(_dw_preserved_digest(after, plan["operation_id"]) == resource["after_preserved_digest"],
                     "Discord Watch adoption changed preserved messages, cursors, groups or attempts")
             db.commit()
@@ -791,7 +875,7 @@ def _apply_discord(app, plan, digest, resource, accepted_owner):
 
 def _apply_timer(app, plan, digest, resource, accepted_owner):
     _assert_accepted_owner(app, plan, accepted_owner)
-    with contextlib.closing(_operation_db(app)) as db:
+    with contextlib.closing(_operation_db(app, plan)) as db:
         db.execute("BEGIN IMMEDIATE")
         existing = db.execute("SELECT operation_id,plan_digest,old_owner_digest,new_owner_digest,"
                               "before_digest,after_preserved_digest FROM custody_adoption_events "
@@ -838,48 +922,51 @@ def _apply_operation(app, operation_id, plan_digest):
     _check_digest(digest, plan_digest)
     require(state in ("accepted", "applying", "complete"),
             "Current-owner acceptance is required before apply")
+    thread_only = plan["operation"] == THREAD_ONLY_OPERATION
+    completed = {"operation_id": operation_id, "plan_digest": digest,
+                 "state": "complete", "idempotent": True, "continuity": "not_established"}
     if state == "complete":
-        return {"operation_id": operation_id, "plan_digest": digest,
-                "state": "complete", "idempotent": True,
-                "continuity": "not_established"}
+        return completed
     require(accepted_raw, "Current-owner acceptance record is missing")
     accepted_owner = json.loads(accepted_raw)
+
+    def require_unchanged_plan(message):
+        candidate = _build_plan(app, operation_id,
+                                [row["thread_id"] for row in plan["discord_threads"]],
+                                [row["timer_id"] for row in plan["temporal_timers"]],
+                                plan["approval_reference"], plan.get("from_surface"),
+                                plan.get("from_workspace"), schema_version=plan["schema_version"],
+                                thread_only=thread_only)
+        require(_digest(candidate) == digest, message)
+
     with _operation_locks(app, plan):
-        current_acceptance = _owner_acceptance(app, plan)
-        require(current_acceptance == accepted_owner,
-                "Current owner changed after accepting the adoption plan")
+        if thread_only:
+            _, current_digest, _, state, current_acceptance = _read_operation(app, operation_id)
+            require(current_digest == digest and current_acceptance == accepted_raw and
+                    state in ("accepted", "applying", "complete"),
+                    "Operation changed before acquiring custody locks")
+            if state == "complete":
+                return completed
+        _assert_accepted_owner(app, plan, accepted_owner)
         if state == "accepted":
-            candidate = _build_plan(app, operation_id,
-                                    [row["thread_id"] for row in plan["discord_threads"]],
-                                    [row["timer_id"] for row in plan["temporal_timers"]],
-                                    plan["approval_reference"], plan.get("from_surface"),
-                                    plan.get("from_workspace"), schema_version=plan["schema_version"])
-            require(_digest(candidate) == digest,
-                    "Selected state changed after acceptance; adoption was not started")
+            require_unchanged_plan("Selected state changed after acceptance; adoption was not started")
         _ensure_operation_holds(app, plan, digest)
         try:
             _assert_accepted_owner(app, plan, accepted_owner)
             if state == "accepted":
-                candidate = _build_plan(app, operation_id,
-                                        [row["thread_id"] for row in plan["discord_threads"]],
-                                        [row["timer_id"] for row in plan["temporal_timers"]],
-                                        plan["approval_reference"], plan.get("from_surface"),
-                                        plan.get("from_workspace"), schema_version=plan["schema_version"])
-                require(_digest(candidate) == digest,
-                        "Selected state changed before the first adoption commit")
-            _apply_hailing(app, plan, digest, accepted_owner)
+                require_unchanged_plan("Selected state changed before the first adoption commit")
+            if not thread_only:
+                _apply_hailing(app, plan, digest, accepted_owner)
             for resource in plan["discord_threads"]:
                 _apply_discord(app, plan, digest, resource, accepted_owner)
             for resource in plan["temporal_timers"]:
                 _apply_timer(app, plan, digest, resource, accepted_owner)
-            with contextlib.closing(_operation_db(app)) as db:
+            with contextlib.closing(_operation_db(app, plan)) as db:
                 db.execute("BEGIN IMMEDIATE")
                 now = time.time()
                 events = db.execute("SELECT resource_kind,resource_id,plan_digest FROM custody_adoption_events "
                                     "WHERE operation_id=?", (operation_id,)).fetchall()
-                expected = {("hailing_session", plan["old_owner"]["session"])}
-                expected.update(("discord_thread", row["thread_id"]) for row in plan["discord_threads"])
-                expected.update(("temporal_timer", row["timer_id"]) for row in plan["temporal_timers"])
+                expected = set(_operation_resources(plan))
                 require({(kind, resource_id) for kind, resource_id, _ in events} == expected and
                         all(row[2] == digest for row in events),
                         "Adoption component event set is incomplete or inconsistent")
@@ -888,12 +975,12 @@ def _apply_operation(app, operation_id, plan_digest):
                            (now, operation_id, digest))
                 db.commit()
             if plan["discord_threads"]:
-                with contextlib.closing(app.database(create=False)) as dw:
+                with contextlib.closing(_discord_operation_db(app, plan)) as dw:
                     dw.execute("DELETE FROM custody_adoption_holds WHERE operation_id=? AND plan_digest=?",
                                (operation_id, digest))
                     dw.commit()
         except BaseException as error:
-            with contextlib.closing(_operation_db(app)) as db:
+            with contextlib.closing(_operation_db(app, plan)) as db:
                 db.execute("UPDATE custody_adoption_operations SET last_error=?,updated_at=? "
                            "WHERE operation_id=? AND plan_digest=? AND state='applying'",
                            (str(error)[:500], time.time(), operation_id, digest))
@@ -901,47 +988,52 @@ def _apply_operation(app, operation_id, plan_digest):
             raise
     return {"operation_id": operation_id, "plan_digest": digest,
             "state": "complete", "continuity": "not_established",
+            **_operation_scope(plan)}
+
+
+def _operation_scope(plan):
+    session = plan["current_owner"]["session"]
+    if plan["operation"] == THREAD_ONLY_OPERATION:
+        hailing = {"hailing_precondition": {"session": session, "digest": plan["hailing_precondition_digest"]}}
+    else:
+        hailing = {"hailing_session": session}
+    return {**hailing,
             "discord_threads": [row["thread_id"] for row in plan["discord_threads"]],
-            "temporal_timers": [row["timer_id"] for row in plan["temporal_timers"]],
-            "hailing_session": plan["old_owner"]["session"]}
+            "temporal_timers": [row["timer_id"] for row in plan["temporal_timers"]]}
 
 
 def run(app, args):
-    if args.adoption_action == "preview":
+    if args.adoption_action in ("preview", "prepare"):
         operation_id, threads, timers, reference = _normalize_inputs(
             args.operation_id, args.thread, args.timer_id, args.approval_reference)
         from_surface = hf.identity(args.from_surface) if args.from_surface is not None else None
         from_workspace = hf.identity(args.from_workspace) if args.from_workspace is not None else None
-        plan = _build_plan(app, operation_id, threads, timers, reference, from_surface, from_workspace)
+        if args.adoption_action == "prepare":
+            require(args.plan_digest, "Exact preview plan digest is required")
+        inbox_payloads = [] if args.adoption_action == "prepare" else None
+        plan = _build_plan(app, operation_id, threads, timers, reference, from_surface, from_workspace,
+                           inbox_payloads, thread_only=args.thread_only)
         digest = _digest(plan)
+    if args.adoption_action == "preview":
+        hailing = plan.get("hailing")
         return {"operation_id": operation_id, "plan_digest": digest,
                 "state": "preview_only", "continuity": "not_established",
-                "scope": {"hailing_session": plan["old_owner"]["session"],
-                          "discord_threads": threads, "temporal_timers": timers},
+                "scope": _operation_scope(plan),
                 "old_owner_tuple": plan["old_owner_tuple"],
                 "current_owner_tuple": plan["current_owner_tuple"],
-                "resource_summaries": {"hailing": plan["hailing"]["summary"],
+                "resource_summaries": {**({"hailing": hailing["summary"]} if hailing else {}),
                                        "discord_threads": [row["summary"] for row in plan["discord_threads"]],
                                        "temporal_timers": [row["summary"] for row in plan["temporal_timers"]]},
-                "before_digests": {"hailing": plan["hailing"]["before_digest"],
+                "before_digests": {**({"hailing": hailing["before_digest"]} if hailing else {}),
                                    "discord_threads": [row["before_digest"] for row in plan["discord_threads"]],
                                    "temporal_timers": [row["before_digest"] for row in plan["temporal_timers"]]},
-                "preservation_digests": {"hailing": plan["hailing"]["after_preserved_digest"],
+                "preservation_digests": {**({"hailing": hailing["after_preserved_digest"]} if hailing else {}),
                                          "discord_threads": [row["after_preserved_digest"] for row in plan["discord_threads"]],
                                          "temporal_timers": [row["after_preserved_digest"] for row in plan["temporal_timers"]]},
                 "approval_reference_sha256": _file_digest(reference.encode("utf-8")),
                 "dry_run": True, "writes": False, "sends": False,
                 "limitations": plan["limitations"]}
     if args.adoption_action == "prepare":
-        operation_id, threads, timers, reference = _normalize_inputs(
-            args.operation_id, args.thread, args.timer_id, args.approval_reference)
-        require(args.plan_digest, "Exact preview plan digest is required")
-        from_surface = hf.identity(args.from_surface) if args.from_surface is not None else None
-        from_workspace = hf.identity(args.from_workspace) if args.from_workspace is not None else None
-        inbox_payloads = []
-        plan = _build_plan(app, operation_id, threads, timers, reference, from_surface, from_workspace,
-                           inbox_payloads)
-        digest = _digest(plan)
         _check_digest(digest, args.plan_digest)
         _record_operation(app, plan, digest, reference, inbox_payloads)
         return {"operation_id": operation_id, "plan_digest": digest,
@@ -957,8 +1049,6 @@ def run(app, args):
         return {"operation_id": args.operation_id, "plan_digest": digest,
                 "state": state, "accepted": bool(accepted),
                 "approval_reference_sha256": _file_digest(reference.encode("utf-8")),
-                "components": {"hailing_session": plan["old_owner"]["session"],
-                               "discord_threads": [row["thread_id"] for row in plan["discord_threads"]],
-                               "temporal_timers": [row["timer_id"] for row in plan["temporal_timers"]]},
+                "components": _operation_scope(plan),
                 "continuity": "not_established"}
     raise ValueError("Unknown custody adoption action")

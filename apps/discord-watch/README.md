@@ -149,6 +149,9 @@ Apply holds the Hailing session and selected obligations while it appends per-re
 Unselected threads and timers retain their old generation, so review all outstanding obligations before preparing the plan.
 The full workflow and interruption rules are in the [setup guide](guide.md#explicit-current-generation-custody-adoption).
 
+For one open thread with an older hook start and an already current Hailing enrollment for the exact same Claude session, pane, workspace, and transport, use [`--thread-only`](guide.md#adopt-one-stale-claude-thread-when-hailing-is-already-current) in preview and prepare.
+The Hailing registration serves as a read-only precondition, and only the selected Discord thread stays held if apply is interrupted.
+
 ## Commands
 
 Global path options go before the command:
