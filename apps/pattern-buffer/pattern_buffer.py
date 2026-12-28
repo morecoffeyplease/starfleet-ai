@@ -2942,7 +2942,7 @@ def clear_owned_idle_timers(root, helper):
     """Reconcile only this native owner's Pattern Buffer idle timers, including orphaned receipts."""
     launcher = Path.home() / ".local/bin/hailing-frequencies"
     command = [str(launcher), "temporal", "list"]
-    code, output, timeout, oversized = helper._bounded_attention_process(command, b"", output_limit=256 * 1024)
+    code, output, timeout, oversized = helper._bounded_attention_process(command, b"", output_limit=4 * 1024 * 1024)
     if code or timeout or oversized:
         raise ValueError("cannot confirm outgoing idle timers; inspect temporal-beacon list from this exact owner")
     report = json.loads(output)
