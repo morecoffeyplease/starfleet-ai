@@ -18,7 +18,7 @@ SCRIPT = Path(__file__).with_name("pattern_buffer.py")
 
 class IdleWarningTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(dir="/private/tmp")
+        self.temporary = tempfile.TemporaryDirectory(dir=Path(tempfile.gettempdir()).resolve())
         self.addCleanup(self.temporary.cleanup)
         self.home = Path(self.temporary.name)
         home_patch = mock.patch.object(Path, "home", return_value=self.home)
