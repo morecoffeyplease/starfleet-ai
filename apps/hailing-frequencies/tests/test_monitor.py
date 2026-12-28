@@ -1310,7 +1310,7 @@ class AttentionOnceTests(unittest.TestCase):
         self.assertEqual(self.intent("uncertain-event")[1:3], ("uncertain", 1))
 
 
-class BindingTests(unittest.TestCase):
+class BindingFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -1341,6 +1341,8 @@ class BindingTests(unittest.TestCase):
     def save(self):
         Path(self.temp.name, self.t["harness"] + "-hook-sessions.json").write_text(json.dumps(self.store))
 
+
+class BindingTests(BindingFixture):
     def test_generation_report_uses_enrollment_process_without_changing_state(self):
         record = self.store["sessions"][self.t["session"]]
         pin = {"pid": 23, "pidStartSeconds": 5, "pidStartMicroseconds": 6}
@@ -1847,6 +1849,173 @@ class BindingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "stopping"):
                 cmux.command("current")
             run.assert_not_called()
+
+
+class CoordinatorHandoffTests(BindingFixture):
+    def prepare(self, harness="codex"):
+        self.app = hf.Monitor(self.temp.name, self.cmux)
+        self.config_path = self.app.directory / "config.json"
+        self.outgoing = target("outgoing")
+        transport = hf.CODEX_QUEUE_TRANSPORT if harness == "codex" else hf.CLAUDE_QUEUE_TRANSPORT
+        self.t.update(harness=harness, delivery_transport=transport, cutoff=42)
+        self.current["items"][0]["agents"][0]["kind"] = harness
+        self.record = self.store["sessions"][self.t["session"]]
+        self.record.update(pid=23, pidStartSeconds=5, pidStartMicroseconds=6)
+        self.save()
+        (self.app.directory / f"{harness}-hook-sessions.json").chmod(0o600)
+        self.config = dict(version=1, targets=[self.outgoing, self.t], coordinator=self.outgoing["session"],
+                           remind_after=5, escalate_after=10, cooldown=15, interval=5, busy_escalation_after=120)
+        hf.atomic_json(self.config_path, self.config)
+        session_env = "CODEX_THREAD_ID" if harness == "codex" else "CLAUDE_CODE_SESSION_ID"
+        self.env = {"CMUX_AGENT_LAUNCH_KIND": harness, session_env: self.t["session"],
+                    "CMUX_SURFACE_ID": self.t["surface"], "CMUX_WORKSPACE_ID": self.t["workspace"]}
+        self.processes = {42: (23, b"bash", 5, 7), 23: (1, harness.encode(), 5, 6)}
+        self.queue_help = "Usage: codex queue --thread UUID --message TEXT"
+        self.queue_calls = []
+
+    def handoff(self):
+        def queue(args, **_kwargs):
+            self.assertEqual(args, ["codex", "queue", "--help"])
+            self.queue_calls.append(args)
+            return subprocess.CompletedProcess(args, 0, self.queue_help, "")
+
+        with (patch.object(hf, "Cmux", return_value=self.cmux),
+              patch.dict("os.environ", self.env),
+              patch("claude_inbox_wake._process_reader", return_value=self.processes.get),
+              patch.object(hf.os, "getppid", return_value=42),
+              patch.object(hf.subprocess, "run", side_effect=queue)):
+            return hf.main(["--state-dir", self.temp.name, "coordinator-handoff",
+                            "--from-session", self.outgoing["session"], "--session", self.t["session"]])
+
+    def test_codex_queue_handoff_preserves_state_without_a_saved_process_pin(self):
+        self.prepare()
+        self.assertNotIn("enrollment_process", self.t)
+        before_config = self.config_path.read_bytes()
+        cli = ["--state-dir", self.temp.name]
+        with patch.object(hf, "Cmux", return_value=self.cmux):
+            with self.assertRaisesRegex(ValueError, "Session enrollment differs"):
+                hf.main([*cli, "enroll", "--harness", "codex", "--session", self.t["session"],
+                         "--surface", self.t["surface"], "--label", self.t["label"], "--coordinator"])
+        self.assertEqual(self.config_path.read_bytes(), before_config)
+        self.guard.update(state="draft", blocks_typing=True)
+        with closing(self.app.database()) as db, db:
+            db.execute("INSERT INTO attempts VALUES (?,?,?,?,?)",
+                       (self.outgoing["session"], uid(), "reminder", 23, "submitted"))
+        (self.app.directory / "last-scan.json").write_text('{"mode":"observe"}')
+
+        def other_state():
+            return {path.name: path.read_bytes() for path in self.app.directory.iterdir()
+                    if path.name not in ("config.json", "monitor.lock")}
+
+        before = other_state()
+        expected = {**self.config, "coordinator": self.t["session"]}
+        self.assertEqual(self.handoff(), {"coordinator": self.t["session"], "changed": True})
+        self.assertEqual(self.app.config(), expected)
+        self.assertEqual(other_state(), before)
+        with patch.object(hf, "Cmux", return_value=self.cmux):
+            self.assertEqual(hf.main([*cli, "status"])["config"], expected)
+        self.assertEqual(len(self.queue_calls), 1)
+        self.assertFalse(any(call[0] == "paste" for call in self.calls))
+
+    def test_refuses_stale_pointer(self):
+        self.prepare()
+        another = target("other coordinator")
+        self.config["targets"].append(another)
+        for current in (another["session"], None):
+            with self.subTest(current=current):
+                self.config["coordinator"] = current
+                hf.atomic_json(self.config_path, self.config)
+                before = self.config_path.read_bytes()
+                with self.assertRaisesRegex(ValueError, "does not match the expected outgoing session"):
+                    self.handoff()
+                self.assertEqual(self.config_path.read_bytes(), before)
+
+    def test_refuses_wrong_codex_owner_and_stale_generation(self):
+        self.prepare()
+        before = self.config_path.read_bytes()
+        changes = (
+            (self.env, "CMUX_AGENT_LAUNCH_KIND", "claude", "exact native Codex"),
+            (self.env, "CODEX_THREAD_ID", uid(), "Caller CODEX_THREAD_ID"),
+            (self.env, "CMUX_SURFACE_ID", uid(), "Caller CMUX_SURFACE_ID"),
+            (self.env, "CMUX_WORKSPACE_ID", uid(), "Caller CMUX_WORKSPACE_ID"),
+            (self.processes, 42, (23, b"codex", 5, 7), "caller process differs"),
+            (self.record, "startedAt", 2, "Session generation changed"),
+        )
+        for mapping, key, value, error in changes:
+            with self.subTest(error=error), patch.dict(mapping, {key: value}):
+                self.save()
+                with self.assertRaisesRegex(ValueError, error):
+                    self.handoff()
+                self.assertEqual(self.config_path.read_bytes(), before)
+        self.assertFalse(self.queue_calls)
+
+    def test_refuses_unready_codex_queue(self):
+        self.prepare()
+        before = self.config_path.read_bytes()
+        with patch.dict(self.guard, {"waiting_on_human": True}):
+            with self.assertRaisesRegex(ValueError, "Human draft, approval, unknown input state"):
+                self.handoff()
+        self.queue_help = "Unsupported command"
+        with self.assertRaisesRegex(ValueError, "does not advertise the supported native queue"):
+            self.handoff()
+        self.assertEqual(self.config_path.read_bytes(), before)
+
+    def test_refuses_custody_holds_on_either_enrollment(self):
+        self.prepare()
+        before = self.config_path.read_bytes()
+        for role, owner in (("Outgoing", self.outgoing), ("Incoming", self.t)):
+            with self.subTest(role=role), closing(self.app.database()) as db:
+                operation_id = uid()
+                with db:
+                    db.execute("DELETE FROM custody_adoption_holds")
+                    db.execute("INSERT INTO custody_adoption_operations "
+                               "(operation_id,plan_json,plan_digest,approval_reference,state,created_at,updated_at) "
+                               "VALUES (?,'{}','digest','fixture','accepted',0,0)", (operation_id,))
+                    db.execute("INSERT INTO custody_adoption_holds VALUES (?,?,?,?)",
+                               (operation_id, "hailing_session", owner["session"], "digest"))
+                receipts = self.app.directory / "receipts.sqlite3"
+                before_receipts = receipts.read_bytes()
+                with self.assertRaisesRegex(ValueError, f"{role} coordinator is held"):
+                    self.handoff()
+                self.assertEqual(receipts.read_bytes(), before_receipts)
+                self.assertEqual(self.config_path.read_bytes(), before)
+
+    def test_retry_verifies_caller_without_rewriting_config(self):
+        self.prepare()
+        self.assertTrue(self.handoff()["changed"])
+        self.assertFalse((self.app.directory / "receipts.sqlite3").exists())
+        with patch.object(hf, "atomic_json", wraps=hf.atomic_json) as write:
+            self.assertEqual(self.handoff(), {"coordinator": self.t["session"], "changed": False})
+            self.processes[42] = (23, b"codex", 5, 7)
+            with self.assertRaisesRegex(ValueError, "caller process differs"):
+                self.handoff()
+            write.assert_not_called()
+
+    def test_requires_monitor_lock(self):
+        self.prepare()
+        before = self.config_path.read_bytes()
+        with self.app.locked():
+            with self.assertRaises(hf.LockBusyError):
+                self.handoff()
+        self.assertEqual(self.config_path.read_bytes(), before)
+
+    def test_claude_queue_handoff_verifies_exact_caller_and_native_binding(self):
+        self.prepare(harness="claude")
+        self.env["CMUX_AGENT_LAUNCH_KIND"] = "claudeTeams"
+        before = self.config_path.read_bytes()
+        with patch.dict(self.processes, {42: (23, b"claude", 5, 7)}):
+            with self.assertRaisesRegex(ValueError, "Native Claude caller differs"):
+                self.handoff()
+        with patch.dict(self.processes, {42: (23, b"codex", 5, 7)}):
+            with self.assertRaisesRegex(ValueError, "Native Claude caller differs"):
+                self.handoff()
+        with patch.dict(self.settings, {"receiving": False}):
+            with self.assertRaisesRegex(ValueError, "Native inbox receiving is disabled"):
+                self.handoff()
+        self.assertEqual(self.config_path.read_bytes(), before)
+        self.assertTrue(self.handoff()["changed"])
+        self.assertEqual(self.app.config(), {**self.config, "coordinator": self.t["session"]})
+        self.assertFalse(self.queue_calls)
 
 
 class InstallationTests(unittest.TestCase):

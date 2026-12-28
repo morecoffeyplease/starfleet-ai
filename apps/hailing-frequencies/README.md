@@ -236,8 +236,23 @@ While an adoption is partial, Hailing Frequencies holds the selected session's p
 Ordinary enrollment remains strict and does not become an adoption path.
 See the [Discord Watch adoption guide](../discord-watch/guide.md#explicit-current-generation-custody-adoption) for the bounded workflow and its limits.
 
-To receive escalation prompts, designate one exact enrolled coordinator using `enroll ... --coordinator`.
+### Hand off coordinator routing
+
+Use `enroll ... --coordinator` for initial designation.
 Only one coordinator is selected in a state directory.
+To hand off routing between existing enrollments, confirm the outgoing UUID in `hailing-frequencies status` under `config.coordinator`.
+Run the handoff from the exact enrolled incoming Claude or Codex owner in its CMUX workspace and surface:
+
+```sh
+hailing-frequencies coordinator-handoff --from-session OUTGOING_SESSION_UUID --session INCOMING_SESSION_UUID
+hailing-frequencies status
+```
+
+The handoff verifies the incoming native caller and enrolled generation, applies the readiness checks for its saved transport, and refuses custody holds on either enrollment.
+It changes only the saved coordinator pointer, preserving both enrollment rows, their cutoffs and transports, settings, receipts, and timer and Discord custody.
+Confirm the incoming UUID in `config.coordinator` after the handoff.
+See the [coordinator handoff guide](guide.md#hand-off-coordinator-routing) for stale-pointer and retry behavior.
+
 With no coordinator, overdue escalation remains visible in local scan output and `status`.
 The coordinator gets the overdue source IDs and recipient identity; escalation itself grants no authority to act for that recipient.
 An opted-in `codex_queue` session with a verified active turn reports `busy_codex_turn` while coordinator escalation is deferred.

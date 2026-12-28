@@ -1426,6 +1426,46 @@ class Monitor:
         require(surface == target["surface"], "CMUX_SURFACE_ID does not match the enrolled surface")
         return target
 
+    def handoff_coordinator(self, config, from_session, session_id):
+        """Compare and update the coordinator while the caller holds the monitor lock."""
+        outgoing = identity(from_session)
+        incoming = identity(session_id)
+        require(outgoing != incoming, "Coordinator handoff requires distinct sessions")
+        targets = {target["session"]: target for target in config["targets"]}
+        require(outgoing in targets, "Expected outgoing coordinator is not enrolled")
+        successor = targets.get(incoming)
+        require(successor is not None, "Incoming coordinator is not enrolled")
+        require(successor["harness"] in ("claude", "codex"),
+                "Incoming coordinator must be an enrolled native Claude or Codex session")
+        current = config.get("coordinator")
+        require(current in (outgoing, incoming), "Current coordinator does not match the expected outgoing session")
+        require(not self.custody_adoption_hold("hailing_session", outgoing),
+                "Outgoing coordinator is held by an explicit custody adoption")
+        require(not self.custody_adoption_hold("hailing_session", incoming),
+                "Incoming coordinator is held by an explicit custody adoption")
+
+        if successor["harness"] == "claude":
+            from claude_inbox_wake import _native_caller_record
+
+            _native_caller_record(self, successor, incoming, require_nearest_harness=True)
+            self.cmux.binding(successor)
+        else:
+            require(os.environ.get("CMUX_AGENT_LAUNCH_KIND", "").strip().casefold() == "codex",
+                    "Run coordinator handoff from the exact native Codex session")
+            for env, expected in (("CODEX_THREAD_ID", incoming),
+                                  ("CMUX_SURFACE_ID", successor["surface"]),
+                                  ("CMUX_WORKSPACE_ID", successor["workspace"])):
+                value = os.environ.get(env)
+                require(value and identity(value) == expected,
+                        f"Caller {env} does not match the enrolled Codex target")
+            self.cmux.binding(successor, require_codex_caller=True)
+
+        changed = current == outgoing
+        if changed:
+            config["coordinator"] = incoming
+            atomic_json(self.directory / "config.json", config)
+        return {"coordinator": incoming, "changed": changed}
+
     def set_delivery_transport(self, config, session_id, transport):
         session = session_identity(session_id)
         target = next((item for item in config["targets"] if item["session"] == session), None)
@@ -2424,6 +2464,12 @@ def parser():
     enroll.add_argument("--label", required=True)
     enroll.add_argument("--include-existing", action="store_true", help="Include this session's existing messages")
     enroll.add_argument("--coordinator", action="store_true", help="Receive escalation prompts")
+    coordinator_handoff = sub.add_parser(
+        "coordinator-handoff", help="Transfer coordinator routing to the calling enrolled successor")
+    coordinator_handoff.add_argument("--from-session", required=True, metavar="UUID",
+                                     help="Expected outgoing coordinator session")
+    coordinator_handoff.add_argument("--session", required=True, metavar="UUID",
+                                     help="Incoming enrolled Claude or Codex session")
     replace = sub.add_parser("replace", help="Replace an ended enrollment from its exact successor on the same surface")
     replace.add_argument("--from-session", required=True)
     replace.add_argument("--surface", required=True)
@@ -2743,6 +2789,8 @@ def main(argv=None):
                                          for mid in args.message]}
         if args.command == "replace":
             return app.replace_enrollment(config, args)
+        if args.command == "coordinator-handoff":
+            return app.handoff_coordinator(config, args.from_session, args.session)
         if args.command == "transport":
             return app.set_delivery_transport(config, args.session, args.use)
         if args.command == "enroll":

@@ -244,6 +244,25 @@ The default policy holds when CMUX reports OpenCode `surface.input_state` as `un
 The API does not expose composer drafts, and `api_sidechannel` is an explicit experimental choice to queue work without claiming that the composer is empty.
 The opt-in never bypasses missing or mismatched identities, dialogs, disabled receiving, active API work, or pending inbox, permission, or form state.
 
+## Hand off coordinator routing
+
+For an authorized coordinator handoff, use `hailing-frequencies status` to confirm the outgoing session UUID in `config.coordinator` and both exact session UUIDs in `config.targets`.
+Keep both enrollments and run the command from the exact incoming Claude or Codex session on its enrolled CMUX surface and workspace.
+
+```sh
+hailing-frequencies coordinator-handoff --from-session OUTGOING_SESSION_UUID --session INCOMING_SESSION_UUID
+hailing-frequencies status
+```
+
+Hailing checks the incoming native caller, enrolled hook generation, and readiness for its saved delivery transport.
+An active custody adoption hold on either enrollment blocks the command.
+If the saved pointer names a different coordinator or is empty, read `status` and reconcile the expected outgoing owner before any new handoff.
+An identical retry from the verified incoming session returns `changed: false` if the pointer already names that session.
+Confirm `config.coordinator` names the incoming UUID and both enrollments are still listed.
+The command updates only the coordinator pointer for future routing and preserves enrollment fields, cutoffs, settings, receipts, native inbox records, timers, and Discord thread ownership.
+The readback confirms saved routing only.
+If Fleet Operations disk monitoring is configured, the incoming coordinator must separately follow the [Fleet Operations configuration procedure](fleet-operations.md#configure) to restore disk alert routing.
+
 ## Receive an authorized handoff
 
 1. Read the private handoff packet and confirm the exact outgoing session, the threads you are authorized to receive, and any retained obligations.
