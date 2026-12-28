@@ -114,7 +114,7 @@ def _require_live_hook_process(target, record, sessions):
             raise ValueError("Exact native Codex process is no longer live")
 
 
-def _require_native_caller(record, sessions, *, starting_pid=None, reader=None):
+def _require_native_caller(record, sessions, *, starting_pid=None, reader=None, require_nearest_harness=False):
     expected = _unique_hook_process(record, sessions)
     reader = reader or _process_reader()
     pid = os.getppid() if starting_pid is None else starting_pid
@@ -125,15 +125,16 @@ def _require_native_caller(record, sessions, *, starting_pid=None, reader=None):
         if process is None:
             break
         parent, command, seconds, microseconds = process
-        if command in CLAUDE_PROCESS_COMMANDS:
-            if (pid, seconds, microseconds) != expected:
+        if command in CLAUDE_PROCESS_COMMANDS or (require_nearest_harness and command == b"codex"):
+            if command not in CLAUDE_PROCESS_COMMANDS or (pid, seconds, microseconds) != expected:
                 raise ValueError("Native Claude caller differs from the exact enrolled process")
             return expected
         pid = parent
     raise ValueError("Native Claude caller process is unavailable")
 
 
-def _native_caller_record(app, target, session, *, reader=None, allow_wake_refresh=False):
+def _native_caller_record(app, target, session, *, reader=None, allow_wake_refresh=False,
+                          require_nearest_harness=False):
     import hailing_frequencies as hf
 
     if os.environ.get("CMUX_AGENT_LAUNCH_KIND", "").strip().casefold() not in ("claude", "claudeteams"):
@@ -176,7 +177,7 @@ def _native_caller_record(app, target, session, *, reader=None, allow_wake_refre
         "pid_start_microseconds": generation[2],
     }}
     _require_process_live(process_target, reader)
-    _require_native_caller(record, records, reader=reader)
+    _require_native_caller(record, records, reader=reader, require_nearest_harness=require_nearest_harness)
     return record, records
 
 

@@ -1447,7 +1447,7 @@ class Monitor:
         if successor["harness"] == "claude":
             from claude_inbox_wake import _native_caller_record
 
-            _native_caller_record(self, successor, incoming)
+            _native_caller_record(self, successor, incoming, require_nearest_harness=True)
             self.cmux.binding(successor)
         else:
             require(os.environ.get("CMUX_AGENT_LAUNCH_KIND", "").strip().casefold() == "codex",

@@ -261,6 +261,7 @@ An identical retry from the verified incoming session returns `changed: false` i
 Confirm `config.coordinator` names the incoming UUID and both enrollments are still listed.
 The command updates only the coordinator pointer for future routing and preserves enrollment fields, cutoffs, settings, receipts, native inbox records, timers, and Discord thread ownership.
 The readback confirms saved routing only.
+If Fleet Operations disk monitoring is configured, the incoming coordinator must separately follow the [Fleet Operations configuration procedure](fleet-operations.md#configure) to restore disk alert routing.
 
 ## Receive an authorized handoff
 

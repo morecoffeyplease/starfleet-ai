@@ -2006,6 +2006,9 @@ class CoordinatorHandoffTests(BindingFixture):
         with patch.dict(self.processes, {42: (23, b"claude", 5, 7)}):
             with self.assertRaisesRegex(ValueError, "Native Claude caller differs"):
                 self.handoff()
+        with patch.dict(self.processes, {42: (23, b"codex", 5, 7)}):
+            with self.assertRaisesRegex(ValueError, "Native Claude caller differs"):
+                self.handoff()
         with patch.dict(self.settings, {"receiving": False}):
             with self.assertRaisesRegex(ValueError, "Native inbox receiving is disabled"):
                 self.handoff()
