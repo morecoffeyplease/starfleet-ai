@@ -1408,6 +1408,64 @@ class PreferencesTest(unittest.TestCase):
         self.assertEqual(change["notification"]["orchestrators"], "future-only")
         self.assertNotEqual(old["selection"], sol["selection"])
 
+    def test_light_profile_can_upgrade_opus_without_rewriting_review_history(self):
+        profile_name = "claude-codex-light"
+        self.activate(profile_name)
+        repo = self.repo()
+        target = self.create_review_target(repo)["id"]
+        old_plan = self.light_plan(repo, target, "old-opus")
+        old_cycle = old_plan["review_cycle"]
+        self.dispatch_light_review(repo, target, old_cycle, old_plan["id"], 1)
+        self.dispatch_light_review(repo, target, old_cycle, old_plan["id"], 2)
+        old_profile = self.call("show", profile_name)
+        self.assertEqual(self.call("resolve", "--role", "standard_review", "--slot", "2")["model"],
+                         "claude-opus-5-5")
+
+        profile_file = self.root / "light-profile.json"
+        with patch.object(mp.App, "current", return_value={"items": [], "truncated": False}):
+            for family, slug in (("opus-next", "claude-opus-5-6"), ("wrong-opus", "claude-opus-5-7")):
+                self.call("model-set", family, "--harness", "claude", "--slug", slug,
+                          "--efforts", "medium", "high", "--source", "fixture")
+
+            review_history = {path: path.read_bytes() for path in self.state_dir.rglob("*.json")
+                              if path != self.state_dir / "notification.json"}
+            original_config = self.app.config_path.read_bytes()
+            for family, effort in (("wrong-opus", "high"), ("opus-next", "medium")):
+                with self.subTest(family=family, effort=effort):
+                    profile = self.call("show", profile_name)
+                    profile["standard_review"][1] = {"model": family, "effort": effort}
+                    profile_file.write_text(json.dumps(profile))
+                    with self.assertRaisesRegex(mp.PreferenceError, "requires Codex Sol high followed by Claude Opus high"):
+                        self.call("profile-put", profile_name, "--file", str(profile_file),
+                                  "--orchestrators", "future-only")
+                    self.assertEqual(self.app.config_path.read_bytes(), original_config)
+
+            expected_profile = self.call("show", profile_name)
+            expected_profile["standard_review"][1] = {"model": "opus-next", "effort": "high"}
+            profile_file.write_text(json.dumps(expected_profile))
+            change = self.call("profile-put", profile_name, "--file", str(profile_file),
+                               "--orchestrators", "future-only")
+
+        self.call("validate")
+        self.assertEqual(change["notification"]["orchestrators"], "future-only")
+        old_profile["standard_review"][1] = {"model": "opus-next", "effort": "high"}
+        self.assertEqual(self.call("show", profile_name), old_profile)
+        self.assertTrue(review_history)
+        for path, contents in review_history.items():
+            self.assertEqual(path.read_bytes(), contents)
+
+        next_target = self.create_review_target(repo, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")["id"]
+        new_plan = self.light_plan(repo, next_target, "new-opus")
+        new_cycle = new_plan["review_cycle"]
+        choices = self.target_state(next_target)["cycles"][0]["slots"]
+        self.assertEqual([(slot["number"], slot["choice"]["model"], slot["choice"]["effort"])
+                          for slot in choices], [(1, "gpt-6.1-sol", "high"), (2, "claude-opus-5-6", "high")])
+        self.dispatch_light_review(repo, next_target, new_cycle, new_plan["id"], 1)
+        self.dispatch_light_review(repo, next_target, new_cycle, new_plan["id"], 2)
+        self.light_plan(repo, next_target, "later", new_cycle)
+        later_slots = self.target_state(next_target)["cycles"][1]["slots"]
+        self.assertEqual([slot["number"] for slot in later_slots], [1])
+
     def test_active_exact_model_update_requires_switch_intent(self):
         self.activate()
         before = self.app.config_path.read_bytes()

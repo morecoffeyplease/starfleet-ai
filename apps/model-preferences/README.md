@@ -185,6 +185,7 @@ Finished Pattern Buffer tasks can be abandoned but never resumed.
 The opt-in `claude-codex-light` profile keeps the Claude-Codex launch choices and advanced-review pair.
 A straightforward initial review uses Codex Sol high in slot 1 and Claude Opus high in slot 2.
 The saved Sol family can point to `gpt-6.1-sol` or `gpt-6.2-sol`.
+The saved Opus family in slot 2 can point to `claude-opus-5-5` or `claude-opus-5-6`, with high effort.
 A complex initial review uses the adopted Astra plus Opus panel as the first target cycle, and that completed cycle counts as the initial review.
 Later ordinary cycles use only Codex Sol high in slot 1 after every required slot in the linked predecessor chain exits successfully.
 The cycle policy never changes the active profile or advances from a changed scope.
