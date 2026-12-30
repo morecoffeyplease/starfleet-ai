@@ -280,7 +280,8 @@ def validate(config):
             first, second = [models.get(entry.get("model"), {}) for entry in reviewers]
             require(first.get("harness") == "codex" and first.get("slug") in ("gpt-6.1-sol", "gpt-6.2-sol")
                     and reviewers[0].get("effort") == "high"
-                    and second.get("harness") == "claude" and second.get("slug") == "claude-opus-5-5"
+                    and second.get("harness") == "claude"
+                    and second.get("slug") in ("claude-opus-5-5", "claude-opus-5-6")
                     and reviewers[1].get("effort") == "high",
                     f"{name}/standard_review_policy requires Codex Sol high followed by Claude Opus high.")
         require((name == LIGHT_PROFILE) == ("standard_review_policy" in profile),
